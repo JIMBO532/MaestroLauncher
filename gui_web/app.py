@@ -14,8 +14,7 @@ out a real path through pywebview's ``window.dom`` event API rather than the
 plain js_api bridge, so that one interaction is wired differently from
 everything else here -- see ``_register_content_dropzone``.
 
-The CustomTkinter app in ``gui/`` is untouched and keeps working; this lives
-alongside it until M8 is finished.
+It replaced the CustomTkinter app (``gui/``), which was retired at the end of M8.
 
     python gui_web/app.py
 """
@@ -52,7 +51,7 @@ import webview
 from PIL import Image, UnidentifiedImageError
 
 from core import __version__ as APP_VERSION
-from core import auth, imports, installer, launch, mods, singleton, update
+from core import auth, imports, installer, launch, mods, singleton, update, worlds
 from core.auth import Account, AuthError, LoginCancelled, LoginRequired
 from core.installer import InstallError, Progress
 from core.launch import LaunchError
@@ -87,11 +86,11 @@ MIN_SIZE = (1024, 640)
 # flash white before the first paint.
 BACKGROUND = "#0a0a0a"
 
-# The launcher is Fabric-only for now, same as gui/app.py -- core.mods drops
+# The launcher is Fabric-only for now -- core.mods drops
 # this filter by itself for the project types that have no loader.
 MOD_LOADER = "fabric"
 
-# Enough to fill the list without a scrollbar marathon, same as gui/app.py.
+# Enough to fill the list without a scrollbar marathon.
 CONTENT_SEARCH_LIMIT = 10
 
 # Same treatment as the bundled screenshot: cap the long edge and re-encode
@@ -167,12 +166,11 @@ def _as_data_url(jpeg_bytes: bytes) -> str:
 FABRIC_PROFILE_PREFIX = "fabric-loader-"
 
 # How long a finished-job message stays up before the status line goes quiet
-# again, matching gui/app.py's RESULT_DWELL_MS. Errors ignore this and stay.
+# again. Must match RESULT_DWELL_MS in web/app.js. Errors ignore this and stay.
 RESULT_DWELL_MS = 6000
 
 # An install fires progress ticks in the thousands and each one crossing into
-# the page costs a real round trip, so they are coalesced the way
-# BackgroundWorker.progress_bridge coalesces them for Tk: at most one update
+# the page costs a real round trip, so they are coalesced: at most one update
 # per interval, with the last one always delivered.
 PROGRESS_INTERVAL_S = 0.1
 
@@ -218,7 +216,8 @@ CLIENT_ID = "acf0e9ef-541e-45e6-8e50-7c5b09250dcc"
 
 
 def _env_file_candidates() -> list[Path]:
-    """Where the Azure client ID might live, same order as gui/app.py."""
+    """Where the Azure client ID might live: the project root, beside the exe,
+    then the folder above it."""
     beside_exe = Path(sys.executable).resolve().parent
     return [_PROJECT_ROOT / ".env", beside_exe / ".env", beside_exe.parent / ".env"]
 
@@ -304,9 +303,9 @@ def _classify_installed(directory: Path) -> dict[str, dict[str, bool]]:
 def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     """Every version the selector should list, installed ones first.
 
-    Offline is survivable the same way it is in gui/app.py's load_versions():
-    what is already on disk still has something to show even when Mojang
-    cannot be reached, and only a token empty of *both* is a real failure.
+    Offline is survivable: what is already on disk still has something to
+    show even when Mojang cannot be reached, and only a token empty of
+    *both* is a real failure.
     """
     classified = _classify_installed(directory)
 
@@ -347,7 +346,7 @@ class Api:
         self._window: Optional["webview.Window"] = None
         self._account: Optional[Account] = None
         self._game: Optional[launch.RunningGame] = None
-        # One long job at a time, same as gui/app.py's busy flag: the inputs
+        # One long job at a time, guarded by a busy flag: the inputs
         # are locked while one runs, and a second press must not start a
         # parallel install over the top of the first.
         self._busy = False
@@ -355,6 +354,19 @@ class Api:
         # The page only ever names a version; what gets downloaded and run
         # comes from here, never from anything the page passes in.
         self._update_info: Optional[update.UpdateInfo] = None
+        # The game folder every job works in. The page pushes the remembered choice in at
+        # startup through set_game_folder(); until then it is the default.
+        # Every worker reads this once, at its start, so a change mid-job
+        # cannot split one job across two folders.
+        self._directory: Path = installer.default_directory()
+        # Once per (folder, version) per session: the
+        # skipped-mods re-check is a network round trip per mod, and the
+        # world warning is only useful on the first Play, not the fifth.
+        self._skipped_checked: set[tuple[str, str]] = set()
+        self._world_warned: set[tuple[str, str]] = set()
+        # The version the page last said is selected, so a skipped-mods
+        # re-check that finishes after they moved on does not ambush them.
+        self._selected_version: Optional[str] = None
 
     def bind(self, window: "webview.Window") -> None:
         self._window = window
@@ -389,6 +401,36 @@ class Api:
         """Report a problem. Stays up until the next action."""
         LOG.error(text)
         self._push("job", "onError", text)
+
+    def _notice(self, text: str) -> None:
+        """Say something that must be read but is not a failure. Stays up
+        until the next job starts, like an error, without the error tone."""
+        LOG.warning(text)
+        self._push("job", "onNotice", text)
+
+    def _confirm(self, title: str, message: str) -> bool:
+        """Ask OK/Cancel in a native dialog, the way install_update() does.
+
+        Blocks the calling thread until answered, so only ever call this
+        from a worker or a js_api call, never anything the page is waiting
+        on to paint. No window means nobody to ask, which counts as yes:
+        a warning must never be the thing that stops a job by itself.
+        """
+        if self._window is None:
+            return True
+        try:
+            return bool(self._window.create_confirmation_dialog(title, message))
+        except Exception:  # noqa: BLE001 -- a dialog failing is not a reason to refuse
+            LOG.exception("Confirmation dialog failed: %s", title)
+            return True
+
+    def _show_report(self, title: str, summary: str, sections: list[dict]) -> None:
+        """Open the report dialog in the page. Stays until dismissed.
+
+        ``sections`` is ``[{"heading": str, "items": [str, ...]}, ...]``.
+        """
+        LOG.info("%s: %s %s", title, summary, sections)
+        self._push("report", "onShow", {"title": title, "summary": summary, "sections": sections})
 
     def _reporter(self) -> Callable[[Progress], None]:
         """A throttled progress callback to hand to any core function."""
@@ -460,14 +502,11 @@ class Api:
 
     # -- versions ------------------------------------------------------------
     #
-    # The same shape as BackgroundWorker in gui/app.py, adapted to this
-    # architecture: a plain background thread stands in for the worker
-    # thread, and ``window.evaluate_js`` (documented safe from any thread)
-    # stands in for posting a callback onto Tk's queue and draining it with
-    # ``after()``. Either way, work that can take a network round trip runs
-    # off the thread that has to keep drawing, and status/progress/results
-    # are delivered back rather than returned, so the call that kicks a job
-    # off returns immediately.
+    # Work that can take a network round trip runs on a plain background
+    # thread, off the thread that has to keep drawing, and status/progress/
+    # results are delivered back through ``window.evaluate_js`` (documented
+    # safe from any thread) rather than returned, so the call that kicks a
+    # job off returns immediately.
 
     def list_versions(self) -> dict:
         """Kick off the version fetch. Results arrive via window.__maestro.versions."""
@@ -477,7 +516,7 @@ class Api:
         return {"ok": True}
 
     def _list_versions_worker(self) -> None:
-        directory = installer.default_directory()
+        directory = self._directory
         self._push("versions", "onStatus", "Checking installed versions...")
         self._status("Fetching the version list from Mojang...")
         try:
@@ -487,9 +526,44 @@ class Api:
             self._push("versions", "onError", str(exc))
             self._failed(f"Could not load versions: {exc}")
             return
+        except Exception as exc:  # noqa: BLE001 -- e.g. a malformed profile in a chosen folder
+            LOG.exception("Listing versions in %s failed unexpectedly", directory)
+            self._push("versions", "onError", f"could not read {directory}")
+            self._failed(f"Could not load versions from {directory}: {exc!r}")
+            return
         self._push("versions", "onLoaded", {"versions": versions, "warning": warning})
-        # Nothing to report: the version menu is the result.
+        # Nothing to report: the version menu is the result. A shared mods
+        # folder holding several versions is the exception, because that is
+        # what stops a launch, and it stays up rather than clearing.
         self._status(warning or "")
+        mixed = self._shared_mods_warning(directory)
+        if mixed:
+            self._notice(mixed)
+
+    @staticmethod
+    def _shared_mods_warning(directory: Path) -> Optional[str]:
+        """Say so when the old shared mods folder holds builds for several
+        versions.
+
+        Not touched and not migrated -- that folder was filled by hand and is
+        not ours to empty. But it is exactly what stops Fabric from starting,
+        so leaving it unmentioned would be unhelpful.
+        """
+        try:
+            groups = installer.mixed_version_mods(directory)
+        except Exception:  # noqa: BLE001 -- a heads-up must never break the version list
+            LOG.exception("Could not inspect the shared mods folder in %s", directory)
+            return None
+        declared = {key: names for key, names in groups.items() if key != "unknown"}
+        if len(declared) < 2:
+            return None
+        summary = "; ".join(f"{key} ({len(names)})" for key, names in sorted(declared.items()))
+        return (
+            f"Heads up: {installer.shared_mods_directory(directory)} holds mods for "
+            f"several Minecraft versions -- {summary}. Nothing here uses that folder "
+            "any more (each version has its own), but the old launcher profiles do, "
+            "and Fabric will refuse to start with mixed versions in it."
+        )
 
     def install_variant(self, version: str, variant: str) -> dict:
         """Install the Fabric or Fabric+Optimized profile for ``version``.
@@ -511,7 +585,7 @@ class Api:
         return {"ok": True}
 
     def _install_variant_worker(self, version: str, variant: str) -> None:
-        directory = installer.default_directory()
+        directory = self._directory
         report = self._reporter()
 
         def on_progress(progress: Progress) -> None:
@@ -552,10 +626,9 @@ class Api:
         """Bring back a saved login on startup, without opening a browser.
 
         Deliberately ``auth.refresh`` rather than ``auth.login_or_refresh``,
-        for the same reason gui/app.py's restore_account() is: the latter
-        falls through to an interactive login when the saved token is dead,
-        and a browser opening by itself because the launcher started is not
-        something anyone asked for. A token that will not renew just leaves
+        because the latter falls through to an interactive login when the
+        saved token is dead, and a browser opening by itself because the
+        launcher started is not something anyone asked for. A token that will not renew just leaves
         the panel signed out, with Sign in right there.
         """
         threading.Thread(
@@ -564,7 +637,9 @@ class Api:
         return {"ok": True}
 
     def _restore_account_worker(self) -> None:
-        directory = installer.default_directory()
+        # The saved login lives inside the game folder, alongside versions
+        # and mods.
+        directory = self._directory
         saved = auth.load_account(directory)
         if saved is None or not saved.refresh_token:
             self._push("account", "onSignedOut", {"message": None})
@@ -631,7 +706,7 @@ class Api:
         return {"ok": True}
 
     def _sign_in_worker(self, client_id: str) -> None:
-        directory = installer.default_directory()
+        directory = self._directory
         self._status("Opening your browser to sign in with Microsoft...")
         try:
             # login_or_refresh here, unlike restore: this one was asked for, so
@@ -656,7 +731,7 @@ class Api:
     def sign_out(self) -> dict:
         """Forget the saved login. A game already running is left alone."""
         try:
-            auth.clear_account(installer.default_directory())
+            auth.clear_account(self._directory)
         except AuthError as exc:
             return {"ok": False, "error": str(exc)}
         self._account = None
@@ -669,9 +744,8 @@ class Api:
     def play(self, version: str, variant: str, memory_mb: int) -> dict:
         """Install the chosen version if it is missing, then launch it.
 
-        One press for the whole thing, like gui/app.py's Play: whether the
-        files happen to be on disk already is not a decision worth making
-        anyone take.
+        One press for the whole thing: whether the files happen to be on
+        disk already is not a decision worth making anyone take.
         """
         # This entry is logged unconditionally, before any of the checks
         # below, so a press that produces no visible result at all still
@@ -703,11 +777,21 @@ class Api:
             "Play worker started: version=%s variant=%s memory_mb=%s", version, variant, memory_mb
         )
         account = self._account
-        directory = installer.default_directory()
+        directory = self._directory
         report = self._reporter()
 
         try:
             profile_id = self._ensure_profile(version, variant, directory, report)
+
+            # After the install rather than before it: the world format
+            # comes from the client jar, so a
+            # version being installed by this very press would otherwise
+            # never get its warning.
+            if not self._confirm_world_state(profile_id, directory):
+                LOG.info("Play cancelled at the world warning for %s.", profile_id)
+                self._result("Launch cancelled.")
+                self._release()
+                return
 
             self._status(f"Starting Minecraft {profile_id}...")
 
@@ -895,6 +979,72 @@ class Api:
 
         return "timeout", None
 
+    @staticmethod
+    def _world_listing(affected: list[worlds.World]) -> str:
+        """A short bulleted list of worlds, with the version each was made in."""
+        shown = "\n".join(
+            f"  - {world.name}"
+            + (f" (made in {world.version_name})" if world.version_name else "")
+            for world in affected[:8]
+        )
+        if len(affected) > 8:
+            shown += f"\n  ... and {len(affected) - 8} more"
+        return shown
+
+    def _confirm_world_state(self, profile_id: str, directory: Path) -> bool:
+        """Warn once about what this version will do to the shared worlds.
+
+        Sharing saves across versions means a launch reaches worlds a
+        different version made, and
+        the two directions go wrong in opposite ways: an older world opened
+        in a newer game is upgraded for good, and a newer world is silently
+        left out of an older game's list -- which looks exactly like a
+        deleted world. Neither blocks; this returns False only if they
+        actively cancel. Once per version per session.
+        """
+        key = (str(directory), profile_id)
+        if key in self._world_warned:
+            return True
+
+        try:
+            base = installer.base_game_version(profile_id, directory)
+            saves = installer.shared_data_directory(directory) / "saves"
+            upgrading = worlds.worlds_needing_upgrade(saves, base, directory)
+            hidden = worlds.worlds_too_new(saves, base, directory)
+        except Exception:  # noqa: BLE001 -- a warning must never stop a launch
+            LOG.exception("World check failed for %s", profile_id)
+            return True
+
+        self._world_warned.add(key)
+
+        # Hidden worlds first: that is the one that gets mistaken for data
+        # loss, and the one where cancelling and picking a newer version is
+        # the fix.
+        if hidden:
+            proceed = self._confirm(
+                "Some worlds will not appear",
+                f"{len(hidden)} world(s) were made in a version newer than {base}:\n\n"
+                f"{self._world_listing(hidden)}\n\n"
+                "Minecraft cannot open a world that is newer than the game, so "
+                "these will be missing from the world list.\n\n"
+                "Nothing is deleted or damaged -- they come back as soon as you "
+                "launch the newer version again. Continue?",
+            )
+            if not proceed:
+                return False
+
+        if not upgrading:
+            return True
+
+        return self._confirm(
+            "World format will be upgraded",
+            f"{len(upgrading)} world(s) were made in an older version than {base}:\n\n"
+            f"{self._world_listing(upgrading)}\n\n"
+            "Opening one in this version upgrades its format permanently. It will "
+            "not open in the older version afterwards.\n\n"
+            "Worlds you do not open are untouched. Continue?",
+        )
+
     def _ensure_profile(
         self,
         version: str,
@@ -906,8 +1056,7 @@ class Api:
 
         Fabric and Fabric+Optimized are the two the version selector offers,
         and they install by different routes: the optimized one additionally
-        installs the Modrinth pack into the instance, which is the same pair
-        of steps gui/app.py's begin_optimization() runs.
+        installs the Modrinth pack into the instance.
         """
         if variant == "optimized":
             profile_id = installer.optimized_profile_id(version)
@@ -932,12 +1081,10 @@ class Api:
                 extra_projects=("sodium",),
                 on_progress=report,
             )
-            skipped = [entry for entry in entries if not entry.installed]
-            if skipped:
-                self._status(
-                    f"{len(skipped)} of the pack's mods were skipped: "
-                    + "; ".join(f"{entry.title} ({entry.error})" for entry in skipped[:3])
-                )
+            # Just installed, so the skip list it wrote is current: no point
+            # re-asking Modrinth about it the moment this version is selected.
+            self._skipped_checked.add((str(directory), version))
+            self._report_optimization(profile_id, instance, entries)
             return profile_id
 
         existing = _installed_fabric_profile(version, directory)
@@ -948,13 +1095,64 @@ class Api:
         self._status(f"Installing Minecraft {version} with Fabric and Sodium...")
         return installer.install_fabric_with_sodium(version, directory, on_progress=report)
 
+    def _report_optimization(self, profile_id: str, instance: Path, entries: list) -> None:
+        """Report what the optimization pack install did: how many mods went
+        in, which came from a prerelease, every skipped mod with its reason, and any
+        version-ranged conflicts between the jars.
+
+        A clean install says so on the status line and moves on. One that
+        skipped something, or has a conflict to report, opens a dialog that
+        stays until dismissed -- the next status line (a launch starting,
+        say) would otherwise overwrite it before anyone read it.
+        """
+        try:
+            conflicts = mods.ranged_conflict_warnings(instance)
+        except Exception:  # noqa: BLE001 -- a report must never fail the install
+            LOG.exception("Could not read conflict warnings in %s", instance)
+            conflicts = []
+
+        installed = [entry for entry in entries if entry.installed]
+        failed = [entry for entry in entries if not entry.installed]
+        prerelease = [entry for entry in installed if not entry.stable]
+
+        summary = f"'{profile_id}' is ready. {len(installed)} mods installed into {instance.name}/mods."
+        if not failed and not conflicts:
+            parts = [summary.rstrip(".")]
+            if prerelease:
+                parts.append(
+                    f"{len(prerelease)} came from a prerelease "
+                    f"({', '.join(entry.title for entry in prerelease)})"
+                )
+            self._status(". ".join(parts) + ".")
+            return
+
+        sections: list[dict] = []
+        if failed:
+            # Naming the reason matters more than the count: "no build for
+            # this version" and "conflicts with something else" are different
+            # problems, and only one of them is worth changing version over.
+            sections.append(
+                {
+                    "heading": f"{len(failed)} skipped",
+                    "items": [f"{entry.title} ({entry.error})" for entry in failed],
+                }
+            )
+        if prerelease:
+            sections.append(
+                {
+                    "heading": f"{len(prerelease)} came from a prerelease",
+                    "items": [entry.title for entry in prerelease],
+                }
+            )
+        if conflicts:
+            sections.append({"heading": "Possible conflicts", "items": list(conflicts)})
+        self._show_report("Optimization pack installed", summary, sections)
+
     # -- settings ------------------------------------------------------------
     #
-    # These back the new Settings controls with real values and real OS
-    # actions (a folder dialog, opening Explorer) where that is cheap and
-    # self-contained. What is deliberately NOT here yet: threading a chosen
-    # game folder into list_versions()/install_variant() -- the memory value
-    # now reaches a real launch, but the folder does not.
+    # These back the Settings controls with real values and real OS actions
+    # (a folder dialog, opening Explorer). The chosen game folder is held in
+    # self._directory and every job reads it from there.
 
     def get_launch_settings_bounds(self) -> dict:
         """The RAM slider's range, read from core.launch rather than
@@ -967,6 +1165,129 @@ class Api:
 
     def get_default_game_folder(self) -> dict:
         return {"ok": True, "path": str(installer.default_directory())}
+
+    def get_game_folder(self) -> dict:
+        """The folder jobs currently run in."""
+        return {"ok": True, "path": str(self._directory)}
+
+    def set_game_folder(self, path: str) -> dict:
+        """Make ``path`` the game folder every job uses from now on.
+
+        Called by the page at startup with the remembered choice, and after
+        Browse. It must be a directory or somewhere one can be created --
+        a fresh folder is fine, Minecraft's own install fills it -- and is
+        refused while a job runs, so nothing changes folder under it.
+        """
+        if not isinstance(path, str) or not path.strip():
+            return {"ok": False, "error": "No folder given."}
+        try:
+            directory = Path(path.strip()).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            return {"ok": False, "error": f"Not a usable folder: {exc}"}
+        if directory.exists() and not directory.is_dir():
+            return {"ok": False, "error": f"{directory} is a file, not a folder."}
+        with self._busy_lock:
+            if self._busy:
+                return {"ok": False, "error": "Something else is still running."}
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "error": f"Could not create {directory}: {exc}"}
+        if directory != self._directory:
+            LOG.info("Game folder set to %s", directory)
+        self._directory = directory
+        return {"ok": True, "path": str(directory)}
+
+    # -- catching up on mods that were skipped --------------------------------
+
+    def check_skipped(self, version: str) -> dict:
+        """Re-check Modrinth for mods this version had to skip, and offer them.
+
+        The page calls this whenever the selected version changes; it does real work once per
+        version per session, since a mod with no build for a brand-new
+        Minecraft version usually gets one within weeks and nothing else
+        would ever notice. Fire-and-forget: the re-check is a network call.
+        """
+        self._selected_version = version or None
+        if not version:
+            return {"ok": True}
+        with self._busy_lock:
+            if self._busy:
+                return {"ok": True}
+        directory = self._directory
+        key = (str(directory), version)
+        if key in self._skipped_checked:
+            return {"ok": True}
+        self._skipped_checked.add(key)
+        threading.Thread(
+            target=self._check_skipped_worker,
+            args=(version, directory),
+            daemon=True,
+            name="maestro-skipped-check",
+        ).start()
+        return {"ok": True}
+
+    def _check_skipped_worker(self, version: str, directory: Path) -> None:
+        try:
+            instance = installer.instance_directory(version, directory)
+            if not mods.load_skipped(instance):
+                return
+            game_version = installer.base_game_version(version, directory)
+            available = mods.recheck_skipped(instance, game_version)
+        except Exception:  # noqa: BLE001 -- a failed re-check is not worth a banner
+            LOG.exception("Re-checking skipped mods for %s failed", version)
+            return
+
+        if not available or self._busy:
+            return
+        if self._selected_version != version or self._directory != directory:
+            # They moved on while the check was in flight; do not ambush them.
+            return
+
+        names = ", ".join(item.title for item in available)
+        wanted = self._confirm(
+            "Mods now available",
+            f"{len(available)} mod(s) skipped earlier now have a build for "
+            f"{game_version}:\n\n{names}\n\nInstall them now?",
+        )
+        if not wanted:
+            self._result(f"Left {len(available)} newly available mod(s) uninstalled.")
+            return
+        if not self._claim():
+            self._failed("Something else started first -- the newly available mods were not installed.")
+            return
+
+        self._status(f"Installing {len(available)} newly available mod(s)...")
+        projects = [item.project_id for item in available]
+        try:
+            entries = mods.install_skipped(
+                instance, game_version, projects, on_progress=self._reporter()
+            )
+        except ModError as exc:
+            self._failed(f"Could not install the newly available mods: {exc}")
+            self._release()
+            return
+        except Exception as exc:  # noqa: BLE001 -- the page must never see a traceback
+            LOG.exception("Installing skipped mods for %s failed unexpectedly", version)
+            self._failed(f"Could not install the newly available mods: {exc}")
+            self._release()
+            return
+
+        installed = [entry for entry in entries if entry.installed]
+        failed = [entry for entry in entries if not entry.installed]
+        parts = [f"{len(installed)} newly available mod(s) installed"]
+        if failed:
+            parts.append(
+                "still skipped: "
+                + "; ".join(f"{entry.title} ({entry.error})" for entry in failed)
+            )
+            # Released first: a job starting is what releases a held
+            # message, so the notice must go up after this one has ended.
+            self._release()
+            self._notice(". ".join(parts) + ".")
+            return
+        self._result(". ".join(parts) + ".")
+        self._release()
 
     def pick_game_folder(self) -> dict:
         if self._window is None:
@@ -988,7 +1309,7 @@ class Api:
         """
         if not version:
             return {"ok": False, "error": "no version selected"}
-        directory = installer.default_directory()
+        directory = self._directory
         instance = installer.instance_directory(version, directory)
         mods_path = instance / "mods"
         try:
@@ -1066,7 +1387,7 @@ class Api:
         return {"ok": True}
 
     def _install_content_worker(self, project: str, project_type: str, version: str) -> None:
-        directory = installer.default_directory()
+        directory = self._directory
         instance = installer.instance_directory(version, directory)
         report = self._reporter()
         self._status(f"Installing {project} for {version}...")
@@ -1135,7 +1456,7 @@ class Api:
         return {"ok": True}
 
     def _import_content_worker(self, paths: list, version: str) -> None:
-        directory = installer.default_directory()
+        directory = self._directory
         instance = installer.instance_directory(version, directory)
         report = self._reporter()
         self._status(f"Importing {len(paths)} file(s)...")

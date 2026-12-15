@@ -8,7 +8,7 @@ and texture packs can be searched and installed from inside the launcher.
 - Python 3.11+
 - `minecraft-launcher-lib` 8.0 — game install, Fabric install, launch command
 - `requests` — Modrinth API
-- `customtkinter` — GUI (milestone 5, not before)
+- `pywebview` — native window hosting the HTML/CSS/JS frontend (M8)
 
 ## Layout
 
@@ -19,7 +19,8 @@ core/        engine. no GUI imports allowed in here, ever.
   mods.py        Modrinth search/download (milestone 4)
   launch.py      command construction + process spawn
 scripts/     throwaway manual test scripts, one per milestone
-gui/         customtkinter app (milestone 5)
+gui_web/     pywebview app: app.py (Python API) + web/ (HTML/CSS/JS)
+main.py      entry point (runs gui_web)
 ```
 
 ## Hard rules

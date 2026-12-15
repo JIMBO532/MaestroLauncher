@@ -1327,6 +1327,96 @@ html, body {
 
 .dropzone-hint[hidden] { display: none; }
 
+/* ------------------------------------------------------------ report dialog */
+
+/* The one modal on the screen: a job's full report, held until dismissed.
+   Same card treatment as the floating panels, centred over a dimmed stage so
+   it reads as "read this first". Text only in white and grey; Close is the
+   primary action, so it alone gets the blue fill. */
+.report {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.report[hidden] { display: none; }
+
+.report__card {
+  width: min(520px, calc(100vw - 2 * var(--edge)));
+  max-height: calc(100vh - 2 * var(--edge));
+  display: flex;
+  flex-direction: column;
+  padding: 22px 22px 18px;
+  background: rgba(10, 10, 10, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5);
+}
+
+.report__title {
+  flex: none;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--fg);
+}
+
+.report__summary {
+  flex: none;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+
+.report__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 10px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.report__heading {
+  margin-top: 12px;
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.report__list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.report__close {
+  flex: none;
+  align-self: flex-end;
+  margin-top: 16px;
+  padding: 10px 20px;
+  background: var(--blue);
+  border: 0;
+  border-radius: 9px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color var(--base) var(--ease);
+}
+
+.report__close:hover { background: var(--blue-lift); }
+
 /* --------------------------------------------------------------- keyboard */
 
 :focus-visible {

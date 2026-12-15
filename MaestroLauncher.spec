@@ -28,11 +28,9 @@ hiddenimports) are NOT listed here: pywebview ships a PyInstaller hook of its
 own at webview/__pyinstaller/hook-webview.py, which PyInstaller discovers
 through the package's pyinstaller40 entry point and applies automatically.
 
-The CustomTkinter app in gui/ is no longer the entry point and is deliberately
-not packaged, so customtkinter's themes and tkinterdnd2's tkdnd Tcl package --
-both of which used to need hand-carrying here for exactly the same reason
-gui_web/web does -- are gone from this spec. gui/ still runs from source with
-``python -m gui.app``.
+customtkinter and tkinterdnd2 are no longer dependencies at all -- the old
+CustomTkinter app in gui/ was retired at the end of M8 -- so nothing here needs
+to carry their themes or the tkdnd Tcl package.
 """
 
 from pathlib import Path

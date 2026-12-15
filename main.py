@@ -6,11 +6,7 @@ from.
 
     python main.py
 
-This starts the web frontend in ``gui_web/``. The CustomTkinter app in ``gui/``
-is still in the repo and still works, but it is no longer what runs by default
-or what gets packaged:
-
-    python -m gui.app
+This starts the web frontend in ``gui_web/`` -- the launcher's only UI.
 """
 
 from __future__ import annotations

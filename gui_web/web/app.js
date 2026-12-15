@@ -275,30 +275,59 @@
 
   // -- game folder --
   //
-  // Browse opens a real folder dialog and the choice is remembered, but
-  // nothing downstream (the version list, an install) reads it yet -- they
-  // still call core.installer.default_directory() themselves.
+  // The choice is remembered here, in localStorage, and pushed into app.py's
+  // Api with set_game_folder() -- at startup and after every Browse. Every
+  // job (versions, installs, content, sign-in, Play) runs in whatever folder
+  // the Api holds, so nothing that touches the folder may start before the
+  // remembered one has been pushed: gameFolderReady resolves once it has,
+  // whether or not the saved folder was still usable.
 
   var gameFolderPath = document.getElementById("game-folder-path");
   var browseFolderButton = document.getElementById("browse-folder");
+
+  var resolveGameFolder;
+  var gameFolderReady = new Promise(function (resolve) {
+    resolveGameFolder = resolve;
+  });
 
   function setGameFolderDisplay(path) {
     gameFolderPath.textContent = path;
     gameFolderPath.title = path;
   }
 
+  function showCurrentGameFolder() {
+    return window.pywebview.api.get_game_folder().then(function (result) {
+      if (result && result.ok) setGameFolderDisplay(result.path);
+    });
+  }
+
   onBridgeReady(function (available) {
-    var saved = readLocal("maestro.gameFolder", "");
-    if (saved) {
-      setGameFolderDisplay(saved);
-      return;
-    }
     if (!available) {
       setGameFolderDisplay("Not available in this preview");
+      resolveGameFolder();
       return;
     }
-    window.pywebview.api.get_default_game_folder().then(function (result) {
-      if (result && result.ok) setGameFolderDisplay(result.path);
+    var saved = readLocal("maestro.gameFolder", "");
+    if (!saved) {
+      showCurrentGameFolder().then(resolveGameFolder, resolveGameFolder);
+      return;
+    }
+    window.pywebview.api.set_game_folder(saved).then(function (result) {
+      if (result && result.ok) {
+        setGameFolderDisplay(result.path);
+        resolveGameFolder();
+        return;
+      }
+      // Kept in storage on purpose: an unplugged drive is the usual reason,
+      // and plugging it back in should bring the choice back next start.
+      holdStatus(
+        "Could not use the saved game folder " + saved + ": " +
+          ((result && result.error) || "unknown error") + " Using the default for now.",
+        "error"
+      );
+      showCurrentGameFolder().then(resolveGameFolder, resolveGameFolder);
+    }, function () {
+      showCurrentGameFolder().then(resolveGameFolder, resolveGameFolder);
     });
   });
 
@@ -309,11 +338,20 @@
       return;
     }
     window.pywebview.api.pick_game_folder().then(function (result) {
-      if (result && result.ok && result.path) {
-        setGameFolderDisplay(result.path);
-        writeLocal("maestro.gameFolder", result.path);
+      if (!result || !result.ok || !result.path) return;
+      window.pywebview.api.set_game_folder(result.path).then(function (applied) {
+        if (!applied || !applied.ok) {
+          holdStatus((applied && applied.error) || "Could not use that folder.", "error");
+          return;
+        }
+        var changed = applied.path !== gameFolderPath.textContent;
+        setGameFolderDisplay(applied.path);
+        writeLocal("maestro.gameFolder", applied.path);
         closeSettingsPanel();
-      }
+        // Which versions are installed is a property of the folder, so the
+        // list is stale the moment the folder changes.
+        if (changed) reloadVersions();
+      });
     });
   });
 
@@ -414,11 +452,9 @@
   //
   // Data comes from core/installer.py through app.py's Api: list_versions()
   // kicks off a fetch on a background thread (a Mojang round trip plus a
-  // local disk read) and never blocks this page, the same way
-  // BackgroundWorker in gui/app.py keeps that off Tk's one UI thread.
-  // Results arrive here, not through that call's return value, via
-  // window.__maestro.versions -- evaluate_js's counterpart to posting a
-  // callback onto BackgroundWorker's queue.
+  // local disk read) and never blocks this page. Results arrive here, not
+  // through that call's return value, pushed by evaluate_js into
+  // window.__maestro.versions.
 
   var versionToggle = document.getElementById("version-toggle");
   var versionMenu = document.getElementById("version-menu");
@@ -438,8 +474,26 @@
     versionMenu.hidden = false;
     versionToggle.setAttribute("aria-expanded", "true");
     if (versionsData === null && hasBridge()) {
-      window.pywebview.api.list_versions();
+      gameFolderReady.then(function () {
+        window.pywebview.api.list_versions();
+      });
     }
+  }
+
+  // After the game folder changes: forget the old folder's list and
+  // selection, and fetch the new one. The default selection is re-picked
+  // from whatever the new folder has installed.
+  function reloadVersions() {
+    versionsData = null;
+    currentSelection = null;
+    versionList.innerHTML = "";
+    groupElements = {};
+    versionList.appendChild(versionEmpty);
+    versionEmpty.hidden = false;
+    versionEmpty.textContent = "Loading versions…";
+    versionLabel.textContent = "Loading versions…";
+    statusInstalled.textContent = "—";
+    window.pywebview.api.list_versions();
   }
 
   function closeVersionMenu() {
@@ -507,8 +561,17 @@
     if (!currentSelection) {
       currentSelection = defaultSelection(versionsData);
       updateClosedLabel();
+      offerSkippedMods();
     }
     markSelected();
+  }
+
+  // Tell app.py which version is selected so it can re-check, once per
+  // version per session, whether mods skipped for lack of a build have one
+  // now. It asks before installing.
+  function offerSkippedMods() {
+    if (!currentSelection || !hasBridge()) return;
+    window.pywebview.api.check_skipped(currentSelection.version);
   }
 
   function markSelected() {
@@ -527,6 +590,7 @@
     currentSelection = { version: version, variant: variant };
     updateClosedLabel();
     markSelected();
+    offerSkippedMods();
   }
 
   function applyFilter() {
@@ -667,12 +731,16 @@
   // answer too.
   onBridgeReady(function (available) {
     if (available) {
-      window.pywebview.api.list_versions();
-      // Bring back a saved login without opening a browser. app.py uses
-      // auth.refresh() for this, not login_or_refresh(), so a dead token
-      // leaves the panel signed out rather than launching a browser nobody
-      // asked for.
-      window.pywebview.api.restore_account();
+      // Both read the game folder (the saved login lives inside it), so
+      // both wait for the remembered one to be pushed.
+      gameFolderReady.then(function () {
+        window.pywebview.api.list_versions();
+        // Bring back a saved login without opening a browser. app.py uses
+        // auth.refresh() for this, not login_or_refresh(), so a dead token
+        // leaves the panel signed out rather than launching a browser
+        // nobody asked for.
+        window.pywebview.api.restore_account();
+      });
       // A courtesy check, not a job: nothing here shows unless there is
       // genuinely a newer build, and it fails silently otherwise -- see
       // onAvailable below.
@@ -707,7 +775,8 @@
   // under it would be a non sequitur, so this yields to whichever panel is
   // actually open instead.
   function anyOverlayPanelOpen() {
-    return !settingsPanel.hidden || !versionMenu.hidden || !contentPanel.hidden || !aboutPanel.hidden;
+    return !settingsPanel.hidden || !versionMenu.hidden || !contentPanel.hidden || !aboutPanel.hidden ||
+      !reportDialog.hidden;
   }
 
   ["dragenter", "dragover"].forEach(function (type) {
@@ -737,8 +806,8 @@
 
   /* ------------------------------------------------- job: status + bar -- */
 
-  // One progress bar and one status line for everything, the way gui/app.py
-  // has one shared footer: the version install, the optimization pack, a mod
+  // One progress bar and one status line for everything, a single shared
+  // footer: the version install, the optimization pack, a mod
   // download, an import and a launch all report through here.
   //
   // Three tones, and the difference matters. Work in flight replaces itself.
@@ -825,7 +894,8 @@
       searchButton,
       searchInput,
       addFilesButton,
-      aboutUpdateLink
+      aboutUpdateLink,
+      browseFolderButton
     ];
     Array.prototype.forEach.call(
       contentPanel.querySelectorAll(".content-panel__type, .content-panel__result-install"),
@@ -934,8 +1004,8 @@
       holdStatus("Pick a version first.", "error");
       return;
     }
-    // Play stays pressable while signed out on purpose, the same as
-    // gui/app.py: a button that quietly does nothing teaches nothing,
+    // Play stays pressable while signed out on purpose: a button that
+    // quietly does nothing teaches nothing,
     // whereas pressing it says what is missing.
     var memoryMb = Number(readLocal("maestro.memoryMb", "")) || 2048;
     window.pywebview.api
@@ -969,6 +1039,12 @@
     onError: function (text) {
       clearProgress();
       holdStatus(text, "error");
+    },
+    // Something to read that is not a failure -- the mixed shared mods
+    // folder, mods still skipped after a catch-up install. Held like an
+    // error, without the error tone.
+    onNotice: function (text) {
+      holdStatus(text);
     },
     onPlayStarted: function (payload) {
       console.log(
@@ -1135,9 +1211,67 @@
     }
   };
 
+  /* ------------------------------------------------------------ report -- */
+
+  // A finished job with more to say than one status line holds -- the
+  // optimization pack's skipped mods, prerelease builds and possible
+  // conflicts, which in the status line would be overwritten by the
+  // launch that follows. Stays until dismissed.
+
+  var reportDialog = document.getElementById("report");
+  var reportTitle = document.getElementById("report-title");
+  var reportSummary = document.getElementById("report-summary");
+  var reportBody = document.getElementById("report-body");
+  var reportClose = document.getElementById("report-close");
+
+  function showReport(payload) {
+    reportTitle.textContent = payload.title || "";
+    reportSummary.textContent = payload.summary || "";
+    reportBody.innerHTML = "";
+    (payload.sections || []).forEach(function (section) {
+      var heading = document.createElement("div");
+      heading.className = "report__heading";
+      heading.textContent = section.heading;
+      reportBody.appendChild(heading);
+      var list = document.createElement("ul");
+      list.className = "report__list";
+      (section.items || []).forEach(function (item) {
+        var li = document.createElement("li");
+        li.textContent = item;
+        list.appendChild(li);
+      });
+      reportBody.appendChild(list);
+    });
+    reportDialog.hidden = false;
+    reportClose.focus();
+  }
+
+  function closeReport() {
+    reportDialog.hidden = true;
+  }
+
+  reportClose.addEventListener("click", function (event) {
+    event.stopPropagation();
+    closeReport();
+  });
+  reportDialog.addEventListener("click", function (event) {
+    // Clicks inside stay inside, so the document-level handler that closes
+    // the floating panels never sees them. Only Close or Escape dismisses
+    // this, so a stray click cannot throw away unread text.
+    event.stopPropagation();
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && !reportDialog.hidden) closeReport();
+  });
+
+  window.__maestro = window.__maestro || {};
+  window.__maestro.report = {
+    onShow: showReport
+  };
+
   /* ----------------------------------------------------------- content -- */
 
-  // Ported from gui/app.py's Content tab: search Modrinth, pick a type,
+  // The Content panel: search Modrinth, pick a type,
   // install a result, or import local files -- all filtered to the version
   // chosen in the selector above. Search and install are both network calls,
   // so both go through Api.search_content()/install_content(), which run on

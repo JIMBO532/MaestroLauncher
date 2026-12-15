@@ -107,7 +107,7 @@ and it launches.
 ## M8 — Web frontend
 
 Replace the CustomTkinter GUI with an HTML/CSS/JS frontend hosted by pywebview
-in a native window. `gui/` keeps working until M8 is finished; `core/` does not
+in a native window. `gui/` was retired once this covered it; `core/` does not
 change at all. No frontend framework and no build step -- plain files.
 
 Window opens at 1280x760, resizable, minimum 1024x640.
@@ -146,4 +146,4 @@ icon rail on the right edge for Content, Settings and About. Nothing else.
 - [x] Slice 2: version list and install wired through to `core/`
 - [x] Slice 3: content browsing and local file import
 - [x] Slice 4: account and launching
-- [ ] Retire `gui/` once the web frontend covers everything it did
+- [x] Retire `gui/` once the web frontend covers everything it did

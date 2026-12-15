@@ -106,10 +106,11 @@
       Check for updates
     </button>
     <p class="about-panel__notice">Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
+    <p class="about-panel__notice">Minecraft is a trademark of Mojang Studios. Game files come from Mojang; mods and packs come from Modrinth.</p>
   </div>
 
-  <!-- Modrinth search, a type picker, results, and local import -- ported
-       from gui/app.py's Content tab. Results are filtered by the version
+  <!-- Modrinth search, a type picker, results, and local import. Results
+       are filtered by the version
        chosen in .version-menu and by Fabric, except resource packs and
        shaders, which core.mods itself never applies a loader filter to. -->
   <div class="content-panel" id="content-panel" role="dialog" aria-label="Content" hidden>
@@ -147,8 +148,9 @@
   <input type="file" id="content-file-input" accept=".jar,.zip" multiple hidden>
 
   <!-- RAM and the game folder show real values read from core/, and Browse /
-       Open instance folder are real OS actions -- but neither is threaded
-       into an actual install or launch yet. That wiring is a later slice. -->
+       Open instance folder are real OS actions. The memory value reaches the
+       launch; the game folder is where every job runs -- versions, installs,
+       content, the saved login and Play. -->
   <div class="settings-panel" id="settings-panel" role="menu" aria-label="Settings" hidden>
     <div class="settings-panel__scroll">
       <div class="settings-panel__section">
@@ -188,6 +190,18 @@
     </div>
   </div>
   <input type="file" id="background-file-input" accept="image/png,image/jpeg" hidden>
+
+  <!-- A job's full report when it has more to say than the status line can
+       hold -- the optimization pack's skipped mods and conflicts. Stays until
+       Close; filled in by app.js from window.__maestro.report. -->
+  <div class="report" id="report" role="dialog" aria-modal="true" aria-labelledby="report-title" hidden>
+    <div class="report__card">
+      <div class="report__title" id="report-title"></div>
+      <p class="report__summary" id="report-summary"></p>
+      <div class="report__body" id="report-body"></div>
+      <button class="report__close" id="report-close" type="button">Close</button>
+    </div>
+  </div>
 
   <div class="bottom-group">
     <div class="dock">
@@ -264,8 +278,8 @@
       </template>
     </div>
 
-    <!-- One progress bar and one status line for every job, the way
-         gui/app.py's shared footer works: an install, a pack install, a mod
+    <!-- One progress bar and one status line for every job, as one shared
+         footer: an install, a pack install, a mod
          download and a launch all report here rather than each growing its
          own readout. Both sit in one flex child so they stay tight together
          under Play instead of taking the bottom group's full gap. -->

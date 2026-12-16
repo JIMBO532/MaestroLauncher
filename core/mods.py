@@ -41,7 +41,8 @@ API_ROOT_V3 = "https://api.modrinth.com/v3"
 # changes what the button installs without a code change.
 OPTIMIZATION_COLLECTION = "MzYTXwDl"
 
-# Collections are mod lists, and this launcher is Fabric-only for now.
+# Collections are mod lists, and Fabric is the only mod loader this launcher
+# installs (vanilla can be played, but loads no mods).
 MOD_LOADER_DEFAULT = "fabric"
 
 # Modrinth's docs ask every client to identify itself and to include a contact.

@@ -86,9 +86,16 @@ MIN_SIZE = (1024, 640)
 # flash white before the first paint.
 BACKGROUND = "#0a0a0a"
 
-# The launcher is Fabric-only for now -- core.mods drops
-# this filter by itself for the project types that have no loader.
+# The one mod loader Content searches and installs for. Vanilla can be
+# played too, but it loads no mods, so there is nothing else to filter by --
+# core.mods drops this filter by itself for the project types that have no
+# loader.
 MOD_LOADER = "fabric"
+
+# What the version selector offers per Minecraft version: plain Fabric,
+# Fabric plus the optimization pack, and the unmodded game.
+VARIANTS = ("fabric", "optimized", "vanilla")
+VARIANT_LABELS = {"fabric": "Fabric", "optimized": "Fabric · Optimized", "vanilla": "Vanilla"}
 
 # Enough to fill the list without a scrollbar marathon.
 CONTENT_SEARCH_LIMIT = 10
@@ -255,7 +262,7 @@ def _as_data_url(jpeg_bytes: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode("ascii")
 
 
-# The one loader this launcher installs. mll's Fabric installer always names
+# The one mod loader this launcher installs. mll's Fabric installer always names
 # its profile this way -- see mod_loader's own source -- so this is reading
 # a stable convention, not guessing at one.
 FABRIC_PROFILE_PREFIX = "fabric-loader-"
@@ -377,21 +384,26 @@ class _Throttle:
 def _classify_installed(directory: Path) -> dict[str, dict[str, bool]]:
     """Group installed profiles by the Minecraft release they belong to.
 
-    Only a Fabric profile or an optimized profile counts as one of the two
-    variants the selector offers. A plain vanilla install (or anything left
-    by another launcher) is still noted so the release sorts to the front,
-    but starts both variants unchecked.
+    A Fabric profile, an optimized profile and a plain vanilla version each
+    count as one of the three variants the selector offers. Vanilla is a
+    version that inherits from nothing; anything else (a profile another
+    launcher left, say) is still noted so the release sorts to the front,
+    but starts every variant unchecked.
     """
     result: dict[str, dict[str, bool]] = {}
+
+    def entry(version: str) -> dict[str, bool]:
+        return result.setdefault(version, {variant: False for variant in VARIANTS})
+
     for version_id in installer.installed_versions(directory):
         if installer.is_optimized_profile(version_id):
-            base = installer.base_game_version(version_id, directory)
-            result.setdefault(base, {"fabric": False, "optimized": False})["optimized"] = True
+            entry(installer.base_game_version(version_id, directory))["optimized"] = True
         elif version_id.startswith(FABRIC_PROFILE_PREFIX):
-            base = installer.base_game_version(version_id, directory)
-            result.setdefault(base, {"fabric": False, "optimized": False})["fabric"] = True
+            entry(installer.base_game_version(version_id, directory))["fabric"] = True
+        elif installer.base_game_version(version_id, directory) == version_id:
+            entry(version_id)["vanilla"] = True
         else:
-            result.setdefault(version_id, {"fabric": False, "optimized": False})
+            entry(version_id)
     return result
 
 
@@ -423,6 +435,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
             "version": v,
             "fabricInstalled": classified.get(v, {}).get("fabric", False),
             "optimizedInstalled": classified.get(v, {}).get("optimized", False),
+            "vanillaInstalled": classified.get(v, {}).get("vanilla", False),
         }
         for v in order
     ]
@@ -720,13 +733,13 @@ class Api:
         )
 
     def install_variant(self, version: str, variant: str) -> dict:
-        """Install the Fabric or Fabric+Optimized profile for ``version``.
+        """Install the Fabric, Fabric+Optimized or vanilla profile for ``version``.
 
         Fire-and-forget like :meth:`list_versions`: progress and the outcome
         arrive through window.__maestro.versions so a slow install cannot
         block the page waiting on this call to return.
         """
-        if variant not in ("fabric", "optimized"):
+        if variant not in VARIANTS:
             return {"ok": False, "error": f"unknown variant: {variant}"}
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
@@ -770,8 +783,7 @@ class Api:
             self._release()
             return
         self._push("versions", "onInstallComplete", {"version": version, "variant": variant})
-        label = "Fabric · Optimized" if variant == "optimized" else "Fabric"
-        self._result(f"{version} {label} is ready -- press Play.")
+        self._result(f"{version} {VARIANT_LABELS[variant]} is ready -- press Play.")
         self._release()
 
     # -- account -------------------------------------------------------------
@@ -916,6 +928,9 @@ class Api:
         if not version:
             LOG.warning("play() refused: no version selected.")
             return {"ok": False, "error": "Pick a version first."}
+        if variant not in VARIANTS:
+            LOG.warning("play() refused: unknown variant %r.", variant)
+            return {"ok": False, "error": f"unknown variant: {variant}"}
         if self._account is None or not self._account.access_token:
             LOG.warning("play() refused: not signed in (account=%r).", self._account)
             return {
@@ -968,7 +983,8 @@ class Api:
 
             # Every version launches in its own directory. Mods belong to a
             # game version, and two versions sharing one mods folder is what
-            # makes Fabric refuse to start.
+            # makes Fabric refuse to start. Vanilla uses the same one: it
+            # ignores mods/, and the shared worlds and settings come along.
             game_directory = installer.instance_directory(profile_id, directory)
             game_directory.mkdir(parents=True, exist_ok=True)
 
@@ -1228,10 +1244,20 @@ class Api:
     ) -> str:
         """The profile ID to launch, installing it first if it is missing.
 
-        Fabric and Fabric+Optimized are the two the version selector offers,
-        and they install by different routes: the optimized one additionally
-        installs the Modrinth pack into the instance.
+        Fabric, Fabric+Optimized and Vanilla are the three the version
+        selector offers, and they install by different routes: the optimized
+        one additionally installs the Modrinth pack into the instance, and
+        vanilla installs the plain version only -- no loader, no mods, and
+        the Java runtime is mll's own, set up with the version.
         """
+        if variant == "vanilla":
+            if installer.is_installed(version, directory):
+                self._status(f"{version} is already installed.")
+                return version
+            self._status(f"Installing Minecraft {version}...")
+            installer.install_version(version, directory, on_progress=report)
+            return version
+
         if variant == "optimized":
             profile_id = installer.optimized_profile_id(version)
             if installer.is_installed(profile_id, directory):
@@ -1396,16 +1422,19 @@ class Api:
 
     # -- catching up on mods that were skipped --------------------------------
 
-    def check_skipped(self, version: str) -> dict:
+    def check_skipped(self, version: str, variant: str = "fabric") -> dict:
         """Re-check Modrinth for mods this version had to skip, and offer them.
 
         The page calls this whenever the selected version changes; it does real work once per
         version per session, since a mod with no build for a brand-new
         Minecraft version usually gets one within weeks and nothing else
         would ever notice. Fire-and-forget: the re-check is a network call.
+
+        Vanilla loads no mods, so selecting it offers none -- and clears the
+        selection here, so a re-check already in flight does not ask either.
         """
-        self._selected_version = version or None
-        if not version:
+        self._selected_version = version if version and variant != "vanilla" else None
+        if not version or variant == "vanilla":
             return {"ok": True}
         with self._busy_lock:
             if self._busy:

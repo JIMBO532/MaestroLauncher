@@ -120,6 +120,11 @@
       <button class="content-panel__type" type="button" data-type="shader" aria-selected="false">Shaders</button>
     </div>
 
+    <div class="content-panel__note" id="content-vanilla-note" hidden>
+      Vanilla is selected. Mods and shaders install for Fabric and only load
+      when you play Fabric or Fabric &middot; Optimized.
+    </div>
+
     <div class="content-panel__search-row">
       <input type="text" id="content-search-input" class="content-panel__search"
              placeholder="Search Modrinth&hellip;" autocomplete="off" spellcheck="false">
@@ -208,7 +213,8 @@
       <button class="play" id="play-button" type="button">Play</button>
 
       <!-- The optimization pack's entry point: no second button next to Play,
-           it lives as a variant of the version already being chosen here. -->
+           it lives as a variant of the version already being chosen here,
+           beside plain Fabric and Vanilla. -->
       <div class="version-wrap">
         <button class="version" id="version-toggle" type="button"
                 aria-haspopup="listbox" aria-expanded="false" aria-controls="version-menu"
@@ -267,6 +273,23 @@
               </svg>
               <span class="version-menu__option-text">
                 <span class="version-menu__option-label">Fabric &middot; Optimized</span>
+                <span class="version-menu__progress" hidden>
+                  <span class="version-menu__progress-fill"></span>
+                </span>
+              </span>
+            </span>
+            <span class="version-menu__badge">Install</span>
+          </button>
+
+          <button class="version-menu__option" type="button" role="option"
+                  data-variant="vanilla" data-state="not-installed" aria-selected="false">
+            <span class="version-menu__option-main">
+              <svg class="version-menu__check" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="5 13 10 18 19 7"></polyline>
+              </svg>
+              <span class="version-menu__option-text">
+                <span class="version-menu__option-label">Vanilla</span>
                 <span class="version-menu__progress" hidden>
                   <span class="version-menu__progress-fill"></span>
                 </span>

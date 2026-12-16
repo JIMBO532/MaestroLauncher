@@ -590,6 +590,222 @@ def test_folder_change() -> None:
             installer.mixed_version_mods = real_mixed
 
 
+class _FakeProcess:
+    """A game process that has already exited, cleanly."""
+
+    pid = 4242
+
+    def poll(self) -> int:
+        return 0
+
+
+def test_vanilla_variant() -> None:
+    """Vanilla is a third variant: listed, installed and launched without Fabric."""
+    print("\nVanilla variant\n")
+
+    def forbidden(name: str) -> Callable[..., Any]:
+        def fail(*_args: Any, **_kwargs: Any) -> Any:
+            called.append(name)
+            raise AssertionError(f"{name} must not run for vanilla")
+
+        return fail
+
+    called: list[str] = []
+    patched: list[tuple[Any, str, Any]] = []
+
+    def patch(owner: Any, name: str, value: Any) -> None:
+        patched.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    try:
+        # -- classify --
+        bases = {
+            "1.21.1": "1.21.1",
+            "fabric-loader-0.16.10-1.21.1": "1.21.1",
+            "1.20.1-forge-47.3.0": "1.20.1",
+            "1.21.4-optimized": "1.21.4",
+        }
+        patch(installer, "installed_versions", lambda _directory: list(bases))
+        patch(installer, "base_game_version", lambda version_id, _directory: bases.get(version_id, version_id))
+        patch(installer, "list_releases", lambda: ["1.21.4", "1.21.1", "1.20.1"])
+        classified = web._classify_installed(Path("unused"))
+        check(
+            "a plain version counts as Vanilla installed",
+            classified.get("1.21.1") == {"fabric": True, "optimized": False, "vanilla": True},
+            repr(classified.get("1.21.1")),
+        )
+        check(
+            "another launcher's profile does not",
+            classified.get("1.20.1-forge-47.3.0", {}).get("vanilla") is False,
+            repr(classified),
+        )
+        check(
+            "an optimized profile alone is not Vanilla installed",
+            classified.get("1.21.4") == {"fabric": False, "optimized": True, "vanilla": False},
+            repr(classified.get("1.21.4")),
+        )
+        versions, _warning = web._ordered_versions(Path("unused"))
+        by_name = {entry["version"]: entry for entry in versions}
+        check(
+            "the version list carries vanillaInstalled",
+            by_name["1.21.1"].get("vanillaInstalled") is True
+            and by_name["1.21.4"].get("vanillaInstalled") is False,
+            repr(versions),
+        )
+        for owner, name, value in reversed(patched):
+            setattr(owner, name, value)
+        patched.clear()
+
+        # -- the install route --
+        installs: list[tuple[str, Path]] = []
+
+        def fake_install_version(version_id: str, directory: Any, on_progress: Any = None) -> Path:
+            installs.append((version_id, Path(directory)))
+            if on_progress:
+                on_progress(Progress("Downloading", 1, 1))
+            return Path(directory)
+
+        patch(installer, "is_installed", lambda _version_id, _directory: False)
+        patch(installer, "install_version", fake_install_version)
+        patch(installer, "install_fabric_with_sodium", forbidden("install_fabric_with_sodium"))
+        patch(installer, "install_fabric_loader", forbidden("install_fabric_loader"))
+        patch(installer, "install_optimized_profile", forbidden("install_optimized_profile"))
+        patch(mods, "install_collection", forbidden("mods.install_collection"))
+        with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as temp:
+            window = FakeWindow()
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(temp)
+            started = api.install_variant("1.21.1", "vanilla")
+            check("install_variant accepts vanilla", started.get("ok") is True, repr(started))
+            join_worker("maestro-install")
+            check(
+                "it installs the plain version through core.installer",
+                [version for version, _ in installs] == ["1.21.1"]
+                and installs[0][1] == Path(temp).resolve(),
+                repr(installs),
+            )
+            check("and nothing Fabric", not called, repr(called))
+            check(
+                "progress reaches the version row",
+                any('"variant": "vanilla"' in s for s in window.pushed("versions.onInstallProgress(")),
+                repr(window.scripts),
+            )
+            check(
+                "the row is told it is installed",
+                any('"variant": "vanilla"' in s for s in window.pushed("versions.onInstallComplete(")),
+                repr(window.scripts),
+            )
+            check(
+                "the result line names Vanilla",
+                any("Vanilla is ready" in s for s in window.pushed("job.onResult(")),
+                repr(window.scripts),
+            )
+            check("the busy flag is released", api._busy is False)
+            refused = api.install_variant("1.21.1", "forge")
+            check("an unknown variant is refused", refused.get("ok") is False, repr(refused))
+
+        # -- the play route --
+        launches: list[dict] = []
+        installs.clear()
+
+        def fake_launch(version_id: str, directory: Any, *_args: Any, **kwargs: Any) -> Any:
+            log = Path(kwargs["game_directory"]) / "fake.log"
+            log.write_text("[Render thread/INFO]: Sound engine started\n", encoding="utf-8")
+            launches.append({"version_id": version_id, **kwargs})
+            return launch.RunningGame(process=_FakeProcess(), log_path=log, command=[])  # type: ignore[arg-type]
+
+        world = worlds.World(name="Future", folder="Future", data_version=99999, version_name="1.21.4")
+        patch(installer, "is_installed", lambda version_id, _directory: version_id == "1.21.1")
+        patch(installer, "base_game_version", lambda version_id, _directory: version_id)
+        patch(installer, "link_shared_data", lambda _instance, _directory: [])
+        patch(installer, "mixed_version_mods", forbidden("installer.mixed_version_mods"))
+        patch(mods, "load_skipped", forbidden("mods.load_skipped"))
+        patch(mods, "recheck_skipped", forbidden("mods.recheck_skipped"))
+        patch(worlds, "worlds_needing_upgrade", lambda *_args: [])
+        patch(worlds, "worlds_too_new", lambda *_args: [world])
+        patch(launch, "launch", fake_launch)
+        with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as temp:
+            window = FakeWindow()
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(temp)
+            api._account = TEST_ACCOUNT
+            started = api.play("1.21.1", "vanilla", 2048)
+            check("Play accepts vanilla", started.get("ok") is True, repr(started))
+            join_worker("maestro-play", timeout=30)
+            check("an installed version is not reinstalled", not installs, repr(installs))
+            check("Play skips every Fabric and mods step", not called, repr(called))
+            check(
+                "it launches the plain version id through core.launch",
+                [entry["version_id"] for entry in launches] == ["1.21.1"],
+                repr(launches),
+            )
+            check(
+                "in the version's instance folder, worlds shared as for Fabric",
+                bool(launches)
+                and Path(launches[0]["game_directory"])
+                == installer.instance_directory("1.21.1", Path(temp).resolve()),
+                repr(launches),
+            )
+            check(
+                "the world warning still fires for vanilla",
+                window.dialogs == ["Some worlds will not appear"],
+                repr(window.dialogs),
+            )
+            check(
+                "and the launch is reported as reaching the menu",
+                bool(window.pushed("job.onPlayStarted(")),
+                repr(window.scripts),
+            )
+            check("the busy flag is released after Play", api._busy is False)
+
+            # A missing vanilla version is installed by the same press.
+            patch(installer, "is_installed", lambda _version_id, _directory: False)
+            patch(installer, "install_version", fake_install_version)
+            launches.clear()
+            started = api.play("1.20.1", "vanilla", 2048)
+            join_worker("maestro-play", timeout=30)
+            check(
+                "Play installs a missing vanilla version first",
+                [version for version, _ in installs] == ["1.20.1"]
+                and [entry["version_id"] for entry in launches] == ["1.20.1"],
+                f"{installs!r} {launches!r}",
+            )
+            check("still nothing Fabric", not called, repr(called))
+
+            refused = api.play("1.21.1", "forge", 2048)
+            check("Play refuses an unknown variant", refused.get("ok") is False, repr(refused))
+
+            # Selecting vanilla offers no skipped mods, and cancels an offer
+            # for that version that is still in flight.
+            api._selected_version = "1.21.1"
+            api.check_skipped("1.21.1", "vanilla")
+            check(
+                "selecting Vanilla starts no skipped-mods check",
+                api._selected_version is None
+                and (str(api._directory), "1.21.1") not in api._skipped_checked,
+                repr(api._skipped_checked),
+            )
+    finally:
+        for owner, name, value in reversed(patched):
+            setattr(owner, name, value)
+
+    # -- the page --
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    check("the version menu has a Vanilla option", 'data-variant="vanilla"' in html)
+    check(
+        "the page labels Vanilla and reads vanillaInstalled",
+        'vanilla: "Vanilla"' in script and '"Installed"' in script,
+    )
+    check(
+        "the page tells app.py which variant is selected",
+        "check_skipped(currentSelection.version, currentSelection.variant)" in script,
+    )
+    check("the Content panel has a mods-need-Fabric note", 'id="content-vanilla-note"' in html)
+
+
 def main() -> int:
     print("MaestroLauncher GUI test (gui_web, headless)\n")
 
@@ -604,6 +820,7 @@ def main() -> int:
         test_webview_storage_persists()
         test_world_warning_cancel()
         test_folder_change()
+        test_vanilla_variant()
     except Exception as exc:  # noqa: BLE001
         print(f"\nFAILED: the test itself blew up: {type(exc).__name__}: {exc}")
         raise

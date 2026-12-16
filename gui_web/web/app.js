@@ -478,9 +478,11 @@
   var versionEmpty = document.getElementById("version-empty");
   var versionGroupTemplate = document.getElementById("version-group-template");
 
-  var VARIANT_LABEL = { fabric: "Fabric", optimized: "Fabric · Optimized" };
+  var VARIANT_LABEL = { fabric: "Fabric", optimized: "Fabric · Optimized", vanilla: "Vanilla" };
+  var VARIANT_SHORT = { fabric: "Fabric", optimized: "Optimized", vanilla: "Vanilla" };
+  var VARIANTS = ["fabric", "optimized", "vanilla"];
 
-  var versionsData = null;     // [{version, fabricInstalled, optimizedInstalled}], null until loaded
+  var versionsData = null;     // [{version, fabricInstalled, optimizedInstalled, vanillaInstalled}], null until loaded
   var currentSelection = null; // {version, variant}
   var groupElements = {};      // version -> its rendered .version-menu__group
   var jobBusy = false;         // a job holds app.py's busy flag -- see setBusy
@@ -521,16 +523,15 @@
     var label = currentSelection.version + " " + VARIANT_LABEL[currentSelection.variant];
     versionLabel.textContent = label;
     versionToggle.setAttribute("aria-label", "Choose version. Currently " + label);
-    statusInstalled.textContent =
-      currentSelection.version +
-      " · " +
-      (currentSelection.variant === "optimized" ? "Optimized" : "Fabric");
+    statusInstalled.textContent = currentSelection.version + " · " + VARIANT_SHORT[currentSelection.variant];
+    updateContentNote();
   }
 
   // The default once data loads: the first version in the list (installed
   // ones sort first) and, within it, whichever variant is already on disk --
   // Fabric over Optimized when both are, since Optimized is the upgrade, not
-  // the baseline. Falls back to "Fabric, not yet installed" so the button
+  // the baseline. Vanilla is never the default, even when it is the only one
+  // on disk. Falls back to "Fabric, not yet installed" so the button
   // never reads a version with no variant chosen.
   function defaultSelection(versions) {
     if (!versions.length) return null;
@@ -551,13 +552,12 @@
     group.setAttribute("data-version", entry.version);
     group.querySelector(".version-menu__group-label").textContent = entry.version;
 
-    var fabricOpt = group.querySelector('[data-variant="fabric"]');
-    var optimizedOpt = group.querySelector('[data-variant="optimized"]');
-    setOptionState(fabricOpt, entry.fabricInstalled);
-    setOptionState(optimizedOpt, entry.optimizedInstalled);
-    // A list that arrives mid-job is as locked as the one it replaces.
-    fabricOpt.disabled = jobBusy;
-    optimizedOpt.disabled = jobBusy;
+    VARIANTS.forEach(function (variant) {
+      var option = group.querySelector('[data-variant="' + variant + '"]');
+      setOptionState(option, entry[variant + "Installed"]);
+      // A list that arrives mid-job is as locked as the one it replaces.
+      option.disabled = jobBusy;
+    });
 
     return group;
   }
@@ -591,10 +591,11 @@
 
   // Tell app.py which version is selected so it can re-check, once per
   // version per session, whether mods skipped for lack of a build have one
-  // now. It asks before installing.
+  // now. It asks before installing. Vanilla loads no mods, so app.py offers
+  // none for it.
   function offerSkippedMods() {
     if (!currentSelection || !hasBridge()) return;
-    window.pywebview.api.check_skipped(currentSelection.version);
+    window.pywebview.api.check_skipped(currentSelection.version, currentSelection.variant);
   }
 
   function markSelected() {
@@ -728,14 +729,16 @@
       option.setAttribute("data-state", "installed");
       var progressWrap = option.querySelector(".version-menu__progress");
       if (progressWrap) progressWrap.hidden = true;
-      if (payload.variant === "optimized") {
-        versionsData.forEach(function (entry) {
-          if (entry.version === payload.version) entry.optimizedInstalled = true;
-        });
-      } else {
-        versionsData.forEach(function (entry) {
-          if (entry.version === payload.version) entry.fabricInstalled = true;
-        });
+      versionsData.forEach(function (entry) {
+        if (entry.version !== payload.version) return;
+        entry[payload.variant + "Installed"] = true;
+        // Fabric is installed on top of the plain version, so that is on
+        // disk now too.
+        if (payload.variant !== "vanilla") entry.vanillaInstalled = true;
+      });
+      if (payload.variant !== "vanilla") {
+        var vanillaOpt = findOption(payload.version, "vanilla");
+        if (vanillaOpt) setOptionState(vanillaOpt, true);
       }
       // This is where Play would launch the freshly installed profile once
       // that wiring lands; for now the row is just selectable like any
@@ -1337,6 +1340,15 @@
   var resultTemplate = document.getElementById("content-result-template");
 
   var currentContentType = "mod";
+  var contentVanillaNote = document.getElementById("content-vanilla-note");
+
+  // Content always installs for Fabric. With Vanilla selected that still
+  // works -- the files land in the same per-version folder Fabric uses --
+  // but mods and shaders only load once Fabric is what is played.
+  function updateContentNote() {
+    if (!contentVanillaNote) return;
+    contentVanillaNote.hidden = !(currentSelection && currentSelection.variant === "vanilla");
+  }
 
   // How much room the dock and the readout under it need, measured rather
   // than guessed: the bottom group's height depends on what is in it, and a

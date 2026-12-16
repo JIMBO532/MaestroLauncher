@@ -109,6 +109,25 @@ function WaitForSingleObject(hHandle: THandle; dwMilliseconds: DWORD): DWORD;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(hObject: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+function SetEnvironmentVariable(lpName: String; lpValue: String): BOOL;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+function DeleteEnvironmentVariable(lpName: String; lpValue: Cardinal): BOOL;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+{ Setup was started by the old launcher, a PyInstaller one-file build, so
+  it inherited that build's private _PYI_* variables. Passed on to the
+  reopened launcher they make its bootloader think it is its own child
+  process, and it refuses to start: "Security validation failure: parent
+  process has different executable!". Launchers up to 1.3.1 hand them over,
+  so Setup has to clean them up itself. }
+procedure ClearPyInstallerEnvironment();
+begin
+  DeleteEnvironmentVariable('_PYI_APPLICATION_HOME_DIR', 0);
+  DeleteEnvironmentVariable('_PYI_ARCHIVE_FILE', 0);
+  DeleteEnvironmentVariable('_PYI_PARENT_PROCESS_LEVEL', 0);
+  DeleteEnvironmentVariable('_PYI_SPLASH_IPC', 0);
+  SetEnvironmentVariable('PYINSTALLER_RESET_ENVIRONMENT', '1');
+end;
 
 { True once the process is gone, including if it already was. }
 function WaitForPid(const ParamName: String): Boolean;
@@ -155,6 +174,7 @@ begin
     Exit;
   Started := False;
   ResultCode := 0;
+  ClearPyInstallerEnvironment();
   try
     { Success or failure alike: the reopened launcher reads the marker the
       old one left and says which it was. }

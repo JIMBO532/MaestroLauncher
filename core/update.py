@@ -32,7 +32,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 import requests
@@ -297,8 +297,23 @@ def _blocked_message(exc: OSError) -> str:
     return f"The update installer could not start: {why}."
 
 
+def installer_environment(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """The environment to start the installer with.
+
+    A PyInstaller one-file build keeps private ``_PYI_*`` variables in its
+    environment. The installer would pass them on to the launcher it
+    reopens, whose bootloader then takes itself for its own child process
+    and refuses to start ("parent process has different executable").
+    """
+    env = {k: v for k, v in (os.environ if base is None else base).items()
+           if not k.upper().startswith("_PYI_")}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def _spawn(args: list[str]) -> subprocess.Popen:
     common = dict(
+        env=installer_environment(),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

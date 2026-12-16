@@ -224,6 +224,15 @@ def test_outcome_reported_once():
         assert outcome.succeeded and outcome.release_url == update.FALLBACK_RELEASES_URL
 
 
+def test_installer_gets_no_pyinstaller_variables():
+    # A one-file build's private _PYI_* variables, passed on through the
+    # installer, made the reopened launcher refuse to start.
+    env = update.installer_environment(
+        {"PATH": "x", "_PYI_PARENT_PROCESS_LEVEL": "1", "_pyi_archive_file": "a", "_PYI_APPLICATION_HOME_DIR": "d"}
+    )
+    assert env == {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"}, env
+
+
 def test_launcher_pids_from_source():
     assert update.launcher_pids() == [__import__("os").getpid()]
 

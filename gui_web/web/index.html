@@ -243,6 +243,15 @@
         </div>
       </div>
 
+      <!-- Which way to play the chosen version, always in view. Same choice
+           as the variant rows in the version menu; the two stay in sync. A
+           variant not installed yet installs when Play is pressed. -->
+      <div class="variant-switch" id="variant-switch" role="radiogroup" aria-label="Play with">
+        <button class="variant-switch__option" type="button" role="radio" data-variant="vanilla" aria-checked="false" disabled>Vanilla</button>
+        <button class="variant-switch__option" type="button" role="radio" data-variant="fabric" aria-checked="false" disabled>Fabric</button>
+        <button class="variant-switch__option" type="button" role="radio" data-variant="optimized" aria-checked="false" disabled>Optimized</button>
+      </div>
+
       <template id="version-group-template">
         <div class="version-menu__group" data-version="">
           <div class="version-menu__group-label"></div>

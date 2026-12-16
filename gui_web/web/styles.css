@@ -1029,6 +1029,44 @@ html, body {
    size, this just gives ``bottom: 100%`` something to open upward from. */
 .version-wrap { position: relative; }
 
+/* Vanilla / Fabric / Optimized, beside the version button and as tall as
+   it, so the way the game will start is readable without opening a menu. */
+.variant-switch {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 14px;
+}
+
+.variant-switch__option {
+  padding: 10px 14px;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  color: rgba(255, 255, 255, 0.6);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--base) var(--ease),
+              color var(--base) var(--ease);
+}
+
+.variant-switch__option:hover:not([disabled]) { color: var(--fg); }
+
+.variant-switch__option[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--fg);
+}
+
+.variant-switch__option[disabled] { cursor: default; }
+.variant-switch__option[disabled]:not([aria-checked="true"]) { color: rgba(255, 255, 255, 0.35); }
+
 /* Same floating-panel treatment as .settings-panel: no card sits on this
    screen normally, but a list of choices needs somewhere to live, and a menu
    is the honest way to hold one. Opens upward, clear of Play, rather than

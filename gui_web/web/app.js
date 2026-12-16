@@ -473,6 +473,8 @@
   var versionToggle = document.getElementById("version-toggle");
   var versionMenu = document.getElementById("version-menu");
   var versionLabel = document.getElementById("version-label");
+  var variantSwitch = document.getElementById("variant-switch");
+  var variantSwitchOptions = variantSwitch.querySelectorAll(".variant-switch__option");
   var versionSearch = document.getElementById("version-search");
   var versionList = document.getElementById("version-list");
   var versionEmpty = document.getElementById("version-empty");
@@ -510,6 +512,7 @@
     versionEmpty.textContent = "Loading versions…";
     versionLabel.textContent = "Loading versions…";
     statusInstalled.textContent = "—";
+    updateVariantSwitch();
     window.pywebview.api.list_versions();
   }
 
@@ -518,10 +521,32 @@
     versionToggle.setAttribute("aria-expanded", "false");
   }
 
+  // The switch beside the version button: which variant is chosen, and
+  // whether each one is on disk yet (the tooltip says Play installs it).
+  // Off while there is no version to apply it to, or a job is running.
+  function updateVariantSwitch() {
+    var entry = null;
+    if (currentSelection && versionsData) {
+      for (var i = 0; i < versionsData.length; i += 1) {
+        if (versionsData[i].version === currentSelection.version) { entry = versionsData[i]; break; }
+      }
+    }
+    Array.prototype.forEach.call(variantSwitchOptions, function (option) {
+      var variant = option.getAttribute("data-variant");
+      var checked = !!currentSelection && currentSelection.variant === variant;
+      option.setAttribute("aria-checked", checked ? "true" : "false");
+      option.tabIndex = checked ? 0 : -1;
+      option.disabled = !currentSelection || jobBusy;
+      var installed = entry && entry[variant + "Installed"];
+      option.title = !currentSelection ? "" : VARIANT_LABEL[variant] + (installed ? "" : " -- installs when you press Play");
+    });
+  }
+
   function updateClosedLabel() {
+    updateVariantSwitch();
     if (!currentSelection) return;
     var label = currentSelection.version + " " + VARIANT_LABEL[currentSelection.variant];
-    versionLabel.textContent = label;
+    versionLabel.textContent = currentSelection.version;
     versionToggle.setAttribute("aria-label", "Choose version. Currently " + label);
     statusInstalled.textContent = currentSelection.version + " · " + VARIANT_SHORT[currentSelection.variant];
     updateContentNote();
@@ -659,6 +684,27 @@
     } else {
       closeVersionMenu();
     }
+  });
+
+  variantSwitch.addEventListener("click", function (event) {
+    var option = event.target.closest(".variant-switch__option");
+    if (!option || option.disabled || !currentSelection) return;
+    var variant = option.getAttribute("data-variant");
+    if (variant === currentSelection.variant) return;
+    selectVariant(currentSelection.version, variant);
+  });
+
+  // Arrow keys move along the group, as a radiogroup should.
+  variantSwitch.addEventListener("keydown", function (event) {
+    if (!currentSelection || jobBusy) return;
+    var step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    var order = Array.prototype.map.call(variantSwitchOptions, function (o) { return o.getAttribute("data-variant"); });
+    var next = (order.indexOf(currentSelection.variant) + step + order.length) % order.length;
+    selectVariant(currentSelection.version, order[next]);
+    variantSwitchOptions[next].focus();
   });
 
   versionSearch.addEventListener("click", function (event) {
@@ -946,6 +992,7 @@
     locked.forEach(function (element) {
       if (element) element.disabled = busy;
     });
+    updateVariantSwitch();
     contentDropzone.classList.toggle("is-locked", busy);
     if (busy) {
       closeAccountPanel();

@@ -528,15 +528,14 @@
   }
 
   // The default once data loads: the first version in the list (installed
-  // ones sort first) and, within it, whichever variant is already on disk --
-  // Fabric over Optimized when both are, since Optimized is the upgrade, not
-  // the baseline. Vanilla is never the default, even when it is the only one
-  // on disk. Falls back to "Fabric, not yet installed" so the button
-  // never reads a version with no variant chosen.
+  // ones sort first) and, within it, Fabric · Optimized -- the launcher's
+  // headline. Plain Fabric only wins when it is on disk and Optimized is
+  // not, so the default never starts a download the user didn't pick.
+  // Vanilla is never the default, even when it is the only one on disk.
   function defaultSelection(versions) {
     if (!versions.length) return null;
     var first = versions[0];
-    var variant = first.fabricInstalled ? "fabric" : first.optimizedInstalled ? "optimized" : "fabric";
+    var variant = first.fabricInstalled && !first.optimizedInstalled ? "fabric" : "optimized";
     return { version: first.version, variant: variant };
   }
 

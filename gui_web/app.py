@@ -113,6 +113,101 @@ def custom_background_path() -> Path:
     return data_dir() / "background.jpg"
 
 
+def settings_path() -> Path:
+    """The launcher's own settings that Python needs before the page has
+    loaded -- the game folder, so far. The page keeps its own copy in
+    localStorage too; this one is what survives that being cleared."""
+    return data_dir() / "settings.json"
+
+
+def webview_storage_path() -> Path:
+    """WebView2's profile: localStorage, cache, cookies. Kept beside the
+    launcher's other files so it survives a restart -- see start_options()."""
+    return data_dir() / "webview"
+
+
+def start_options() -> dict:
+    """Keyword arguments for ``webview.start()``.
+
+    pywebview defaults to private mode, which gives WebView2 a throwaway
+    InPrivate profile deleted on close -- every setting the page keeps in
+    localStorage (game folder, memory, keep-open) was wiped on every launch.
+    A persistent profile also makes pywebview serve the page from its fixed
+    default port rather than a random one, so the page's origin -- which
+    localStorage is keyed by -- is the same from one launch to the next.
+    """
+    options: dict = {"private_mode": False, "storage_path": str(webview_storage_path())}
+    if not _port_free(STABLE_HTTP_PORT):
+        # Something else holds the usual port. A free one still gives a
+        # working window; only the page's localStorage starts empty this
+        # session (the game folder is safe in settings.json).
+        LOG.warning("Port %s is in use; serving the page on a free port.", STABLE_HTTP_PORT)
+        options["http_port"] = _free_port()
+    return options
+
+
+# pywebview's DEFAULT_HTTP_PORT, which it uses whenever private mode is off.
+STABLE_HTTP_PORT = 42001
+
+
+def _port_free(port: int) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _read_settings() -> dict:
+    try:
+        raw = json.loads(settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def load_saved_game_folder() -> Optional[Path]:
+    """The game folder chosen last session, if it is still a folder.
+
+    A saved folder that is not there right now (an unplugged drive, say)
+    is ignored rather than forgotten: the default is used this time, and
+    the choice comes back once the folder does.
+    """
+    saved = _read_settings().get("gameFolder")
+    if not isinstance(saved, str) or not saved.strip():
+        return None
+    directory = Path(saved)
+    if not directory.is_dir():
+        LOG.warning("Saved game folder %s is not available; using the default.", directory)
+        return None
+    return directory
+
+
+def save_game_folder(directory: Path) -> None:
+    """Remember ``directory`` as the game folder. Best-effort: failing to
+    write this costs a restart's memory of the choice, nothing more."""
+    settings = _read_settings()
+    settings["gameFolder"] = str(directory)
+    path = settings_path()
+    temp = path.with_suffix(".tmp")
+    try:
+        temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        os.replace(temp, path)
+    except OSError:
+        LOG.exception("Could not save the game folder to %s", path)
+
+
 def _configure_logging() -> logging.Logger:
     """The launcher's own log, separate from the per-game logs core.launch
     writes under the game directory.
@@ -354,11 +449,19 @@ class Api:
         # The page only ever names a version; what gets downloaded and run
         # comes from here, never from anything the page passes in.
         self._update_info: Optional[update.UpdateInfo] = None
-        # The game folder every job works in. The page pushes the remembered choice in at
-        # startup through set_game_folder(); until then it is the default.
-        # Every worker reads this once, at its start, so a change mid-job
-        # cannot split one job across two folders.
-        self._directory: Path = installer.default_directory()
+        # The game folder every job works in: last session's choice, saved
+        # beside the custom background, else the default. The page also
+        # pushes its remembered choice in at startup through
+        # set_game_folder(). Every worker reads this once, at its start, so
+        # a change mid-job cannot split one job across two folders.
+        self._directory: Path = load_saved_game_folder() or installer.default_directory()
+        # Bumped every time the folder actually changes. A worker that reads
+        # the folder (version list, login restore) notes the generation it
+        # started in and drops its results if it no longer matches, so a
+        # slow answer for the old folder cannot land on top of the new one.
+        # The lock makes "still current?" and the push that follows one step.
+        self._folder_generation = 0
+        self._folder_lock = threading.Lock()
         # Once per (folder, version) per session: the
         # skipped-mods re-check is a network round trip per mod, and the
         # world warning is only useful on the first Play, not the fifth.
@@ -370,6 +473,25 @@ class Api:
 
     def bind(self, window: "webview.Window") -> None:
         self._window = window
+
+    def _folder_snapshot(self) -> tuple[Path, int]:
+        """The game folder and its generation, read together."""
+        with self._folder_lock:
+            return self._directory, self._folder_generation
+
+    def _while_current(self, generation: int, send: Callable[[], None]) -> bool:
+        """Run ``send`` only if the folder has not changed since ``generation``.
+
+        Held under the folder lock, so set_game_folder() cannot change the
+        folder between the check and the push: a stale result either lands
+        before the change (and the page's reload after it replaces it) or
+        not at all. Returns False when the result was dropped.
+        """
+        with self._folder_lock:
+            if generation != self._folder_generation:
+                return False
+            send()
+            return True
 
     # -- job bookkeeping: busy state, status line, progress bar --------------
 
@@ -516,29 +638,61 @@ class Api:
         return {"ok": True}
 
     def _list_versions_worker(self) -> None:
-        directory = self._directory
-        self._push("versions", "onStatus", "Checking installed versions...")
-        self._status("Fetching the version list from Mojang...")
-        try:
+        # Everything this pushes is about one folder. If the folder changes
+        # while the Mojang round trip is in flight, the page has already
+        # asked for the new folder's list, and this one is dropped --
+        # status, error and notice included -- rather than racing it.
+        directory, generation = self._folder_snapshot()
+
+        def send(send_now: Callable[[], None]) -> bool:
+            dropped = not self._while_current(generation, send_now)
+            if dropped:
+                LOG.info("Dropping the version list for %s: the game folder changed.", directory)
+            return not dropped
+
+        def starting() -> None:
+            self._push("versions", "onStatus", "Checking installed versions...")
+            self._status("Fetching the version list from Mojang...")
             self._push("versions", "onStatus", "Fetching the release list from Mojang...")
+
+        def failed(menu_message: str, status_message: str) -> Callable[[], None]:
+            def push() -> None:
+                self._push("versions", "onError", menu_message)
+                self._failed(status_message)
+
+            return push
+
+        if not send(starting):
+            return
+        try:
             versions, warning = _ordered_versions(directory)
         except InstallError as exc:
-            self._push("versions", "onError", str(exc))
-            self._failed(f"Could not load versions: {exc}")
+            send(failed(str(exc), f"Could not load versions: {exc}"))
             return
         except Exception as exc:  # noqa: BLE001 -- e.g. a malformed profile in a chosen folder
             LOG.exception("Listing versions in %s failed unexpectedly", directory)
-            self._push("versions", "onError", f"could not read {directory}")
-            self._failed(f"Could not load versions from {directory}: {exc!r}")
+            send(failed(f"could not read {directory}", f"Could not load versions from {directory}: {exc!r}"))
             return
-        self._push("versions", "onLoaded", {"versions": versions, "warning": warning})
-        # Nothing to report: the version menu is the result. A shared mods
-        # folder holding several versions is the exception, because that is
-        # what stops a launch, and it stays up rather than clearing.
-        self._status(warning or "")
+
+        def loaded() -> None:
+            # The folder rides along so the page can tell, too, which folder
+            # a list belongs to.
+            self._push(
+                "versions",
+                "onLoaded",
+                {"versions": versions, "warning": warning, "directory": str(directory)},
+            )
+            # Nothing to report: the version menu is the result.
+            self._status(warning or "")
+
+        if not send(loaded):
+            return
+        # A shared mods folder holding several versions is the exception,
+        # because that is what stops a launch, and it stays up rather than
+        # clearing.
         mixed = self._shared_mods_warning(directory)
         if mixed:
-            self._notice(mixed)
+            send(lambda: self._notice(mixed))
 
     @staticmethod
     def _shared_mods_warning(directory: Path) -> Optional[str]:
@@ -638,17 +792,21 @@ class Api:
 
     def _restore_account_worker(self) -> None:
         # The saved login lives inside the game folder, alongside versions
-        # and mods.
-        directory = self._directory
+        # and mods, so a login restored for a folder that is no longer the
+        # current one is dropped rather than signing the new folder in.
+        directory, generation = self._folder_snapshot()
+
+        def push(event: str, payload: dict) -> bool:
+            return self._while_current(generation, lambda: self._push("account", event, payload))
+
         saved = auth.load_account(directory)
         if saved is None or not saved.refresh_token:
-            self._push("account", "onSignedOut", {"message": None})
+            push("onSignedOut", {"message": None})
             return
 
         client_id = _client_id()
         if client_id is None:
-            self._push(
-                "account",
+            push(
                 "onSignedOut",
                 {
                     "username": saved.username,
@@ -660,15 +818,15 @@ class Api:
             )
             return
 
-        self._push("account", "onRestoring", {"username": saved.username})
+        if not push("onRestoring", {"username": saved.username}):
+            return
         try:
             account = auth.refresh(client_id, saved.refresh_token)
             auth.save_account(account, directory)
         except LoginRequired:
             # The normal end of a token's life, not an error worth shouting
             # about. Say it once and leave the panel signed out.
-            self._push(
-                "account",
+            push(
                 "onSignedOut",
                 {
                     "username": saved.username,
@@ -677,15 +835,18 @@ class Api:
             )
             return
         except AuthError as exc:
-            self._push(
-                "account",
+            push(
                 "onSignedOut",
                 {"username": saved.username, "message": f"Could not restore your login: {exc}"},
             )
             return
 
-        self._account = account
-        self._push("account", "onSignedIn", {"username": account.username, "uuid": account.uuid})
+        def signed_in() -> None:
+            self._account = account
+            self._push("account", "onSignedIn", {"username": account.username, "uuid": account.uuid})
+
+        if not self._while_current(generation, signed_in):
+            LOG.info("Dropping the login restored for %s: the game folder changed.", directory)
 
     def sign_in(self) -> dict:
         """Interactive Microsoft login, browser and all, off the UI thread."""
@@ -764,6 +925,16 @@ class Api:
         if not self._claim():
             LOG.warning("play() refused: another job is already running.")
             return {"ok": False, "error": "Something else is still running."}
+        # Checked again now the flag is held: a folder change that landed
+        # between the check above and the claim signed the old login out,
+        # and from here on nothing can change folder (or account) under it.
+        if self._account is None or not self._account.access_token:
+            LOG.warning("play() refused: the game folder changed and signed out first.")
+            self._release()
+            return {
+                "ok": False,
+                "error": "Sign in first -- Minecraft will not start without an account.",
+            }
         threading.Thread(
             target=self._play_worker,
             args=(version, variant, int(memory_mb or launch.DEFAULT_MEMORY_MB)),
@@ -1000,7 +1171,9 @@ class Api:
         in a newer game is upgraded for good, and a newer world is silently
         left out of an older game's list -- which looks exactly like a
         deleted world. Neither blocks; this returns False only if they
-        actively cancel. Once per version per session.
+        actively cancel. Once per version per session -- but only once they
+        have said OK to everything: a Cancel means the warning was heeded,
+        and the next Play for that version warns again.
         """
         key = (str(directory), profile_id)
         if key in self._world_warned:
@@ -1014,8 +1187,6 @@ class Api:
         except Exception:  # noqa: BLE001 -- a warning must never stop a launch
             LOG.exception("World check failed for %s", profile_id)
             return True
-
-        self._world_warned.add(key)
 
         # Hidden worlds first: that is the one that gets mistaken for data
         # loss, and the one where cancelling and picking a newer version is
@@ -1033,17 +1204,20 @@ class Api:
             if not proceed:
                 return False
 
-        if not upgrading:
-            return True
+        if upgrading:
+            proceed = self._confirm(
+                "World format will be upgraded",
+                f"{len(upgrading)} world(s) were made in an older version than {base}:\n\n"
+                f"{self._world_listing(upgrading)}\n\n"
+                "Opening one in this version upgrades its format permanently. It will "
+                "not open in the older version afterwards.\n\n"
+                "Worlds you do not open are untouched. Continue?",
+            )
+            if not proceed:
+                return False
 
-        return self._confirm(
-            "World format will be upgraded",
-            f"{len(upgrading)} world(s) were made in an older version than {base}:\n\n"
-            f"{self._world_listing(upgrading)}\n\n"
-            "Opening one in this version upgrades its format permanently. It will "
-            "not open in the older version afterwards.\n\n"
-            "Worlds you do not open are untouched. Continue?",
-        )
+        self._world_warned.add(key)
+        return True
 
     def _ensure_profile(
         self,
@@ -1071,14 +1245,14 @@ class Api:
 
             instance = installer.instance_directory(profile_id, directory)
             self._status("Installing the optimization pack from Modrinth...")
-            # Sodium goes in as a candidate rather than a fallback decided
-            # here -- install_collection reads what the jars declare and drops
-            # whichever of a mutually exclusive pair came second.
+            # Sodium goes in first, so it wins any declared conflict (VulkanMod)
+            # whatever order the collection lists things in. Where Sodium has no
+            # build yet, the collection's own renderer stands in.
             entries = mods.install_collection(
                 mods.OPTIMIZATION_COLLECTION,
                 version,
                 instance,
-                extra_projects=("sodium",),
+                preferred_projects=("sodium",),
                 on_progress=report,
             )
             # Just installed, so the skip list it wrote is current: no point
@@ -1177,6 +1351,12 @@ class Api:
         Browse. It must be a directory or somewhere one can be created --
         a fresh folder is fine, Minecraft's own install fills it -- and is
         refused while a job runs, so nothing changes folder under it.
+
+        The saved login lives in the game folder, so the account follows
+        it: an actual change signs the launcher out here and tells the page,
+        and ``changed`` in the result is the page's cue to restore_account()
+        from the new folder. Saved to settings.json as well, so the choice
+        survives even if the page's own copy does not.
         """
         if not isinstance(path, str) or not path.strip():
             return {"ok": False, "error": "No folder given."}
@@ -1193,10 +1373,26 @@ class Api:
             directory.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             return {"ok": False, "error": f"Could not create {directory}: {exc}"}
-        if directory != self._directory:
-            LOG.info("Game folder set to %s", directory)
-        self._directory = directory
-        return {"ok": True, "path": str(directory)}
+        # The busy check is repeated and held through the switch: a job
+        # claiming the flag between a check and the switch would otherwise
+        # start in one folder, with one account, and have both changed
+        # under it.
+        with self._busy_lock:
+            if self._busy:
+                return {"ok": False, "error": "Something else is still running."}
+            with self._folder_lock:
+                changed = directory != self._directory
+                if changed:
+                    LOG.info("Game folder set to %s", directory)
+                    self._directory = directory
+                    self._folder_generation += 1
+                    # Inside the lock, so a restore for the old folder that
+                    # finishes now cannot slip its sign-in in after this.
+                    self._account = None
+                    self._push("account", "onSignedOut", {"message": None})
+        if changed:
+            save_game_folder(directory)
+        return {"ok": True, "path": str(directory), "changed": changed}
 
     # -- catching up on mods that were skipped --------------------------------
 
@@ -1726,7 +1922,7 @@ def main() -> int:
         )
         return 0
     create_window()
-    webview.start()
+    webview.start(**start_options())
     return 0
 
 

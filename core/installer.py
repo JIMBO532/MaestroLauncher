@@ -92,6 +92,32 @@ def _runtime_executable(runtime_name: str, directory: Path) -> Optional[str]:
     return None
 
 
+def _install_version_runtime(
+    version_id: str,
+    directory: Path,
+    on_progress: Optional[ProgressCallback] = None,
+) -> Optional[str]:
+    """Download Mojang's runtime for ``version_id`` into ``<directory>/runtime``.
+
+    Returns its java binary, or None when the version declares no runtime.
+    """
+    try:
+        information = mll.runtime.get_version_runtime_information(version_id, str(directory))
+    except Exception:
+        return None
+    if not information:
+        return None
+    callback = _build_callback(on_progress) if on_progress else None
+    try:
+        mll.runtime.install_jvm_runtime(information["name"], str(directory), callback=callback)
+    except Exception as exc:
+        raise InstallError(
+            f"Could not download the Java runtime ({information['name']}) for "
+            f"Minecraft {version_id}: {exc}"
+        ) from exc
+    return _runtime_executable(information["name"], directory)
+
+
 def find_java_executable(
     directory: Path | str,
     version_id: Optional[str] = None,
@@ -251,10 +277,15 @@ def install_fabric_loader(
     # can easily have the former and not the latter.
     java = find_java_executable(path, minecraft_version)
     if java is None:
+        # The game can be on disk without its runtime -- a folder the official
+        # launcher filled keeps its runtimes elsewhere -- so fetch Mojang's
+        # runtime for this version rather than fail on a machine with no Java.
+        java = _install_version_runtime(minecraft_version, path, on_progress)
+    if java is None:
         raise InstallError(
-            "No Java runtime found. Fabric's installer is a Java jar and needs one. "
-            f"Install Minecraft {minecraft_version} first so its bundled runtime is "
-            "downloaded, or put a JRE on PATH or in JAVA_HOME."
+            "No Java runtime found, and Mojang's runtime for Minecraft "
+            f"{minecraft_version} could not be set up. Put a JRE on PATH or in "
+            "JAVA_HOME and try again."
         )
 
     try:
@@ -293,8 +324,8 @@ def install_fabric_loader(
         # arrives as CalledProcessError rather than the old ExternalProgramError.
         # It carries no captured output; the installer writes to our own stderr.
         raise InstallError(
-            f"The Fabric installer exited with code {exc.returncode}. Its output is "
-            "above."
+            f"The Fabric installer exited with code {exc.returncode}. Check your "
+            "internet connection and try again."
         ) from exc
     except OSError as exc:
         raise InstallError(f"Failed writing Fabric files to {path}: {exc}") from exc

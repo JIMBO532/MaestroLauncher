@@ -421,9 +421,17 @@ def take_install_outcome(workdir: Path | str) -> Optional[InstallOutcome]:
         return None
     target = str(data.get("target_version") or "")
     release_url = str(data.get("release_url") or "")
+    succeeded = bool(_parse_version(target)) and _parse_version(__version__) >= _parse_version(target)
+    if succeeded:
+        # The installer has done its job; keeping ~25 MB of it around helps
+        # nobody. A failed one stays, next to its log, for diagnosis.
+        try:
+            (Path(workdir) / INSTALLER_ASSET_NAME).unlink(missing_ok=True)
+        except OSError:
+            pass
     return InstallOutcome(
         target_version=target,
-        succeeded=bool(_parse_version(target)) and _parse_version(__version__) >= _parse_version(target),
+        succeeded=succeeded,
         log_path=str(data.get("log_path") or ""),
         release_url=release_url if _is_github_https(release_url) else FALLBACK_RELEASES_URL,
     )

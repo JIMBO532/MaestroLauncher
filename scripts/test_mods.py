@@ -101,7 +101,7 @@ def test_collection() -> int:
         for version in (older, newer):
             instance = instance_directory(f"{version}-optimized", root)
             entries = install_collection(OPTIMIZATION_COLLECTION, version, instance,
-                                         extra_projects=("sodium",))
+                                         preferred_projects=("sodium",))
             jars = sorted(p.name for p in (instance / "mods").glob("*.jar"))
             instances[version] = (instance, entries, jars)
             kept = [e for e in entries if e.installed]
@@ -160,6 +160,19 @@ def test_collection() -> int:
             print("FAILED: neither instance ended up with a renderer at all.")
             return 1
         print("    exactly one renderer survives in each instance")
+
+        # Sodium is preferred: wherever it has a build, it is the renderer kept.
+        for version, (instance, entries, _jars) in instances.items():
+            sodium = [e for e in entries if e.project_id == "sodium"]
+            ids = {m.mod_id for m in
+                   (read_fabric_metadata(j) for j in (instance / "mods").glob("*.jar")) if m}
+            if sodium and sodium[0].installed and "vulkanmod" in ids:
+                print(f"FAILED: {version} kept VulkanMod over an installable Sodium.")
+                return 1
+            if sodium and sodium[0].error and "conflict" in sodium[0].error:
+                print(f"FAILED: {version} dropped Sodium for a conflict: {sodium[0].error}")
+                return 1
+        print("    Sodium wins over VulkanMod wherever it has a build")
 
         # -- a mod with no compatible build ----------------------------------
         #

@@ -37,8 +37,13 @@ import gui_web.app as web  # noqa: E402
 # Keep this run out of the real launcher.log.
 web.LOG.disabled = True
 
+# ...and out of the real settings.json: set_game_folder() saves the folder
+# there, and every case below points the Api at a throwaway one.
+_SETTINGS_DIR = tempfile.TemporaryDirectory(prefix="maestro-test-gui-settings-")
+web.settings_path = lambda: Path(_SETTINGS_DIR.name) / "settings.json"
+
 import core  # noqa: E402
-from core import installer, launch, mods  # noqa: E402
+from core import auth, installer, launch, mods, worlds  # noqa: E402
 from core.auth import Account  # noqa: E402
 from core.installer import InstallError, Progress  # noqa: E402
 from core.mods import ModError  # noqa: E402
@@ -67,16 +72,24 @@ def check(label: str, condition: bool, detail: str = "") -> None:
 
 
 class FakeWindow:
-    """Stands in for a pywebview window: records what would run in the page."""
+    """Stands in for a pywebview window: records what would run in the page,
+    and answers every confirmation dialog with ``answer``."""
 
-    def __init__(self) -> None:
+    def __init__(self, answer: bool = True) -> None:
         self.scripts: list[str] = []
+        self.answer = answer
+        self.dialogs: list[str] = []
 
     def evaluate_js(self, script: str) -> None:
         self.scripts.append(script)
 
     def create_confirmation_dialog(self, title: str, message: str) -> bool:
-        return True
+        self.dialogs.append(title)
+        return self.answer
+
+    def pushed(self, call: str) -> list[str]:
+        """Every script that called ``call``, e.g. ``"versions.onLoaded("``."""
+        return [script for script in self.scripts if call in script]
 
 
 class BrokenWindow:
@@ -344,6 +357,239 @@ def test_dwell_matches() -> None:
         )
 
 
+TEST_ACCOUNT = Account(
+    username="Tester",
+    uuid="00000000000000000000000000000000",
+    access_token="fake-access-token",
+    refresh_token="fake-refresh-token",
+)
+
+
+def test_webview_storage_persists() -> None:
+    """main() starts WebView2 with a persistent profile, not InPrivate.
+
+    pywebview defaults to private_mode=True, which deletes the profile -- and
+    every setting the page keeps in localStorage -- when the window closes.
+    """
+    print("\nSettings survive a restart\n")
+    real_start = web.webview.start
+    real_acquire = web.singleton.acquire
+    real_create = web.create_window
+    calls: list[dict] = []
+    try:
+        web.webview.start = lambda *args, **kwargs: calls.append(kwargs)
+        web.singleton.acquire = lambda: True
+        web.create_window = lambda: None
+        web.main()
+    finally:
+        web.webview.start = real_start
+        web.singleton.acquire = real_acquire
+        web.create_window = real_create
+    kwargs = calls[0] if calls else {}
+    check("main() calls webview.start once", len(calls) == 1, repr(calls))
+    check("with private_mode=False", kwargs.get("private_mode") is False, repr(kwargs))
+    storage = kwargs.get("storage_path")
+    check(
+        "with storage_path inside the launcher's data folder",
+        bool(storage) and Path(storage).parent == web.data_dir(),
+        repr(storage),
+    )
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as temp:
+        api = web.Api()
+        api.bind(FakeWindow())  # type: ignore[arg-type]
+        api.set_game_folder(temp)
+        reopened = web.Api()
+        check(
+            "the game folder is remembered Python-side by the next Api",
+            reopened.get_game_folder()["path"] == str(Path(temp).resolve()),
+            repr(reopened.get_game_folder()),
+        )
+    # The folder is gone now, like an unplugged drive.
+    check(
+        "a saved folder that no longer exists falls back to the default",
+        web.Api().get_game_folder()["path"] == str(installer.default_directory()),
+        repr(web.Api().get_game_folder()),
+    )
+
+
+def test_world_warning_cancel() -> None:
+    """Cancelling a world warning must not mark it as shown."""
+    print("\nWorld warning\n")
+    real = (
+        worlds.worlds_needing_upgrade,
+        worlds.worlds_too_new,
+        installer.base_game_version,
+    )
+    world = worlds.World(name="Old", folder="Old", data_version=1, version_name="1.20.1")
+    try:
+        worlds.worlds_needing_upgrade = lambda *_args: [world]
+        worlds.worlds_too_new = lambda *_args: []
+        installer.base_game_version = lambda *_args: "1.21.4"
+        with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as temp:
+            window = FakeWindow(answer=False)
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            directory = Path(temp)
+            first = api._confirm_world_state("1.21.4", directory)
+            second = api._confirm_world_state("1.21.4", directory)
+            check("Cancel stops the launch", first is False and second is False, f"{first}, {second}")
+            check(
+                "and the next Play warns again",
+                len(window.dialogs) == 2,
+                repr(window.dialogs),
+            )
+            window.answer = True
+            accepted = api._confirm_world_state("1.21.4", directory)
+            again = api._confirm_world_state("1.21.4", directory)
+            check("OK lets the launch go ahead", accepted is True and again is True)
+            check(
+                "and only then is the warning not repeated",
+                len(window.dialogs) == 3,
+                repr(window.dialogs),
+            )
+    finally:
+        worlds.worlds_needing_upgrade, worlds.worlds_too_new, installer.base_game_version = real
+
+
+def test_folder_change() -> None:
+    """Changing the game folder drops stale results and signs the old login out."""
+    print("\nChanging the game folder\n")
+
+    real_ordered = web._ordered_versions
+    real_load = auth.load_account
+    real_refresh = auth.refresh
+    real_save = auth.save_account
+    real_client_id = web._client_id
+    real_mixed = installer.mixed_version_mods
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as first, \
+            tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as second:
+        old = Path(first).resolve()
+        new = Path(second).resolve()
+        try:
+            installer.mixed_version_mods = lambda _directory: {}
+
+            # -- the account follows the folder --
+            window = FakeWindow()
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(str(old))
+            api._account = TEST_ACCOUNT
+            window.scripts.clear()
+            moved = api.set_game_folder(str(new))
+            check("a real change says so", moved.get("changed") is True, repr(moved))
+            check("and forgets the old folder's login", api._account is None, repr(api._account))
+            check(
+                "and tells the page it is signed out",
+                len(window.pushed("account.onSignedOut(")) == 1,
+                repr(window.scripts),
+            )
+            api._account = TEST_ACCOUNT
+            window.scripts.clear()
+            same = api.set_game_folder(str(new))
+            check("the same folder again is not a change", same.get("changed") is False, repr(same))
+            check(
+                "and keeps the login",
+                api._account is TEST_ACCOUNT and not window.pushed("account.onSignedOut("),
+                repr(window.scripts),
+            )
+
+            # -- a folder change landing just before Play claims the flag --
+            window = FakeWindow()
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(str(old))
+            api._account = TEST_ACCOUNT
+            real_claim = api._claim
+
+            def claim_after_switch() -> bool:
+                api.set_game_folder(str(new))
+                return real_claim()
+
+            api._claim = claim_after_switch  # type: ignore[method-assign]
+            raced = api.play("1.21.4", "fabric", 2048)
+            check(
+                "Play racing a folder change is refused, not started signed out",
+                raced.get("ok") is False and "Sign in" in raced.get("error", ""),
+                repr(raced),
+            )
+            check("and it gives the busy flag back", api._busy is False)
+            api._busy = True
+            refused = api.set_game_folder(str(old))
+            check(
+                "a folder change while a job runs is refused",
+                refused.get("ok") is False and api._directory == new,
+                repr(refused),
+            )
+            api._busy = False
+
+            # -- a version list for the old folder is dropped --
+            release = threading.Event()
+            started = threading.Event()
+
+            def slow(directory: Path) -> tuple[list[dict], None]:
+                if directory == old:
+                    started.set()
+                    release.wait(10)
+                return ([{"version": directory.name, "fabricInstalled": True,
+                          "optimizedInstalled": False}], None)
+
+            web._ordered_versions = slow
+            window = FakeWindow()
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(str(old))
+            api.list_versions()
+            started.wait(10)
+            api.set_game_folder(str(new))
+            api.list_versions()
+            release.set()
+            join_worker("maestro-versions")
+            loaded = window.pushed("versions.onLoaded(")
+            check(
+                "only the new folder's version list reaches the page",
+                len(loaded) == 1 and new.name in loaded[0] and old.name not in loaded[0],
+                repr(loaded),
+            )
+
+            # -- and so is a login restored for the old folder --
+            release.clear()
+            started.clear()
+
+            def slow_refresh(_client_id: str, _token: str) -> Account:
+                started.set()
+                release.wait(10)
+                return TEST_ACCOUNT
+
+            auth.load_account = lambda _directory: TEST_ACCOUNT
+            auth.refresh = slow_refresh
+            auth.save_account = lambda _account, directory: Path(directory)
+            web._client_id = lambda: "test-client-id"
+            window = FakeWindow()
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(str(old))
+            api.restore_account()
+            started.wait(10)
+            api.set_game_folder(str(new))
+            release.set()
+            join_worker("maestro-restore")
+            check(
+                "a login restored for the old folder does not sign the new one in",
+                api._account is None and not window.pushed("account.onSignedIn("),
+                repr(window.scripts),
+            )
+        finally:
+            release.set()
+            web._ordered_versions = real_ordered
+            auth.load_account = real_load
+            auth.refresh = real_refresh
+            auth.save_account = real_save
+            web._client_id = real_client_id
+            installer.mixed_version_mods = real_mixed
+
+
 def main() -> int:
     print("MaestroLauncher GUI test (gui_web, headless)\n")
 
@@ -355,6 +601,9 @@ def main() -> int:
         test_offline_version_list()
         test_push_is_safe()
         test_dwell_matches()
+        test_webview_storage_persists()
+        test_world_warning_cancel()
+        test_folder_change()
     except Exception as exc:  # noqa: BLE001
         print(f"\nFAILED: the test itself blew up: {type(exc).__name__}: {exc}")
         raise

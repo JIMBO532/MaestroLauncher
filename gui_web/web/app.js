@@ -192,6 +192,7 @@
   }
 
   function openSettingsPanel() {
+    measureDockClearance();
     settingsPanel.hidden = false;
     settingsToggle.setAttribute("aria-expanded", "true");
   }
@@ -290,9 +291,15 @@
     resolveGameFolder = resolve;
   });
 
-  function setGameFolderDisplay(path) {
+  // The folder app.py's Api is working in, as far as this page knows. Every
+  // version list says which folder it is for, and one for any other folder
+  // is stale -- see versions.onLoaded. null until known.
+  var currentGameFolder = null;
+
+  function setGameFolderDisplay(path, isFolder) {
     gameFolderPath.textContent = path;
     gameFolderPath.title = path;
+    if (isFolder !== false) currentGameFolder = path;
   }
 
   function showCurrentGameFolder() {
@@ -303,7 +310,7 @@
 
   onBridgeReady(function (available) {
     if (!available) {
-      setGameFolderDisplay("Not available in this preview");
+      setGameFolderDisplay("Not available in this preview", false);
       resolveGameFolder();
       return;
     }
@@ -344,13 +351,20 @@
           holdStatus((applied && applied.error) || "Could not use that folder.", "error");
           return;
         }
-        var changed = applied.path !== gameFolderPath.textContent;
+        var changed = typeof applied.changed === "boolean"
+          ? applied.changed
+          : applied.path !== currentGameFolder;
         setGameFolderDisplay(applied.path);
         writeLocal("maestro.gameFolder", applied.path);
         closeSettingsPanel();
+        if (!changed) return;
         // Which versions are installed is a property of the folder, so the
         // list is stale the moment the folder changes.
-        if (changed) reloadVersions();
+        reloadVersions();
+        // So is the login: it is saved inside the folder. app.py already
+        // signed the old one out and said so; bring back whatever login the
+        // new folder has, the same way startup does.
+        window.pywebview.api.restore_account();
       });
     });
   });
@@ -469,6 +483,7 @@
   var versionsData = null;     // [{version, fabricInstalled, optimizedInstalled}], null until loaded
   var currentSelection = null; // {version, variant}
   var groupElements = {};      // version -> its rendered .version-menu__group
+  var jobBusy = false;         // a job holds app.py's busy flag -- see setBusy
 
   function openVersionMenu() {
     versionMenu.hidden = false;
@@ -540,6 +555,9 @@
     var optimizedOpt = group.querySelector('[data-variant="optimized"]');
     setOptionState(fabricOpt, entry.fabricInstalled);
     setOptionState(optimizedOpt, entry.optimizedInstalled);
+    // A list that arrives mid-job is as locked as the one it replaces.
+    fabricOpt.disabled = jobBusy;
+    optimizedOpt.disabled = jobBusy;
 
     return group;
   }
@@ -558,7 +576,12 @@
     });
     versionList.appendChild(fragment);
 
-    if (!currentSelection) {
+    // A selection for a version this list does not have is left over from
+    // another folder's list; the default for this one replaces it.
+    var stillListed = !!currentSelection && versionsData.some(function (entry) {
+      return entry.version === currentSelection.version;
+    });
+    if (!stillListed) {
       currentSelection = defaultSelection(versionsData);
       updateClosedLabel();
       offerSkippedMods();
@@ -672,6 +695,12 @@
       }
     },
     onLoaded: function (payload) {
+      // app.py already drops a list whose folder changed mid-fetch; this is
+      // the page's own half of that, in case one is ever in flight anyway.
+      if (payload.directory && currentGameFolder && payload.directory !== currentGameFolder) {
+        console.log("[versions] ignored a list for " + payload.directory + ", now in " + currentGameFolder);
+        return;
+      }
       versionsData = payload.versions || [];
       renderVersions();
       applyFilter();
@@ -886,7 +915,13 @@
 
   // Locked inputs while a job runs, so nothing changes under it. Play is the
   // deliberate exception while signed out -- see the click handler.
+  //
+  // The version menu is left open if it was: an install started from it
+  // draws its progress inline in its own row, which nobody would ever see
+  // if the menu closed the moment the job began. Its options are locked
+  // instead, like every other input.
   function setBusy(busy) {
+    jobBusy = busy;
     var locked = [
       playButton,
       versionToggle,
@@ -903,12 +938,14 @@
         locked.push(element);
       }
     );
+    Array.prototype.forEach.call(versionList.querySelectorAll(".version-menu__option"), function (element) {
+      locked.push(element);
+    });
     locked.forEach(function (element) {
       if (element) element.disabled = busy;
     });
     contentDropzone.classList.toggle("is-locked", busy);
     if (busy) {
-      closeVersionMenu();
       closeAccountPanel();
     }
   }
@@ -1042,8 +1079,14 @@
     },
     // Something to read that is not a failure -- the mixed shared mods
     // folder, mods still skipped after a catch-up install. Held like an
-    // error, without the error tone.
+    // error, without the error tone. A held error still outranks it: the
+    // notice is added after the error rather than erasing it.
     onNotice: function (text) {
+      if (statusHeld && jobStatus.getAttribute("data-tone") === "error") {
+        var current = jobStatus.textContent;
+        if (current.indexOf(text) === -1) holdStatus(current + " " + text, "error");
+        return;
+      }
       holdStatus(text);
     },
     onPlayStarted: function (payload) {
@@ -1127,6 +1170,7 @@
   }
 
   function openAboutPanel() {
+    measureDockClearance();
     aboutPanel.hidden = false;
     aboutToggle.setAttribute("aria-expanded", "true");
     if (aboutLoaded) return;
@@ -1304,7 +1348,15 @@
     root.style.setProperty("--dock-clearance", Math.round(window.innerHeight - top + 16) + "px");
   }
 
+  // Settings and About size themselves against this too, so it has to be
+  // right before any panel opens, not only once Content has: measured now,
+  // on every resize, and whenever the bottom group itself changes height
+  // (the progress bar appearing, a status line wrapping).
+  measureDockClearance();
   window.addEventListener("resize", measureDockClearance);
+  if (window.ResizeObserver) {
+    new ResizeObserver(measureDockClearance).observe(bottomGroup);
+  }
 
   function openContentPanel() {
     measureDockClearance();

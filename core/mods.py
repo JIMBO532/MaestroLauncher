@@ -744,6 +744,7 @@ def install_collection(
     allow_unstable: bool = True,
     prefer_newest: bool = True,
     extra_projects: Sequence[str] = (),
+    preferred_projects: Sequence[str] = (),
     on_progress: Optional[ProgressCallback] = None,
 ) -> list[CollectionEntry]:
     """Install a collection into one game directory, and report on every project.
@@ -767,13 +768,21 @@ def install_collection(
     same checks, which is how an alternative renderer gets offered without
     risking it landing beside one it conflicts with.
 
+    ``preferred_projects`` are installed *before* the collection, so they win any
+    declared conflict whatever order the collection lists its mods in -- which
+    is how Sodium is kept over VulkanMod. If a preferred mod has no build for
+    this version, it is skipped and the collection's own pick stands.
+
     Whatever could not be installed is written to the instance's skip list, so a
     later session can re-check whether a build has appeared since.
     """
     found = fetch_collection(collection)
-    wanted = list(found.project_ids) + [
-        p for p in extra_projects if p not in found.project_ids
-    ]
+    preferred = [p for p in preferred_projects if p not in found.project_ids]
+    wanted = (
+        preferred
+        + list(found.project_ids)
+        + [p for p in extra_projects if p not in found.project_ids and p not in preferred]
+    )
     results = _install_projects(
         wanted, game_version, directory,
         loader=loader, allow_unstable=allow_unstable,

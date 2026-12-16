@@ -367,18 +367,22 @@ html, body {
 /* ------------------------------------------------------------ the settings
    panel -- the one deliberate exception to "nothing sits in a panel": a
    handful of real controls need somewhere to live, and a menu is the honest
-   way to hold them. Anchored off the rail, vertically centred on the
-   Settings icon rather than pinned by a hand-tuned offset, because the
-   panel is tall enough now that a fixed offset would risk running off the
-   top or bottom of a short window. Capped height plus an inner scroller
-   guards the same case. */
+   way to hold them. Anchored off the rail, vertically centred in the space
+   above the dock rather than on the whole window: centred on the window,
+   a short one (1024x640) put its bottom edge over the version selector.
+   top/bottom plus auto margins centre it between the two edges; the bottom
+   edge is --dock-clearance, which app.js measures from the real bottom
+   group. The height is capped to that same space, and the inner scroller
+   takes whatever does not fit. */
 .settings-panel {
   position: absolute;
-  top: 50%;
+  top: 12px;
+  bottom: var(--dock-clearance, 220px);
+  margin: auto 0;
+  height: fit-content;
   right: calc(var(--edge) + 64px + 14px);
-  transform: translateY(-50%);
   width: 300px;
-  max-height: min(72vh, 560px);
+  max-height: min(72vh, 560px, calc(100vh - var(--dock-clearance, 220px) - 24px));
   display: flex;
   flex-direction: column;
   padding: 6px;
@@ -565,11 +569,17 @@ html, body {
 /* The smallest of the floating panels -- static text, no controls, so it
    gets no scroller and no fixed height. Same anchor as Settings: centred on
    the rail rather than hand-measured against the About icon specifically. */
+/* Placed like .settings-panel, and for the same reason: centred on the
+   window, its bottom edge reached the dock at the minimum size. */
 .about-panel {
   position: absolute;
-  top: 50%;
+  top: 12px;
+  bottom: var(--dock-clearance, 220px);
+  margin: auto 0;
+  height: fit-content;
+  max-height: calc(100vh - var(--dock-clearance, 220px) - 24px);
+  overflow-y: auto;
   right: calc(var(--edge) + 64px + 14px);
-  transform: translateY(-50%);
   width: 260px;
   padding: 22px 20px;
   background: rgba(10, 10, 10, 0.92);
@@ -1122,6 +1132,12 @@ html, body {
 }
 
 .version-menu__option:hover { background-color: rgba(255, 255, 255, 0.08); }
+
+/* Locked while a job runs (app.js setBusy). The row that is installing
+   stays at full strength -- its progress bar is the thing to watch. */
+.version-menu__option:disabled { cursor: default; }
+.version-menu__option:disabled:hover { background-color: transparent; }
+.version-menu__option:disabled:not([data-state="installing"]) { opacity: 0.5; }
 
 .version-menu__option-main {
   display: flex;

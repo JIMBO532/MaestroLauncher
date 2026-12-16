@@ -254,7 +254,10 @@ def main() -> int:
     again = install_optimized_profile(version, TARGET)
     check("building it twice is safe and stable", again == profile, again)
 
-
+    print(f"\n  {_passed} passed, {_failed} failed")
+    if _failed:
+        print("\nFAILED")
+        return 1
 
     print("\nMilestone 4 PASSED")
     return 0

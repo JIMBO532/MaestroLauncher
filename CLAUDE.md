@@ -42,4 +42,5 @@ main.py      entry point (runs gui_web)
 - Target OS: Windows 11
 - Game dir default: `%APPDATA%/.minecraft`, but every function takes an explicit
   directory argument — never hardcode.
-- Fabric install shells out to a Java jar, so a JRE must be on PATH.
+- Fabric install shells out to a Java jar. It uses Mojang's bundled runtime in
+  `<dir>/runtime` (downloaded if missing), so no JRE on PATH is needed.

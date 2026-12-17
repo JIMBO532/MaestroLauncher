@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import minecraft_launcher_lib as mll
+import requests
 
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
@@ -208,7 +209,60 @@ def installed_versions(directory: Path | str) -> list[str]:
     path = Path(directory).expanduser()
     if not path.exists():
         return []
-    return [v["id"] for v in mll.utils.get_installed_versions(str(path))]
+    try:
+        return [v["id"] for v in mll.utils.get_installed_versions(str(path))]
+    except (OSError, ValueError, KeyError, TypeError):
+        # mll reads every versions/<id>/<id>.json and gives up on the first
+        # one it cannot parse -- a download cut short is enough -- which
+        # took the whole version list (and Play) down with it. Same listing,
+        # skipping what cannot be read; the broken one is reinstalled when
+        # it is next played.
+        return _readable_versions(path)
+
+
+def _readable_versions(path: Path) -> list[str]:
+    """installed_versions() without the versions whose JSON cannot be read."""
+    found: list[str] = []
+    try:
+        entries = sorted(os.listdir(path / "versions"))
+    except OSError:
+        return []
+    for name in entries:
+        try:
+            data = json.loads((path / "versions" / name / f"{name}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("id"), str):
+            found.append(data["id"])
+    return found
+
+
+def version_files_complete(version_id: str, directory: Path | str) -> bool:
+    """False when a version's install visibly did not finish.
+
+    mll writes ``versions/<id>/<id>.json`` first and the client jar last but
+    one, so an install cut short (offline, closed mid-download) leaves a
+    version that is "installed" by :func:`is_installed` but cannot start.
+    The jar being there at the size Mojang published is a cheap sign the
+    rest was done; re-running :func:`install_version` repairs it either way.
+    A profile with no client download of its own (Fabric's, which inherits)
+    has nothing to check here -- check the version it inherits from.
+    """
+    folder = Path(directory).expanduser() / "versions" / version_id
+    try:
+        data = json.loads((folder / f"{version_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    downloads = data.get("downloads") if isinstance(data, dict) else None
+    client = downloads.get("client") if isinstance(downloads, dict) else None
+    if not isinstance(client, dict):
+        return True
+    try:
+        actual = (folder / f"{version_id}.jar").stat().st_size
+    except OSError:
+        return False
+    expected = client.get("size")
+    return not (isinstance(expected, int) and expected > 0 and actual != expected)
 
 
 def base_game_version(version_id: str, directory: Path | str) -> str:
@@ -250,8 +304,22 @@ def install_version(
         mll.install.install_minecraft_version(version_id, str(path), callback=callback)
     except mll.exceptions.VersionNotFound as exc:
         raise InstallError(f"Minecraft version '{version_id}' does not exist.") from exc
+    except requests.RequestException as exc:
+        # Checked before OSError, which it subclasses: "failed writing game
+        # files" sent people looking at their disk when the network dropped.
+        raise InstallError(
+            f"Could not download Minecraft {version_id} -- check your internet "
+            f"connection and press Play again. ({exc})"
+        ) from exc
+    except mll.exceptions.InvalidChecksum as exc:
+        raise InstallError(
+            f"A Minecraft {version_id} file arrived damaged. Press Play again to "
+            "download it once more."
+        ) from exc
     except OSError as exc:
         raise InstallError(f"Failed writing game files to {path}: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 -- the GUI must never see a library traceback
+        raise InstallError(f"Installing Minecraft {version_id} failed unexpectedly: {exc}") from exc
 
     return path
 
@@ -1101,7 +1169,9 @@ def install_optimized_profile(
     """
     path = _prepare_directory(directory)
 
-    if not is_installed(minecraft_version, path):
+    if not is_installed(minecraft_version, path) or not version_files_complete(
+        minecraft_version, path
+    ):
         install_version(minecraft_version, path, on_progress=on_progress)
 
     fabric_id = install_fabric_loader(
@@ -1123,9 +1193,9 @@ def install_optimized_profile(
     target = path / "versions" / profile_id
     try:
         target.mkdir(parents=True, exist_ok=True)
-        (target / f"{profile_id}.json").write_text(
-            json.dumps(data, indent=2), encoding="utf-8"
-        )
+        # Atomic: a half-written profile JSON makes mll's version listing
+        # fail outright.
+        _write_json_atomic(target / f"{profile_id}.json", data)
     except OSError as exc:
         raise InstallError(f"Could not write the profile {profile_id}: {exc}") from exc
 
@@ -1194,7 +1264,9 @@ def install_fabric_with_sodium(
     """
     path = _prepare_directory(directory)
 
-    if not is_installed(minecraft_version, path):
+    if not is_installed(minecraft_version, path) or not version_files_complete(
+        minecraft_version, path
+    ):
         install_version(minecraft_version, path, on_progress=on_progress)
 
     profile_id = install_fabric_loader(

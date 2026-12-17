@@ -474,6 +474,67 @@ def main() -> int:
         worlds_too_new(TARGET, "0.0.1-nope", TARGET) == [],
     )
 
+    # -- joining a server, and the launch.py fixes that came with it -----------
+    print("\nJoin and process hygiene\n")
+    from core.launch import minecraft_version_of
+
+    joined = build_command(
+        version, TARGET, DUMMY_USERNAME, DUMMY_UUID, DUMMY_TOKEN, join=("mc.example.com", 25570)
+    )
+    if "--quickPlayMultiplayer" in joined:
+        at = joined.index("--quickPlayMultiplayer")
+        check("join adds the quick play pair", joined[at + 1] == "mc.example.com:25570")
+        check("and nothing else", joined[:at] + joined[at + 2:] == command)
+    else:
+        check("join on an old version appends --server/--port",
+              joined[-4:] == ["--server", "mc.example.com", "--port", "25570"] and joined[:-4] == command)
+    check("join=None leaves the command unchanged",
+          build_command(version, TARGET, DUMMY_USERNAME, DUMMY_UUID, DUMMY_TOKEN, join=None) == command)
+    check("a vanilla version is its own Minecraft version", minecraft_version_of(version, TARGET) == version)
+
+    check("redact() also catches the token inside a longer argument",
+          redact([f"--accessToken={DUMMY_TOKEN}"], DUMMY_TOKEN) == [f"--accessToken={REDACTED}"])
+
+    unsafe = default_log_path("pack:My/Pack", TARGET)
+    check("a profile id with : or / makes a valid log name",
+          ":" not in unsafe.name and "/" not in unsafe.name, unsafe.name)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "a.log"
+        taken = default_log_path("x", tmp)
+        taken.parent.mkdir(parents=True, exist_ok=True)
+        taken.write_text("earlier launch in the same second", encoding="utf-8")
+        check("default_log_path never reuses an existing file", default_log_path("x", tmp) != taken)
+
+        # A caller that only polls (the GUI) must not leak the log handle.
+        game = _spawn([sys.executable, "-c", "print('bye')"], Path(tmp), log, token=DUMMY_TOKEN)
+        deadline = time.monotonic() + 30
+        while game.is_running() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        check("is_running() closes our log handle once the game exits",
+              game._log_handle is not None and game._log_handle.closed)
+
+        sleeper = _spawn([sys.executable, "-c", "import time; time.sleep(60)"], Path(tmp),
+                         Path(tmp) / "b.log")
+        started = time.monotonic()
+        sleeper.terminate(grace_seconds=5)
+        check("terminate() stops and reaps a running game",
+              sleeper.process.returncode is not None, repr(sleeper.process.returncode))
+        check("terminate() returns promptly", time.monotonic() - started < 10)
+
+        missing = Path(tmp) / "not yet created" / "game dir"
+        game = _spawn([sys.executable, "-c", "pass"], missing, Path(tmp) / "c.log")
+        game.wait(timeout=30)
+        check("a missing working folder (with spaces) is created, not a crash", missing.is_dir())
+
+        try:
+            _spawn([str(Path(tmp) / "no java here.exe")], Path(tmp), Path(tmp) / "d.log",
+                   token=DUMMY_TOKEN)
+            check("a missing java raises LaunchError", False, "nothing raised")
+        except LaunchError as exc:
+            check("a missing java raises LaunchError", True)
+            check("and its message says what to do", "Install the version again" in str(exc), str(exc))
+
     # core.launch must not drag in auth.
     check("core.launch does not import core.auth", "core.auth" not in sys.modules)
 

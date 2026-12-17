@@ -23,6 +23,16 @@
   // Every control on this screen is wired to core/ now. The "[not wired]"
   // reporter that used to live here has nothing left to report.
 
+  // app.py's methods return {ok: false} rather than raising, so a rejected
+  // bridge call is a bug, not a user mistake. Say so instead of leaving a
+  // control silently dead.
+  window.addEventListener("unhandledrejection", function (event) {
+    console.log("[bridge] unhandled rejection: " + (event.reason && event.reason.message || event.reason));
+    if (typeof holdStatus === "function") {
+      holdStatus("Something went wrong inside the launcher. Try again; if it keeps happening, restart MaestroLauncher.", "error");
+    }
+  });
+
   /* ---------------------------------------------------------- background -- */
 
   var DEFAULT_BACKGROUND_URL = "assets/background.jpg";
@@ -671,7 +681,14 @@
     var progressFill = option.querySelector(".version-menu__progress-fill");
     progressWrap.hidden = false;
     progressFill.style.transform = "scaleX(0)";
-    window.pywebview.api.install_variant(version, variant);
+    window.pywebview.api.install_variant(version, variant).then(function (result) {
+      // Refused (something else is running): no worker will ever report
+      // back, so the row must not stay "installing" forever.
+      if (result && !result.ok) {
+        window.__maestro.versions.onInstallError({ version: version, variant: variant, error: result.error });
+        if (result.error) holdStatus(result.error, "error");
+      }
+    });
   }
 
   versionToggle.addEventListener("click", function (event) {
@@ -1481,7 +1498,9 @@
     }
     clearResults();
     showHint('Searching Modrinth for "' + query + '" (' + currentContentType + ", " + currentSelection.version + ")...");
-    window.pywebview.api.search_content(query, currentContentType, currentSelection.version);
+    window.pywebview.api.search_content(query, currentContentType, currentSelection.version).then(function (result) {
+      if (result && !result.ok) showHint(result.error || "Search could not start.");
+    });
   }
 
   searchButton.addEventListener("click", doContentSearch);
@@ -1501,7 +1520,12 @@
     var project = row.getAttribute("data-project");
     button.setAttribute("data-state", "installing");
     button.textContent = "0%";
-    window.pywebview.api.install_content(project, currentContentType, currentSelection.version, currentSelection.variant);
+    window.pywebview.api.install_content(project, currentContentType, currentSelection.version, currentSelection.variant).then(function (result) {
+      if (result && !result.ok) {
+        window.__maestro.content.onInstallError({ project: project, error: result.error });
+        if (result.error) holdStatus(result.error, "error");
+      }
+    });
   });
 
   function chooseContentFiles() {
@@ -1515,9 +1539,13 @@
     }
     window.pywebview.api.pick_content_files().then(function (result) {
       if (result && result.ok && result.paths && result.paths.length) {
-        window.pywebview.api.import_content_files(result.paths, currentSelection.version, currentSelection.variant);
+        window.pywebview.api.import_content_files(result.paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
       }
     });
+  }
+
+  function reportRefusedImport(result) {
+    if (result && !result.ok && result.error) holdStatus(result.error, "error");
   }
 
   addFilesButton.addEventListener("click", chooseContentFiles);
@@ -1601,7 +1629,7 @@
         return;
       }
       if (!hasBridge()) return;
-      window.pywebview.api.import_content_files(paths, currentSelection.version, currentSelection.variant);
+      window.pywebview.api.import_content_files(paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
     },
     onImportProgress: function (payload) {
       contentDropzone.textContent = payload.status + " (" + payload.percent + "%)";

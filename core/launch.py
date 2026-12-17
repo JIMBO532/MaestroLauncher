@@ -9,6 +9,10 @@ credentials today and lets real login plug in unchanged later.
 
 The access token appears inside the command line. Never print or log a command
 without running it through :func:`redact` first.
+
+``join=(host, port)`` makes the game connect to a server as soon as it starts.
+The flags for that come from :func:`core.servers.join_options` and are handed to
+``minecraft_launcher_lib`` as options like everything else.
 """
 
 from __future__ import annotations
@@ -26,7 +30,8 @@ from typing import IO, Optional, Sequence
 import minecraft_launcher_lib as mll
 
 from core import __version__
-from core.installer import find_java_executable, is_installed
+from core.installer import base_game_version, find_java_executable, is_installed
+from core.servers import ServerError, join_options
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
 DEFAULT_MEMORY_MB = 2048
@@ -63,20 +68,41 @@ class RunningGame:
         return self.process.pid
 
     def is_running(self) -> bool:
-        return self.process.poll() is None
+        """True while the game process is alive. Once it has exited, this also
+        releases our copy of the log file, so a caller that only ever polls
+        (as the GUI does) does not leak one open file per launch."""
+        if self.process.poll() is None:
+            return True
+        self._close_log()
+        return False
 
     def wait(self, timeout: Optional[float] = None) -> int:
-        """Block until the game exits and return its exit code."""
-        try:
-            code = self.process.wait(timeout=timeout)
-        finally:
-            self._close_log()
+        """Block until the game exits and return its exit code.
+
+        Raises ``subprocess.TimeoutExpired`` if ``timeout`` passes first; the
+        game keeps running and keeps logging in that case.
+        """
+        code = self.process.wait(timeout=timeout)
+        self._close_log()
         return code
 
-    def terminate(self) -> None:
-        """Ask the game to close. Safe to call after it has already exited."""
-        if self.is_running():
-            self.process.terminate()
+    def terminate(self, grace_seconds: float = 5.0) -> None:
+        """Close the game: ask first, then force it if it has not gone within
+        ``grace_seconds``. The process is always reaped, so nothing is left
+        behind as a zombie. Safe to call after it has already exited."""
+        if self.process.poll() is None:
+            try:
+                self.process.terminate()
+                self.process.wait(timeout=max(0.0, grace_seconds))
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                try:
+                    self.process.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    pass  # Killed but not yet reaped; poll() will reap it later.
+            except OSError:
+                # Already exited between poll() and terminate(): reap it.
+                self.process.poll()
         self._close_log()
 
     def _close_log(self) -> None:
@@ -146,10 +172,36 @@ def summarize_crash_report(path: Path | str) -> Optional[str]:
 
 
 def redact(command: Sequence[str], token: str) -> list[str]:
-    """Copy a command with the access token replaced, safe to print or log."""
+    """Copy a command with the access token replaced, safe to print or log.
+
+    Replaces the token wherever it appears, including inside a longer argument
+    such as ``--accessToken=<token>``, not only when it is a whole argument.
+    """
     if not token:
         return list(command)
-    return [REDACTED if part == token else part for part in command]
+    return [REDACTED if part == token else part.replace(token, REDACTED) for part in command]
+
+
+def _redact_text(text: str, token: str) -> str:
+    return text.replace(token, REDACTED) if token else text
+
+
+_MAX_PROFILE_DEPTH = 10
+
+
+def minecraft_version_of(version_id: str, directory: Path | str) -> str:
+    """The vanilla Minecraft version under a profile: "1.21.1" for
+    ``fabric-loader-0.19.5-1.21.1`` or ``1.21.1-optimized``, following
+    ``inheritsFrom`` as many levels as the profiles chain."""
+    current = version_id
+    seen = {current}
+    for _ in range(_MAX_PROFILE_DEPTH):
+        parent = base_game_version(current, directory)
+        if parent == current or parent in seen:
+            return current
+        seen.add(parent)
+        current = parent
+    return current
 
 
 def resolve_java_executable(version_id: str, directory: Path | str) -> str:
@@ -189,12 +241,17 @@ def build_command(
     demo: bool = False,
     launcher_name: str = "MaestroLauncher",
     launcher_version: str = __version__,
+    join: Optional[tuple[str, int]] = None,
 ) -> list[str]:
     """Build the full command line that starts the game.
 
     ``username``, ``uuid`` and ``token`` are passed through as given -- this
     module does not validate them against Mojang, so dummy values build a
     complete command for testing without a login.
+
+    ``join=(host, port)`` adds the flags that connect straight to a server:
+    ``--quickPlayMultiplayer host:port`` on 1.20 and newer, ``--server host
+    --port port`` before that. ``None`` leaves the command exactly as it was.
 
     The returned list contains the access token; see :func:`redact`.
     """
@@ -212,6 +269,7 @@ def build_command(
         demo=demo,
         launcher_name=launcher_name,
         launcher_version=launcher_version,
+        join=join,
     )
     return command
 
@@ -244,15 +302,26 @@ def _build_command(
     demo: bool = False,
     launcher_name: str = "MaestroLauncher",
     launcher_version: str = __version__,
+    join: Optional[tuple[str, int]] = None,
 ) -> tuple[list[str], Optional[str]]:
     """:func:`build_command`, plus the plain-ASCII temp folder the game must
     also get as TEMP/TMP, or None when no path needed rescuing."""
     path = Path(directory).expanduser().resolve()
 
     if not username or not uuid or not token:
-        raise LaunchError("username, uuid and token are all required to launch.")
-    if memory_mb < MINIMUM_MEMORY_MB:
-        raise LaunchError(f"memory_mb must be at least {MINIMUM_MEMORY_MB}.")
+        raise LaunchError("You need to be signed in to play. Sign in and try again.")
+    if isinstance(memory_mb, bool) or not isinstance(memory_mb, int) or memory_mb < MINIMUM_MEMORY_MB:
+        raise LaunchError(
+            f"The game needs at least {MINIMUM_MEMORY_MB} MB of memory. "
+            "Raise the memory setting and try again."
+        )
+    if resolution is not None:
+        try:
+            width, height = (int(resolution[0]), int(resolution[1]))
+        except (TypeError, ValueError, IndexError) as exc:
+            raise LaunchError("The window size setting isn't valid. Reset it and try again.") from exc
+        if width <= 0 or height <= 0:
+            raise LaunchError("The window size setting isn't valid. Reset it and try again.")
     if not is_installed(version_id, path):
         raise LaunchError(
             f"Minecraft {version_id} is not installed in {path}. Install it first."
@@ -303,27 +372,53 @@ def _build_command(
     if safe_game_directory is not None:
         options["gameDirectory"] = safe_game_directory
     if resolution is not None:
-        width, height = resolution
         options["customResolution"] = True
         options["resolutionWidth"] = str(width)
         options["resolutionHeight"] = str(height)
 
+    if join is not None:
+        try:
+            host, port = join
+            options.update(join_options(minecraft_version_of(version_id, path), host, port))
+        except ServerError as exc:
+            raise LaunchError(f"Can't join that server: {exc}") from exc
+        except (TypeError, ValueError) as exc:
+            raise LaunchError(
+                "Can't join that server: its address isn't valid. Edit the server and try again."
+            ) from exc
+
     try:
         command = mll.command.get_minecraft_command(version_id, safe_directory, options)
     except mll.exceptions.VersionNotFound as exc:
-        raise LaunchError(f"Minecraft version '{version_id}' was not found.") from exc
+        raise LaunchError(
+            f"Minecraft {version_id} was not found. Install it again from the version list."
+        ) from exc
     except OSError as exc:
-        raise LaunchError(f"Could not read the game files in {path}: {exc}") from exc
+        raise LaunchError(
+            f"Could not read the game files in {path}: {_redact_text(str(exc), token)}. "
+            "Install the version again to repair them."
+        ) from exc
     except Exception as exc:
-        raise LaunchError(f"Could not build the launch command: {exc}") from exc
+        raise LaunchError(
+            f"Could not build the launch command: {_redact_text(str(exc), token)}. "
+            "Install the version again to repair it."
+        ) from exc
     return command, java_temp
 
 
 def default_log_path(version_id: str, directory: Path | str) -> Path:
     """A timestamped log file for this launch, inside the game directory."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    safe_version = version_id.replace(os.sep, "_").replace("/", "_")
-    return Path(directory).expanduser().resolve() / LOG_DIRNAME / f"{safe_version}-{stamp}.log"
+    # Profile ids can hold characters Windows forbids in file names.
+    safe_version = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", version_id).strip(" .") or "game"
+    folder = Path(directory).expanduser().resolve() / LOG_DIRNAME
+    candidate = folder / f"{safe_version}-{stamp}.log"
+    # Two launches in the same second must not overwrite each other's log.
+    counter = 1
+    while candidate.exists() and counter < 1000:
+        candidate = folder / f"{safe_version}-{stamp}-{counter}.log"
+        counter += 1
+    return candidate
 
 
 # Windows creation flags. Named here rather than used inline because the reason
@@ -406,28 +501,50 @@ def _spawn(
     Kept separate from :func:`launch` so the spawn-and-capture behaviour can be
     tested with a harmless command instead of the game.
     """
+    if not command:
+        raise LaunchError("There was nothing to start. Try pressing Play again.")
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         handle = log_path.open("wb")
     except OSError as exc:
-        raise LaunchError(f"Could not open the log file {log_path}: {exc}") from exc
+        raise LaunchError(
+            f"Could not create the game's log file {log_path} ({exc.strerror or exc}). "
+            "Check there is free disk space and try again."
+        ) from exc
 
+    # list2cmdline quotes arguments with spaces, so the logged line is one a
+    # person could actually paste into a terminal.
     header = (
         f"MaestroLauncher {datetime.now().isoformat(timespec='seconds')}\n"
-        f"{' '.join(redact(command, token))}\n\n"
+        f"{subprocess.list2cmdline(redact(command, token))}\n\n"
     )
     try:
-        handle.write(header.encode("utf-8"))
+        handle.write(header.encode("utf-8", errors="replace"))
         handle.flush()
-    except OSError:
-        # A log we cannot write a header to is still worth trying to use.
-        pass
+    except OSError as exc:
+        handle.close()
+        raise LaunchError(
+            f"Could not write the game's log file {log_path} ({exc.strerror or exc}). "
+            "Check there is free disk space and try again."
+        ) from exc
+
+    try:
+        working_directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        handle.close()
+        raise LaunchError(
+            f"Could not create the game folder {working_directory} ({exc.strerror or exc}). "
+            "Check the folder is not read-only and try again."
+        ) from exc
 
     try:
         process = _popen_detached(command, working_directory, handle, env)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         handle.close()
-        raise LaunchError(f"Could not start {command[0]}: {exc}") from exc
+        raise LaunchError(
+            f"Could not start Java ({command[0]}): {_redact_text(str(exc), token)}. "
+            "Install the version again so its Java runtime is repaired."
+        ) from exc
 
     return RunningGame(
         process=process,
@@ -450,8 +567,12 @@ def launch(
     resolution: Optional[tuple[int, int]] = None,
     demo: bool = False,
     log_path: Path | str | None = None,
+    join: Optional[tuple[str, int]] = None,
 ) -> RunningGame:
     """Build the command and start the game, logging its output to a file.
+
+    ``join=(host, port)`` makes the game connect to that server once it has
+    loaded; see :func:`build_command`.
 
     Returns as soon as the process is running; call ``wait()`` on the result to
     block until the game exits.
@@ -469,6 +590,7 @@ def launch(
         game_directory=game_directory,
         resolution=resolution,
         demo=demo,
+        join=join,
     )
 
     destination = (
@@ -476,7 +598,9 @@ def launch(
         if log_path is not None
         else default_log_path(version_id, path)
     )
-    working_directory = Path(game_directory).expanduser().resolve() if game_directory else path
+    working_directory = (
+        Path(game_directory).expanduser().resolve() if game_directory is not None else path
+    )
 
     # Only when a path needed rescuing; otherwise the game inherits our
     # environment exactly as before.

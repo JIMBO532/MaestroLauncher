@@ -166,11 +166,16 @@ def _destination_for(kind: FileKind, source: Path, directory: Path) -> Path:
     # The name comes from whatever the user picked, so strip any directory part
     # before using it, then confirm the result really is inside the game folder.
     name = Path(source.name.replace("\\", "/")).name
-    if not name or name in {".", ".."}:
+    if not name or name in {".", ".."} or ":" in name:
         raise ImportFileError("has an unusable filename")
 
-    destination = (directory / folder / name).resolve()
-    if directory not in destination.parents:
+    # Not resolved: resourcepacks/ and shaderpacks/ are junctions into the
+    # shared folder (installer.link_shared_data), so resolving the path lands
+    # outside ``directory`` for every pack -- which is exactly where it should
+    # go. A bare file name cannot climb out of its folder, which is the check.
+    target_folder = directory / folder
+    destination = target_folder / name
+    if destination.parent != target_folder:
         raise ImportFileError("would land outside the game folder")
     return destination
 
@@ -209,24 +214,40 @@ def import_file(
     except ImportFileError as exc:
         return ImportResult(source=source, kind=kind, error=str(exc))
 
-    if source.resolve() == destination:
+    try:
+        same_file = source.resolve() == destination.resolve()
+    except OSError:
+        same_file = False
+    if same_file:
         return ImportResult(source=source, kind=kind, destination=destination, skipped=True)
 
-    if destination.exists() and not overwrite:
-        if destination.stat().st_size == source.stat().st_size:
+    try:
+        if destination.exists() and not overwrite:
+            if destination.stat().st_size == source.stat().st_size:
+                return ImportResult(
+                    source=source, kind=kind, destination=destination, skipped=True
+                )
             return ImportResult(
-                source=source, kind=kind, destination=destination, skipped=True
+                source=source,
+                kind=kind,
+                error=f"already exists in {destination.parent.name}/ with different contents",
             )
-        return ImportResult(
-            source=source,
-            kind=kind,
-            error=f"already exists in {destination.parent.name}/ with different contents",
-        )
+    except OSError as exc:
+        return ImportResult(source=source, kind=kind, error=f"could not be checked ({exc})")
 
+    # Copied under a temporary name and renamed into place, so a copy cut
+    # short (disk full, unplugged drive) never leaves a truncated jar where
+    # the game would load it.
+    partial = destination.with_name(destination.name + ".part")
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+        shutil.copy2(source, partial)
+        partial.replace(destination)
     except OSError as exc:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
         return ImportResult(source=source, kind=kind, error=f"could not be copied ({exc})")
 
     return ImportResult(source=source, kind=kind, destination=destination)

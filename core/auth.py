@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import codecs
 import json
+import logging
 import os
+import tempfile
+import time
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass, field
@@ -67,6 +70,35 @@ class LoginRequired(AuthError):
 
 class LoginCancelled(AuthError):
     """The person closed the browser or refused the consent screen."""
+
+
+class AuthOffline(AuthError):
+    """The login servers could not be reached. The saved login is still good."""
+
+
+_OFFLINE_MESSAGE = (
+    "You're offline, or Microsoft's login servers can't be reached right now. "
+    "Check your internet connection and try again. Your saved login has been kept."
+)
+
+_SERVICE_HICCUP_MESSAGE = (
+    "Microsoft's sign-in service gave an unexpected answer. Try again in a few "
+    "minutes. If it keeps happening, sign out and sign in again."
+)
+
+
+def _network_error(exc: requests.RequestException, what: str) -> AuthError:
+    """Turn a requests failure into a plain-English AuthError.
+
+    Connection failures and timeouts mean "offline": callers must not treat them
+    as a dead login. Anything else is the server misbehaving.
+    """
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return AuthOffline(_OFFLINE_MESSAGE)
+    return AuthError(
+        f"Could not reach the login servers while {what} ({type(exc).__name__}). "
+        "Try again in a few minutes."
+    )
 
 
 @dataclass(frozen=True)
@@ -114,6 +146,11 @@ def _wait_for_redirect(
     captured: dict[str, str] = {}
 
     class Handler(BaseHTTPRequestHandler):
+        # A connection that opens and then sends nothing (a browser preconnect)
+        # would otherwise block handle_request() forever and the deadline below
+        # would never be checked. The handler drops it after 5 s instead.
+        timeout = 5
+
         # BaseHTTPRequestHandler logs every hit to stderr; core does not print.
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -154,18 +191,20 @@ def _wait_for_redirect(
         on_status(f"Waiting for the browser to come back to {redirect_uri}")
 
     # A per-request timeout lets handle_request() return so the deadline is checked
-    # even when nothing ever hits the port.
+    # even when nothing ever hits the port. The deadline is wall-clock: counting
+    # handle_request() calls instead let a burst of stray requests (favicon
+    # probes) end the wait early, and a slow request stretch it.
     server.timeout = 1.0
-    remaining = timeout
+    deadline = time.monotonic() + timeout
 
     try:
         while not captured:
-            if remaining <= 0:
+            if time.monotonic() >= deadline:
                 raise AuthError(
-                    f"Timed out after {timeout:.0f}s waiting for the login redirect."
+                    f"Timed out after {timeout:.0f}s waiting for the login redirect. "
+                    "Click Sign in to try again."
                 )
             server.handle_request()
-            remaining -= server.timeout
     except KeyboardInterrupt:
         raise LoginCancelled("Login cancelled.") from None
     finally:
@@ -186,12 +225,17 @@ def login(
     timeout: float = DEFAULT_TIMEOUT,
     open_browser: bool = True,
     on_status: Optional[StatusCallback] = None,
+    select_account: bool = False,
 ) -> Account:
     """Run the interactive login and return the signed-in account.
 
     Opens the system browser, waits for the redirect on ``redirect_uri``, then
     exchanges the code. ``open_browser=False`` leaves opening it to the caller,
     which is what the GUI wants when it shows the URL itself.
+
+    ``select_account=True`` makes Microsoft show its account picker instead of
+    silently reusing whoever is signed in to the browser -- what "Add account"
+    needs so a second Microsoft account can be chosen.
     """
     if not client_id:
         raise AuthError("No Azure client ID. See PLAN.md M0.")
@@ -202,6 +246,9 @@ def login(
         )
     except Exception as exc:
         raise AuthError(f"Could not build the login URL: {exc}") from exc
+
+    if select_account:
+        login_url = _with_query_param(login_url, "prompt", "select_account")
 
     if on_status:
         on_status("Opening your browser to sign in with Microsoft")
@@ -225,6 +272,18 @@ def login(
         on_status("Exchanging the code with Xbox Live and Minecraft services")
 
     return _exchange_code(client_id, redirect_uri, auth_code, code_verifier)
+
+
+def _with_query_param(url: str, key: str, value: str) -> str:
+    """Return ``url`` with ``key`` set to ``value``, replacing any existing one."""
+    parts = urllib.parse.urlsplit(url)
+    query = [
+        (k, v)
+        for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if k != key
+    ]
+    query.append((key, value))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
 
 
 def _exchange_code(
@@ -253,7 +312,7 @@ def _exchange_code(
             "That Microsoft account does not own Minecraft: Java Edition."
         ) from exc
     except requests.RequestException as exc:
-        raise AuthError(f"Could not reach the login servers: {exc}") from exc
+        raise _network_error(exc, "finishing the sign in") from exc
     except KeyError as exc:
         # Microsoft answered, but not with a token. complete_login() indexes the
         # token response straight away, so a refusal arrives as a bare
@@ -284,7 +343,8 @@ def refresh(client_id: str, refresh_token: str) -> Account:
     """Trade a saved refresh token for a fresh session, without a browser.
 
     Raises ``LoginRequired`` when the token has expired or been revoked, which is
-    the caller's cue to run ``login()`` again.
+    the caller's cue to run ``login()`` again. Raises ``AuthOffline`` when the
+    servers cannot be reached -- that must NOT be treated as a dead login.
     """
     if not client_id:
         raise AuthError("No Azure client ID. See PLAN.md M0.")
@@ -307,13 +367,21 @@ def refresh(client_id: str, refresh_token: str) -> Account:
     except mll.exceptions.AccountNotOwnMinecraft as exc:
         raise AuthError("That Microsoft account does not own Minecraft: Java Edition.") from exc
     except requests.RequestException as exc:
-        raise AuthError(f"Could not reach the login servers: {exc}") from exc
+        # Includes requests' JSONDecodeError (an HTML error page from a proxy or
+        # captive portal). ConnectionError/Timeout become AuthOffline.
+        raise _network_error(exc, "renewing the saved login") from exc
     except KeyError as exc:
-        raise LoginRequired(
-            f"Renewing the saved login returned no {exc}. Sign in again."
-        ) from exc
+        # A refused refresh token is caught above: complete_refresh() checks the
+        # token response for "error" first. A KeyError comes from a later hop
+        # (Xbox Live, XSTS, Minecraft) answering without the expected field,
+        # which is a service hiccup, not proof the saved login is dead. Mapping
+        # it to LoginRequired used to make login_or_refresh() delete a good login.
+        raise AuthError(_SERVICE_HICCUP_MESSAGE) from exc
     except Exception as exc:
-        raise AuthError(f"Renewing the saved login failed unexpectedly: {exc}") from exc
+        raise AuthError(
+            f"Renewing the saved login failed unexpectedly ({type(exc).__name__}). "
+            "Try again in a few minutes."
+        ) from exc
 
     return _to_account(data)
 
@@ -328,26 +396,68 @@ def save_account(account: Account, directory: Path | str) -> Path:
 
     The file holds a live credential. It is written owner-only where the OS
     honours that, but it is not encrypted -- treat it like a password file.
+    Newer code keeps logins in ``core.accounts`` instead; this stays for callers
+    that have not moved yet.
+
+    The write is atomic (temp file + ``os.replace``): a crash or a full disk
+    half-way through used to leave a truncated file, which reads back as "no
+    login" and silently lost the only copy of the rotated refresh token.
     """
     path = account_path(directory)
+    payload = {
+        "username": account.username,
+        "uuid": account.uuid,
+        "refresh_token": account.refresh_token,
+    }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "username": account.username,
-            "uuid": account.uuid,
-            "refresh_token": account.refresh_token,
-        }
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        atomic_write_bytes(path, json.dumps(payload, indent=2).encode("utf-8"))
     except OSError as exc:
-        raise AuthError(f"Could not save the login to {path}: {exc}") from exc
-
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        # Best effort. Windows ACLs do not map onto this and it is not fatal.
-        pass
-
+        raise AuthError(
+            f"Could not save the login to {path} ({exc.strerror or type(exc).__name__}). "
+            "Check the folder is not read-only and the disk is not full."
+        ) from exc
     return path
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` so readers see the old file or the new, never half.
+
+    The temp file is made owner-only before it is filled, so the secret is
+    never briefly world-readable. Raises OSError; callers wrap it.
+    """
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            # Best effort. Windows ACLs do not map onto this and it is not fatal.
+            pass
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace_with_retry(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _replace_with_retry(src: Path, dst: Path, attempts: int = 20) -> None:
+    """``os.replace`` that rides out Windows' transient sharing violations.
+
+    A virus scanner or indexer briefly opening the target makes the replace
+    fail with PermissionError; a short retry is the standard cure.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.05)
 
 
 def load_account(directory: Path | str) -> Optional[Account]:
@@ -401,11 +511,14 @@ def login_or_refresh(
             on_status(f"Restoring the saved login for {saved.username or 'your account'}")
         try:
             account = refresh(client_id, saved.refresh_token)
-            save_account(account, directory)
-            return account
         except LoginRequired:
-            # Expired or revoked. Drop it and fall through to a real login.
-            clear_account(directory)
+            # Expired or revoked. Fall through to a real login; the dead file is
+            # replaced when that succeeds. AuthOffline and other AuthErrors
+            # propagate and leave the saved login alone.
+            pass
+        else:
+            _save_quietly(account, directory)
+            return account
 
     account = login(
         client_id,
@@ -414,8 +527,20 @@ def login_or_refresh(
         open_browser=open_browser,
         on_status=on_status,
     )
-    save_account(account, directory)
+    _save_quietly(account, directory)
     return account
+
+
+def _save_quietly(account: Account, directory: Path | str) -> None:
+    """Save a login that already worked; failing to save must not fail it.
+
+    The person is signed in either way -- they would only have to sign in
+    again next start -- so the error goes to the log, not the screen.
+    """
+    try:
+        save_account(account, directory)
+    except AuthError as exc:
+        logging.getLogger(__name__).warning("Signed in, but the login was not saved: %s", exc)
 
 
 def load_client_id(env_file: Path | str | None = None) -> Optional[str]:

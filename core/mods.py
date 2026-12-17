@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 import requests
 
@@ -55,6 +56,11 @@ USER_AGENT = (
 # (connect, read) -- the CDN is usually quick, but a cold file can stall a while.
 TIMEOUT = (10.0, 30.0)
 CHUNK_SIZE = 1 << 16
+
+# A failed download is tried this many times in all, waiting a little longer
+# before each retry.
+DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_RETRY_DELAY_S = 1.5
 
 # Where a project's file belongs inside the game directory, by project type.
 # Anything unrecognised is treated as a mod, which is the common case.
@@ -396,7 +402,11 @@ def download_file(
             on_progress(Progress(status, current, total))
 
     if destination.exists() and not overwrite:
-        if not file.sha1 or _sha1(destination) == file.sha1:
+        try:
+            intact = not file.sha1 or _sha1(destination) == file.sha1
+        except OSError:
+            intact = False  # unreadable counts as corrupt: fetch it again
+        if intact:
             size = destination.stat().st_size
             emit(f"Already installed: {file.filename}", size, size)
             return destination
@@ -404,11 +414,55 @@ def download_file(
 
     partial = destination.with_name(destination.name + ".part")
     status = f"Downloading {file.filename}"
-    digest = hashlib.sha1()
+
+    # A dropped connection or a corrupt transfer is usually gone on the next
+    # try; one blip should not fail a 30-mod pack install.
     written = 0
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            written = _download_once(file, partial, status, emit)
+            break
+        except _TransientDownloadError as exc:
+            partial.unlink(missing_ok=True)
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise ModUnavailable(str(exc)) from exc
+            time.sleep(DOWNLOAD_RETRY_DELAY_S * attempt)
 
     try:
+        partial.replace(destination)
+    except OSError as exc:
+        partial.unlink(missing_ok=True)
+        raise ModError(f"Could not move {file.filename} into {target_dir}: {exc}") from exc
+
+    emit(f"Installed {file.filename}", written, written)
+    return destination
+
+
+class _TransientDownloadError(ModError):
+    """A download failure worth trying again: network, server-side or corrupt."""
+
+
+def _download_once(
+    file: ModFile,
+    partial: Path,
+    status: str,
+    emit: Callable[[str, int, int], None],
+) -> int:
+    """One attempt at fetching ``file`` into ``partial``. Returns bytes written.
+
+    Raises ``_TransientDownloadError`` for what a retry could fix and
+    ``ModError`` for what it could not. Never leaves ``partial`` behind on a
+    failure.
+    """
+    digest = hashlib.sha1()
+    written = 0
+    try:
         with _get_session().get(file.url, stream=True, timeout=TIMEOUT) as response:
+            if response.status_code == 429 or response.status_code >= 500:
+                raise _TransientDownloadError(
+                    f"Could not download {file.filename}: Modrinth answered "
+                    f"HTTP {response.status_code}. Try again in a minute."
+                )
             if not response.ok:
                 raise ModError(
                     f"Download failed with HTTP {response.status_code}: {file.url}"
@@ -427,7 +481,10 @@ def download_file(
                     emit(status, written, total or written)
     except requests.RequestException as exc:
         partial.unlink(missing_ok=True)
-        raise ModError(f"Could not download {file.filename}: {exc}") from exc
+        raise _TransientDownloadError(
+            f"Could not download {file.filename} -- check your internet connection "
+            f"and try again ({exc})."
+        ) from exc
     except OSError as exc:
         partial.unlink(missing_ok=True)
         raise ModError(f"Failed writing {partial}: {exc}") from exc
@@ -438,20 +495,14 @@ def download_file(
 
     if written == 0:
         partial.unlink(missing_ok=True)
-        raise ModError(f"{file.filename} downloaded as an empty file.")
+        raise _TransientDownloadError(f"{file.filename} downloaded as an empty file.")
 
     if file.sha1 and digest.hexdigest() != file.sha1:
         partial.unlink(missing_ok=True)
-        raise ModError(f"{file.filename} failed its SHA-1 check; the download was corrupt.")
-
-    try:
-        partial.replace(destination)
-    except OSError as exc:
-        partial.unlink(missing_ok=True)
-        raise ModError(f"Could not move {file.filename} into {target_dir}: {exc}") from exc
-
-    emit(f"Installed {file.filename}", written, written)
-    return destination
+        raise _TransientDownloadError(
+            f"{file.filename} failed its SHA-1 check; the download was corrupt."
+        )
+    return written
 
 
 def install_project(
@@ -689,7 +740,12 @@ def _install_projects(
     jar's own game-version pin, and the conflicts the jars declare.
     """
     wanted = list(project_ids)
-    titles = project_titles(wanted)
+    try:
+        titles = project_titles(wanted)
+    except ModError:
+        # Names are a nicety; each mod's own lookup below reports Modrinth
+        # being unreachable properly, per mod, as retryable.
+        titles = {}
 
     total = len(wanted)
     results: list[CollectionEntry] = []
@@ -918,6 +974,15 @@ class SkippedMod:
     reason: str
 
 
+def _write_json_atomic(path: Path, payload: object) -> None:
+    """Write JSON beside ``path`` and rename it into place, so a crash or a
+    full disk mid-write leaves the old file rather than half of a new one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
 def skipped_path(directory: Path | str) -> Path:
     """Where the skip list for an instance directory lives."""
     return Path(directory).expanduser() / SKIPPED_FILENAME
@@ -936,8 +1001,7 @@ def record_skipped(directory: Path | str, entries: Sequence[CollectionEntry]) ->
         if not entry.installed
     ]
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        _write_json_atomic(path, payload)
     except OSError as exc:
         raise ModError(f"Could not record skipped mods in {path}: {exc}") from exc
     return path
@@ -971,10 +1035,7 @@ def _write_skipped(directory: Path | str, skipped: Sequence[SkippedMod]) -> None
         {"project_id": s.project_id, "title": s.title, "reason": s.reason} for s in skipped
     ]
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(path.name + ".tmp")
-        temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        temp.replace(path)
+        _write_json_atomic(path, payload)
     except OSError as exc:
         raise ModError(f"Could not record skipped mods in {path}: {exc}") from exc
 
@@ -1054,18 +1115,13 @@ def install_skipped(
                 SkippedMod(entry.project_id, entry.title, entry.error)
             )
 
-    path = skipped_path(directory)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                [
-                    {"project_id": s.project_id, "title": s.title, "reason": s.reason}
-                    for s in still_skipped
-                ],
-                indent=2,
-            ),
-            encoding="utf-8",
+        _write_json_atomic(
+            skipped_path(directory),
+            [
+                {"project_id": s.project_id, "title": s.title, "reason": s.reason}
+                for s in still_skipped
+            ],
         )
     except OSError:
         pass

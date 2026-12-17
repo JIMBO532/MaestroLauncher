@@ -224,6 +224,34 @@ def test_outcome_reported_once():
         assert outcome.succeeded and outcome.release_url == update.FALLBACK_RELEASES_URL
 
 
+def test_outcome_survives_a_marker_it_cannot_delete():
+    # Antivirus holding the marker open must not make startup raise.
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        marker = workdir / update.PENDING_MARKER
+        marker.write_text(json.dumps({"target_version": __version__, "release_url": "https://github.com/a"}))
+        real_unlink = Path.unlink
+
+        def locked(self, *args, **kwargs):
+            if self.name == update.PENDING_MARKER:
+                raise PermissionError(32, "in use by another process")
+            return real_unlink(self, *args, **kwargs)
+
+        Path.unlink = locked
+        try:
+            outcome = update.take_install_outcome(workdir)
+        finally:
+            Path.unlink = real_unlink
+        assert outcome and outcome.succeeded, outcome
+
+
+def test_download_folder_failure_is_an_update_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        blocker = Path(tmp) / "not-a-folder"
+        blocker.write_text("x")
+        expect(update.UpdateError, lambda: update.download_installer("https://github.com/x", blocker / "sub" / "a.exe"))
+
+
 def test_installer_gets_no_pyinstaller_variables():
     # A one-file build's private _PYI_* variables, passed on through the
     # installer, made the reopened launcher refuse to start.

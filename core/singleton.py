@@ -35,17 +35,27 @@ def acquire() -> bool:
         return True
 
     try:
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-    except AttributeError:
+        # use_last_error: ctypes saves GetLastError() right after the call.
+        # Calling kernel32.GetLastError() separately afterwards reads whatever
+        # the interpreter did in between, which can miss ALREADY_EXISTS and
+        # let a second copy start.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
         # Not Windows -- nothing here is enforceable, so don't pretend it is.
         return True
 
+    from ctypes import wintypes
+
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = kernel32.CreateMutexW(None, False, _MUTEX_NAME)
+    last_error = ctypes.get_last_error()
     if not handle:
         # Could not even ask. Startup should not block over that.
         return True
 
-    if kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
+    if last_error == _ERROR_ALREADY_EXISTS:
         kernel32.CloseHandle(handle)
         return False
 

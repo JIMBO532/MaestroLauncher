@@ -147,3 +147,31 @@ icon rail on the right edge for Content, Settings and About. Nothing else.
 - [x] Slice 3: content browsing and local file import
 - [x] Slice 4: account and launching
 - [x] Retire `gui/` once the web frontend covers everything it did
+
+---
+
+## M9 — Reliability, mods, servers and accounts
+
+Requested 2026-12-17. Code signing is out of scope.
+
+### Phase 0 — Audit
+- [x] Bug hunt across auth, launch, installer, downloads and UI state; fix high and medium bugs
+
+### Phase 1 — Bug-proofing
+- [ ] Step 1: pre-flight check before Play and Join (disk, RAM, Java, install integrity)
+- [ ] Step 2: Repair button (re-verify and re-download game, Fabric, mods; user data untouched)
+- [ ] Step 3: Copy logs (one redacted .txt bundle, saved and copied to the clipboard)
+
+### Phase 2 — Mods and modpacks
+- [ ] Step 4: mod manager (list, enable/disable, delete, update all via Modrinth)
+- [ ] Step 5: modpack import (.mrpack file or Modrinth link, zip-slip guarded, rolled back on failure)
+
+### Phase 3 — Servers
+- [ ] Step 6: Servers tab (saved servers, live ping, Join with version-aware flags)
+
+### Phase 4 — Accounts and skins
+- [ ] Step 8: multiple Microsoft accounts (migrated from the single saved login)
+- [ ] Step 7: skin viewer and changer for the active account
+
+### Phase 5 — Integration
+- [ ] Cross-feature audit, full test run, release

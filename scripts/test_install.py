@@ -19,8 +19,10 @@ from core.installer import (  # noqa: E402
     InstallError,
     Progress,
     install_version,
+    installed_versions,
     is_installed,
     latest_release,
+    version_files_complete,
 )
 
 TARGET = Path(__file__).resolve().parent.parent / "test_mc"
@@ -42,6 +44,61 @@ def render(progress: Progress) -> None:
     bar = "#" * filled + "-" * (BAR_WIDTH - filled)
     status = progress.status[:42].ljust(42)
     print(f"\r[{bar}] {progress.percent:3d}%  {status}", end="", flush=True)
+
+
+def check_partial_installs(version: str, path: Path) -> bool:
+    """An install cut short is spotted, a corrupt version JSON does not take
+    the whole list down, and a network error says so. Offline, on copies."""
+    import json
+    import shutil
+    import tempfile
+
+    import minecraft_launcher_lib as mll
+    import requests
+
+    ok = True
+
+    def check(label: str, condition: bool) -> None:
+        nonlocal ok
+        print(f"  {'PASS' if condition else 'FAIL'}  {label}")
+        ok = ok and condition
+
+    print("\nPartial and broken installs\n")
+    check("the finished install counts as complete", version_files_complete(version, path))
+    with tempfile.TemporaryDirectory(prefix="maestro-partial-") as tmp:
+        root = Path(tmp)
+        folder = root / "versions" / version
+        folder.mkdir(parents=True)
+        shutil.copy2(path / "versions" / version / f"{version}.json", folder / f"{version}.json")
+        check("a version whose jar never arrived is installed...", is_installed(version, root))
+        check("...but not complete", not version_files_complete(version, root))
+        (folder / f"{version}.jar").write_bytes(b"truncated")
+        check("a truncated client jar is not complete", not version_files_complete(version, root))
+
+        broken = root / "versions" / "broken"
+        broken.mkdir()
+        (broken / "broken.json").write_text('{"id": "bro', encoding="utf-8")
+        try:
+            listed = installed_versions(root)
+            check("a half-written version JSON does not break the list", listed == [version])
+        except Exception as exc:  # noqa: BLE001
+            check(f"a half-written version JSON does not break the list ({exc!r})", False)
+        json.loads((folder / f"{version}.json").read_text(encoding="utf-8"))
+
+        real = mll.install.install_minecraft_version
+
+        def offline(*_args, **_kwargs):
+            raise requests.ConnectionError("simulated: no network")
+
+        mll.install.install_minecraft_version = offline
+        try:
+            install_version(version, root)
+            check("an offline install raises InstallError", False)
+        except InstallError as exc:
+            check("an offline install says to check the connection", "internet" in str(exc))
+        finally:
+            mll.install.install_minecraft_version = real
+    return ok
 
 
 def main() -> int:
@@ -83,6 +140,9 @@ def main() -> int:
     print(f"  client jar: {jar.exists()} ({jar.stat().st_size // 1024 // 1024} MB)"
           if jar.exists() else "  client jar: MISSING")
     print(f"  libraries:  {sum(1 for _ in (path / 'libraries').rglob('*.jar'))} jars")
+    if not check_partial_installs(version, path):
+        print("\nFAILED: partial-install checks")
+        return 1
     print("\nMilestone 1 PASSED")
     return 0
 

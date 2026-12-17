@@ -218,6 +218,31 @@ def main() -> int:
             str(list(outside.iterdir())),
         )
 
+        print("\nAn instance whose pack folders are shared (junctions)\n")
+        from core import installer
+
+        shared_game = Path(tmp) / "linked_game"
+        instance = shared_game / "maestro-instances" / "1.21.1"
+        installer.link_shared_data(instance, shared_game)
+        shared = installer.shared_data_directory(shared_game)
+        for source, folder in ((pack, "resourcepacks"), (shader, "shaderpacks")):
+            linked = import_file(source, instance)
+            check(
+                f"a {folder[:-1]} imports into a linked instance",
+                linked.ok and not linked.skipped,
+                str(linked.error),
+            )
+            check(
+                f"and lands in the shared {folder}/ folder",
+                (shared / folder / source.name).is_file(),
+            )
+            check(
+                f"no .part file is left in {folder}/",
+                not list((shared / folder).glob("*.part")),
+            )
+        repeat = import_file(pack, instance)
+        check("re-importing into a linked instance is skipped", repeat.skipped, str(repeat.error))
+
         print("\nSummary line\n")
         summary = describe(results)
         print(f"    {summary}")

@@ -383,8 +383,124 @@ def test_pack_completion() -> int:
     return 0
 
 
+def test_download_retry() -> int:
+    """Offline: a dropped or corrupt transfer is retried, a final failure
+    leaves no .part behind, and the skip list is written atomically."""
+    import hashlib
+    import tempfile
+
+    import requests
+
+    from core import mods
+
+    print("\nDownload retries (offline)\n")
+    body = b"PK\x05\x06" + b"\x00" * 18  # an empty zip: any bytes would do
+    good_sha1 = hashlib.sha1(body).hexdigest()
+
+    class FakeResponse:
+        def __init__(self, status: int, payload: bytes) -> None:
+            self.status_code = status
+            self.ok = 200 <= status < 300
+            self.headers = {"Content-Length": str(len(payload))}
+            self._payload = payload
+
+        def iter_content(self, _size: int):
+            yield self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+    def file_named(name: str) -> mods.ModFile:
+        return mods.ModFile(
+            project_id="x", project_type="mod", slug="x", version_id="v",
+            version_number="1", name="x", filename=name, url="https://cdn.invalid/x",
+            size=len(body), sha1=good_sha1, version_type="release",
+            date_published="", game_versions=("1.21.1",), loaders=("fabric",),
+        )
+
+    session = mods._get_session()
+    real_get, real_delay = session.get, mods.DOWNLOAD_RETRY_DELAY_S
+    mods.DOWNLOAD_RETRY_DELAY_S = 0.0
+    try:
+        with tempfile.TemporaryDirectory(prefix="maestro-retry-") as tmp:
+            # 1. A connection drop, then a corrupt body, then the real thing.
+            answers = [
+                requests.ConnectionError("simulated drop"),
+                FakeResponse(200, b"garbage"),
+                FakeResponse(200, body),
+            ]
+
+            def flaky(*_args, **_kwargs):
+                answer = answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            session.get = flaky
+            try:
+                path = mods.download_file(file_named("retry.jar"), tmp)
+            except mods.ModError as exc:
+                print(f"FAILED: a download that succeeds on the third try raised: {exc}")
+                return 1
+            if path.read_bytes() != body or answers:
+                print("FAILED: the retried download is wrong or did not use every attempt.")
+                return 1
+            print("    a dropped connection and a corrupt body are retried")
+
+            # 2. Always failing: a plain error, and no .part left over.
+            session.get = lambda *_a, **_k: FakeResponse(503, b"")
+            try:
+                mods.download_file(file_named("never.jar"), tmp)
+                print("FAILED: a download that always fails did not raise.")
+                return 1
+            except mods.ModUnavailable as exc:
+                print(f"    an outage ends in ModUnavailable ({exc})")
+            if list(Path(tmp).rglob("*.part")):
+                print("FAILED: a failed download left a .part file behind.")
+                return 1
+
+            # 3. A 404 is not retried.
+            calls = {"n": 0}
+
+            def missing(*_args, **_kwargs):
+                calls["n"] += 1
+                return FakeResponse(404, b"")
+
+            session.get = missing
+            try:
+                mods.download_file(file_named("gone.jar"), tmp)
+            except mods.ModError:
+                pass
+            if calls["n"] != 1:
+                print(f"FAILED: a 404 was retried {calls['n']} times.")
+                return 1
+            print("    a 404 is not retried")
+
+            # 4. The skip list never sits half-written under its real name.
+            entry = mods.CollectionEntry(project_id="p", title="P", error="no build")
+            mods.record_skipped(tmp, [entry])
+            if [s.project_id for s in mods.load_skipped(tmp)] != ["p"]:
+                print("FAILED: the skip list did not round-trip.")
+                return 1
+            if list(Path(tmp).glob("*.tmp")):
+                print("FAILED: the skip list write left a .tmp file behind.")
+                return 1
+            print("    the skip list is written via a temporary file")
+    finally:
+        session.get = real_get
+        mods.DOWNLOAD_RETRY_DELAY_S = real_delay
+    return 0
+
+
 def main() -> int:
     version = sys.argv[1] if len(sys.argv) > 1 else "1.21.1"
+
+    failure = test_download_retry()
+    if failure:
+        return failure
 
     print("MaestroLauncher mod browser test")
     print(f"  game version: {version}")

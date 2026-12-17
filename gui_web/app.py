@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import binascii
 import ctypes
+import dataclasses
 import io
 import json
 import logging
@@ -47,6 +48,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+import requests
 import webview
 from PIL import Image, UnidentifiedImageError
 
@@ -299,6 +301,32 @@ PLAY_MENU_TIMEOUT_S = 90.0
 # someone at instead of a bare "it didn't start".
 _CRASH_REPORT_RE = re.compile(r"Crash report saved to:\s*#@!@#\s*(.+)")
 
+# A Minecraft access token lasts about a day. A launcher left open past that
+# used to launch with a dead one, and multiplayer then said "Invalid session".
+# Renewed before Play once it is older than this.
+ACCESS_TOKEN_MAX_AGE_S = 12 * 60 * 60
+
+# What the game gets as its access token when Microsoft cannot be reached.
+# Single-player starts with any token; multiplayer needs a real one. Long and
+# unlike anything else in the command, because launch.redact() replaces the
+# token wherever it appears in the logged command line.
+OFFLINE_ACCESS_TOKEN = "maestro-offline-session"
+
+
+def _is_network_failure(exc: BaseException) -> bool:
+    """True when ``exc`` (or what it wraps) is the network, not the account."""
+    seen: set[int] = set()
+    current: Optional[BaseException] = exc
+    offline_type = getattr(auth, "AuthOffline", None)
+    while current is not None and id(current) not in seen:
+        if isinstance(current, requests.RequestException):
+            return True
+        if offline_type is not None and isinstance(current, offline_type):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
 
 # The Azure application this launcher signs in as.
 #
@@ -351,6 +379,16 @@ def _read_log(path: Path) -> str:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+
+
+def _close_game_log(game: launch.RunningGame) -> None:
+    """Make sure the launcher's own handle on a finished game's log is
+    closed. Nothing here ever wait()s on the game, and a handle left open
+    per launch adds up over a long session."""
+    try:
+        game.wait(timeout=1.0)
+    except Exception:  # noqa: BLE001 -- a still-running game or a closed handle: nothing to do
+        pass
 
 
 def _installed_fabric_profile(version: str, directory: Path) -> Optional[str]:
@@ -465,6 +503,12 @@ class Api:
     def __init__(self) -> None:
         self._window: Optional["webview.Window"] = None
         self._account: Optional[Account] = None
+        # When the account's access token was issued (time.monotonic()), or
+        # None when not known -- see _session_for_play().
+        self._account_obtained: Optional[float] = None
+        # A saved login is being renewed on a background thread. Sign in
+        # waits for it rather than renewing the same refresh token twice.
+        self._restoring = False
         self._game: Optional[launch.RunningGame] = None
         # One long job at a time, guarded by a busy flag: the inputs
         # are locked while one runs, and a second press must not start a
@@ -629,7 +673,13 @@ class Api:
             jpeg_bytes = _compress_to_jpeg(raw)
         except (UnidentifiedImageError, ValueError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
-        custom_background_path().write_bytes(jpeg_bytes)
+        path = custom_background_path()
+        temp = path.with_name(path.name + ".tmp")
+        try:
+            temp.write_bytes(jpeg_bytes)
+            os.replace(temp, path)
+        except OSError as exc:
+            return {"ok": False, "error": f"Could not save the background: {exc}"}
         return {"ok": True, "dataUrl": _as_data_url(jpeg_bytes)}
 
     def reset_background(self) -> dict:
@@ -823,7 +873,9 @@ class Api:
 
         try:
             self._ensure_profile(version, variant, directory, on_progress)
-        except (InstallError, ModError) as exc:
+        except Exception as exc:  # noqa: BLE001 -- anything else would keep the launcher locked
+            if not isinstance(exc, (InstallError, ModError)):
+                LOG.exception("Installing %s/%s failed unexpectedly", version, variant)
             self._push(
                 "versions",
                 "onInstallError",
@@ -847,12 +899,22 @@ class Api:
         launcher started is not something anyone asked for. A token that will not renew just leaves
         the panel signed out, with Sign in right there.
         """
+        self._restoring = True
         threading.Thread(
             target=self._restore_account_worker, daemon=True, name="maestro-restore"
         ).start()
         return {"ok": True}
 
     def _restore_account_worker(self) -> None:
+        try:
+            self._restore_account()
+        except Exception:  # noqa: BLE001 -- a restore must never leave Sign in blocked
+            LOG.exception("Restoring the saved login failed unexpectedly")
+            self._push("account", "onSignedOut", {"message": None})
+        finally:
+            self._restoring = False
+
+    def _restore_account(self) -> None:
         # The saved login lives inside the game folder, alongside versions
         # and mods, so a login restored for a folder that is no longer the
         # current one is dropped rather than signing the new folder in.
@@ -897,14 +959,37 @@ class Api:
             )
             return
         except AuthError as exc:
+            if _is_network_failure(exc):
+                # Offline. Keep the saved login so single-player still works;
+                # Play tries to renew it again, and goes online if it can.
+                def offline() -> None:
+                    self._account = saved
+                    self._account_obtained = None
+                    self._push(
+                        "account",
+                        "onSignedIn",
+                        {"username": saved.username or "Player", "uuid": saved.uuid, "offline": True},
+                    )
+                    self._notice(
+                        "Could not reach Microsoft to check your login, so you are signed in "
+                        "offline: single-player works, multiplayer needs the internet."
+                    )
+
+                if not self._while_current(generation, offline):
+                    LOG.info("Dropping the offline login for %s: the game folder changed.", directory)
+                return
             push(
                 "onSignedOut",
-                {"username": saved.username, "message": f"Could not restore your login: {exc}"},
+                {
+                    "username": saved.username,
+                    "message": f"Could not restore your login: {exc} Click Sign in to try again.",
+                },
             )
             return
 
         def signed_in() -> None:
             self._account = account
+            self._account_obtained = time.monotonic()
             self._push("account", "onSignedIn", {"username": account.username, "uuid": account.uuid})
 
         if not self._while_current(generation, signed_in):
@@ -921,6 +1006,10 @@ class Api:
                     "beside the launcher. See PLAN.md M0."
                 ),
             }
+        if self._restoring:
+            # Renewing the same refresh token twice at once can burn it, and
+            # the restore is about to sign them in anyway.
+            return {"ok": False, "error": "Still checking your saved login -- give it a moment."}
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
         threading.Thread(
@@ -940,13 +1029,16 @@ class Api:
             self._push("account", "onSignedOut", {"message": None})
             self._release()
             return
-        except AuthError as exc:
-            self._failed(f"Sign in failed: {exc}")
+        except Exception as exc:  # noqa: BLE001 -- AuthError, or anything that would keep the lock
+            if not isinstance(exc, AuthError):
+                LOG.exception("Sign in failed unexpectedly")
+            self._failed(f"Sign in failed: {exc} Click Sign in to try again.")
             self._push("account", "onSignedOut", {"message": None})
             self._release()
             return
 
         self._account = account
+        self._account_obtained = time.monotonic()
         self._push("account", "onSignedIn", {"username": account.username, "uuid": account.uuid})
         self._result(f"Signed in as {account.username}.")
         self._release()
@@ -958,11 +1050,71 @@ class Api:
         except AuthError as exc:
             return {"ok": False, "error": str(exc)}
         self._account = None
+        self._account_obtained = None
         self._push("account", "onSignedOut", {"message": None})
         self._result("Signed out.")
         return {"ok": True}
 
     # -- play ----------------------------------------------------------------
+
+    def _signed_in(self) -> bool:
+        """An account Play can use: a live session, or a saved login kept
+        while offline (see _restore_account) that Play renews first."""
+        account = self._account
+        return account is not None and bool(account.access_token or account.refresh_token)
+
+    def _session_for_play(self, account: Account, directory: Path) -> Optional[Account]:
+        """The account to launch with, renewed first if its token is old.
+
+        Returns None, having said why, when they have to sign in again.
+        Offline is not that: a token that cannot be renewed for lack of a
+        network still starts single-player.
+        """
+        obtained = self._account_obtained
+        stale = obtained is not None and time.monotonic() - obtained > ACCESS_TOKEN_MAX_AGE_S
+        if account.access_token and not stale:
+            return account
+        client_id = _client_id()
+        if client_id is None or not account.refresh_token:
+            return account if account.access_token else self._offline(account)
+
+        self._status("Checking your Minecraft login...")
+        try:
+            renewed = auth.refresh(client_id, account.refresh_token)
+        except LoginRequired:
+            with self._folder_lock:
+                if self._account is account:
+                    self._account = None
+                    self._account_obtained = None
+            self._push("account", "onSignedOut", {"message": None})
+            self._failed(
+                "Your Minecraft login has expired. Click Sign in at the top, then press Play again."
+            )
+            return None
+        except AuthError as exc:
+            if account.access_token:
+                LOG.warning("Could not renew the login before Play; using the current one: %s", exc)
+                return account
+            if _is_network_failure(exc):
+                return self._offline(account)
+            self._failed(f"Could not check your Minecraft login: {exc} Click Sign in, then press Play again.")
+            return None
+
+        with self._folder_lock:
+            # Not if they signed out (or changed folder) meanwhile: that would
+            # sign them back in behind their back.
+            if self._account is account:
+                self._account = renewed
+                self._account_obtained = time.monotonic()
+                try:
+                    auth.save_account(renewed, directory)
+                except AuthError:
+                    LOG.exception("Could not save the renewed login")
+        return renewed
+
+    def _offline(self, account: Account) -> Account:
+        self._status("Microsoft cannot be reached -- starting offline. Multiplayer needs the internet.")
+        return dataclasses.replace(account, access_token=OFFLINE_ACCESS_TOKEN)
 
     def play(self, version: str, variant: str, memory_mb: int) -> dict:
         """Install the chosen version if it is missing, then launch it.
@@ -981,19 +1133,34 @@ class Api:
         if variant not in VARIANTS:
             LOG.warning("play() refused: unknown variant %r.", variant)
             return {"ok": False, "error": f"unknown variant: {variant}"}
-        if self._account is None or not self._account.access_token:
+        if not self._signed_in():
             LOG.warning("play() refused: not signed in (account=%r).", self._account)
             return {
                 "ok": False,
                 "error": "Sign in first -- Minecraft will not start without an account.",
             }
+        game = self._game
+        if game is not None and game.is_running():
+            # The button reads LAUNCHING... while a slow start is still being
+            # watched; a second press used to start a second copy of the game
+            # on the same worlds.
+            LOG.warning("play() refused: the game (pid %s) is still running.", game.pid)
+            return {
+                "ok": False,
+                "error": "Minecraft is already running. Close it before starting it again.",
+            }
+        try:
+            memory = int(memory_mb or launch.DEFAULT_MEMORY_MB)
+        except (TypeError, ValueError):
+            memory = launch.DEFAULT_MEMORY_MB
+        memory = max(memory, launch.MINIMUM_MEMORY_MB)
         if not self._claim():
             LOG.warning("play() refused: another job is already running.")
             return {"ok": False, "error": "Something else is still running."}
         # Checked again now the flag is held: a folder change that landed
         # between the check above and the claim signed the old login out,
         # and from here on nothing can change folder (or account) under it.
-        if self._account is None or not self._account.access_token:
+        if not self._signed_in():
             LOG.warning("play() refused: the game folder changed and signed out first.")
             self._release()
             return {
@@ -1002,7 +1169,7 @@ class Api:
             }
         threading.Thread(
             target=self._play_worker,
-            args=(version, variant, int(memory_mb or launch.DEFAULT_MEMORY_MB)),
+            args=(version, variant, memory),
             daemon=True,
             name="maestro-play",
         ).start()
@@ -1026,6 +1193,11 @@ class Api:
             if not self._confirm_world_state(profile_id, directory):
                 LOG.info("Play cancelled at the world warning for %s.", profile_id)
                 self._result("Launch cancelled.")
+                self._release()
+                return
+
+            account = self._session_for_play(account, directory)
+            if account is None:
                 self._release()
                 return
 
@@ -1079,7 +1251,11 @@ class Api:
         self._game = game
         self._push("play", "onLaunching", {"profile": profile_id, "pid": game.pid})
         self._status(f"Waiting for {profile_id} to reach the main menu...")
-        outcome, detail = self._await_game_start(game)
+        try:
+            outcome, detail = self._await_game_start(game)
+        except Exception:  # noqa: BLE001 -- keep watching in the background instead
+            LOG.exception("Watching %s start failed", profile_id)
+            outcome, detail = "timeout", None
 
         if outcome == "menu":
             self._push(
@@ -1094,6 +1270,7 @@ class Api:
             report = self._report_game_death(
                 game, profile_id, game_directory, outcome, detail, started=False
             )
+            _close_game_log(game)
             self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
             # Released before the dialog, which blocks this thread until
             # answered: the launcher is usable again whatever they pick.
@@ -1120,15 +1297,22 @@ class Api:
         instead of reaching the menu, to still say so."""
 
         def run() -> None:
-            outcome, detail = self._await_game_start(game, timeout_s=None)
-            if outcome == "menu":
-                self._push("play", "onPlaying", {"profile": profile_id, "pid": game.pid})
-                self._watch_until_exit(game, profile_id, game_directory)
-                return
-            # "crashed" or "exited" -- either way, not running any more
-            report = self._report_game_death(
-                game, profile_id, game_directory, outcome, detail, started=False
-            )
+            report: Optional[Path] = None
+            try:
+                outcome, detail = self._await_game_start(game, timeout_s=None)
+                if outcome == "menu":
+                    self._push("play", "onPlaying", {"profile": profile_id, "pid": game.pid})
+                    self._watch_until_exit(game, profile_id, game_directory)
+                    return
+                # "crashed" or "exited" -- either way, not running any more
+                report = self._report_game_death(
+                    game, profile_id, game_directory, outcome, detail, started=False
+                )
+            except Exception:  # noqa: BLE001 -- the Play button must still hear back
+                LOG.exception("Watching %s past its start timeout failed", profile_id)
+                while game.is_running():
+                    time.sleep(2.0)
+            _close_game_log(game)
             self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
             self._offer_crash_report(report)
 
@@ -1144,12 +1328,17 @@ class Api:
         def run() -> None:
             while game.is_running():
                 time.sleep(2.0)
-            code = game.process.poll()
             report = None
-            if code != 0 or launch.find_crash_report(game_directory, game.started_at):
-                report = self._report_game_death(
-                    game, profile_id, game_directory, "exited", str(code), started=True
-                )
+            try:
+                code = game.process.poll()
+                if code != 0 or launch.find_crash_report(game_directory, game.started_at):
+                    report = self._report_game_death(
+                        game, profile_id, game_directory, "exited", str(code), started=True
+                    )
+            except Exception:  # noqa: BLE001 -- the Play button must still hear back
+                LOG.exception("Reporting how %s exited failed", profile_id)
+            # The launcher's copy of the log handle; the game had its own.
+            _close_game_log(game)
             self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
             self._offer_crash_report(report)
 
@@ -1172,6 +1361,24 @@ class Api:
         the crash line may still have written a report, so the game folder
         is checked for one newer than the launch either way.
         """
+        try:
+            return self._describe_game_death(
+                game, profile_id, game_directory, outcome, detail, started
+            )
+        except Exception:  # noqa: BLE001 -- saying something beats saying nothing
+            LOG.exception("Describing how %s stopped failed", profile_id)
+            self._failed(f"Minecraft {profile_id} stopped. Log: {game.log_path}")
+            return None
+
+    def _describe_game_death(
+        self,
+        game: launch.RunningGame,
+        profile_id: str,
+        game_directory: Path,
+        outcome: str,
+        detail: Optional[str],
+        started: bool,
+    ) -> Optional[Path]:
         report: Optional[Path] = None
         if outcome == "crashed" and detail and Path(detail).is_file():
             report = Path(detail)
@@ -1384,6 +1591,15 @@ class Api:
         """
         self._migrate_for(version, directory)
 
+        # An install cut short (offline, closed mid-download) leaves the
+        # version listed as installed without its files, and every Play
+        # after that failed the same way. mll's install repairs it.
+        if installer.is_installed(version, directory) and not installer.version_files_complete(
+            version, directory
+        ):
+            self._status(f"Minecraft {version} did not finish downloading last time -- repairing it...")
+            installer.install_version(version, directory, on_progress=report)
+
         if variant == "vanilla":
             if installer.is_installed(version, directory):
                 self._status(f"{version} is already installed.")
@@ -1581,6 +1797,7 @@ class Api:
                     # Inside the lock, so a restore for the old folder that
                     # finishes now cannot slip its sign-in in after this.
                     self._account = None
+                    self._account_obtained = None
                     self._push("account", "onSignedOut", {"message": None})
         if changed:
             save_game_folder(directory)
@@ -1761,7 +1978,9 @@ class Api:
                 project_type=project_type,
                 limit=CONTENT_SEARCH_LIMIT,
             )
-        except ModError as exc:
+        except Exception as exc:  # noqa: BLE001 -- ModError, or anything that would keep the lock
+            if not isinstance(exc, ModError):
+                LOG.exception("Searching Modrinth failed unexpectedly")
             self._push("content", "onError", str(exc))
             self._failed(f"Search failed: {exc}")
             self._release()
@@ -1814,7 +2033,8 @@ class Api:
         directory = self._directory
         try:
             instance = self._content_instance(version, variant, directory)
-        except InstallError as exc:
+        except Exception as exc:  # noqa: BLE001 -- InstallError, or anything that would keep the lock
+            LOG.exception("Preparing %s/%s for a content install failed", version, variant)
             self._push("content", "onInstallError", {"project": project, "error": str(exc)})
             self._failed(f"Install failed: {exc}")
             self._release()
@@ -1839,7 +2059,9 @@ class Api:
                 project_type=project_type,
                 on_progress=on_progress,
             )
-        except ModError as exc:
+        except Exception as exc:  # noqa: BLE001 -- ModError, or anything that would keep the lock
+            if not isinstance(exc, ModError):
+                LOG.exception("Installing %s failed unexpectedly", project)
             self._push("content", "onInstallError", {"project": project, "error": str(exc)})
             self._failed(f"Install failed: {exc}")
             self._release()
@@ -1891,7 +2113,8 @@ class Api:
         directory = self._directory
         try:
             instance = self._content_instance(version, variant, directory)
-        except InstallError as exc:
+        except Exception as exc:  # noqa: BLE001 -- InstallError, or anything that would keep the lock
+            LOG.exception("Preparing %s/%s for an import failed", version, variant)
             self._failed(f"Import failed: {exc}")
             self._release()
             return
@@ -1902,7 +2125,14 @@ class Api:
             self._push("content", "onImportProgress", {"status": progress.status, "percent": progress.percent})
             report(progress)
 
-        results = imports.import_files(paths, instance, on_progress=on_progress)
+        try:
+            results = imports.import_files(paths, instance, on_progress=on_progress)
+        except Exception as exc:  # noqa: BLE001 -- the launcher must not stay locked
+            LOG.exception("Importing %s failed unexpectedly", paths)
+            self._push("content", "onImportComplete", {"results": [], "summary": str(exc)})
+            self._failed(f"Import failed: {exc}")
+            self._release()
+            return
         payload = [
             {
                 "source": result.source.name,

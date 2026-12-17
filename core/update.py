@@ -199,7 +199,10 @@ def download_installer(
     file as it sits on disk, immediately before running it.
     """
     destination = Path(destination).expanduser()
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise UpdateError(f"Could not save the update: {exc}") from exc
     partial = destination.with_name(destination.name + ".part")
 
     def emit(current: int, total: int) -> None:
@@ -364,18 +367,21 @@ def run_installer(
 
     log_path = workdir / "install.log"
     ready = workdir / READY_FILE
-    ready.unlink(missing_ok=True)
     marker = workdir / PENDING_MARKER
-    marker.write_text(
-        json.dumps(
-            {
-                "target_version": info.latest_version,
-                "log_path": str(log_path),
-                "release_url": info.url,
-            }
-        ),
-        encoding="utf-8",
-    )
+    try:
+        ready.unlink(missing_ok=True)
+        marker.write_text(
+            json.dumps(
+                {
+                    "target_version": info.latest_version,
+                    "log_path": str(log_path),
+                    "release_url": info.url,
+                }
+            ),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        raise UpdateError(f"Could not prepare the update in {workdir}: {exc}") from exc
 
     args = [
         str(installer),
@@ -416,7 +422,12 @@ def run_installer(
                 "was stopped. Smart App Control or antivirus most likely blocked it."
             )
         time.sleep(0.1)
-    ready.unlink(missing_ok=True)
+    try:
+        ready.unlink(missing_ok=True)
+    except OSError:
+        # The installer is already running and waiting for us to close;
+        # failing here would keep us open and stall it.
+        pass
 
 
 def take_install_outcome(workdir: Path | str) -> Optional[InstallOutcome]:
@@ -431,7 +442,12 @@ def take_install_outcome(workdir: Path | str) -> Optional[InstallOutcome]:
     except (OSError, ValueError):
         return None
     finally:
-        marker.unlink(missing_ok=True)
+        # Never raises: a marker that cannot be removed (antivirus holding
+        # it) must not turn the launcher's startup into an error.
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
     if not isinstance(data, dict):
         return None
     target = str(data.get("target_version") or "")

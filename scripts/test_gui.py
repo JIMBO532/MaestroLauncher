@@ -53,6 +53,12 @@ from core.mods import ModError  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "gui_web" / "web"
 
+# The cases below fake installed versions without their client jars, which
+# the real check would (rightly) send off to be repaired. Only
+# test_robustness exercises the repair, with the real check put back.
+_REAL_VERSION_FILES_COMPLETE = installer.version_files_complete
+installer.version_files_complete = lambda _version_id, _directory: True
+
 # The M7 disclaimer, word for word as in README.md.
 DISCLAIMER = (
     "Not an official Minecraft product. "
@@ -1245,6 +1251,199 @@ def test_variant_instances() -> None:
         check(f"the page passes the variant: {call.split('(')[0]}", call in script)
 
 
+def test_robustness() -> None:
+    """Phase 0 bug hunt: the paths that used to strand the launcher."""
+    print("\nRobustness: stuck locks, double launches, stale logins\n")
+
+    import requests
+
+    from core.auth import AuthError, LoginRequired
+    from core.launch import LaunchError
+
+    patched: list[tuple[Any, str, Any]] = []
+
+    def patch(owner: Any, name: str, value: Any) -> None:
+        patched.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    def raiser(exc: BaseException) -> Callable[..., Any]:
+        def fail(*_args: Any, **_kwargs: Any) -> Any:
+            raise exc
+
+        return fail
+
+    def fresh_api(temp: str, account: Any = TEST_ACCOUNT) -> tuple[web.Api, FakeWindow]:
+        window = FakeWindow()
+        api = web.Api()
+        api.bind(window)  # type: ignore[arg-type]
+        api.set_game_folder(temp)
+        api._account = account
+        return api, window
+
+    def network_error() -> AuthError:
+        try:
+            raise requests.ConnectionError("simulated: offline")
+        except requests.ConnectionError as cause:
+            try:
+                raise AuthError(f"Could not reach the login servers: {cause}") from cause
+            except AuthError as exc:
+                return exc
+        raise AssertionError("unreachable")
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-robust-") as temp:
+        try:
+            # -- unexpected exceptions in workers still release the lock --
+            patch(web.Api, "_ensure_profile", raiser(RuntimeError("boom")))
+            run_case(
+                "a version install (RuntimeError)", "maestro-install",
+                lambda api: api.install_variant("1.21.1", "fabric"), temp, TEST_ACCOUNT,
+            )
+            patch(mods, "search_projects", raiser(RuntimeError("boom")))
+            run_case(
+                "a search (RuntimeError)", "maestro-content-search",
+                lambda api: api.search_content("sodium", "mod", "1.21.1"), temp, TEST_ACCOUNT,
+            )
+            patch(mods, "install_project", raiser(RuntimeError("boom")))
+            run_case(
+                "a mod install (RuntimeError)", "maestro-content-install",
+                lambda api: api.install_content("sodium", "mod", "1.21.1"), temp, TEST_ACCOUNT,
+            )
+            patch(auth, "login_or_refresh", raiser(RuntimeError("boom")))
+            run_case(
+                "a sign in (RuntimeError)", "maestro-login",
+                lambda api: api.sign_in(), temp, TEST_ACCOUNT,
+            )
+            run_case(
+                "a launch with an unreadable memory setting", "maestro-play",
+                lambda api: api.play("1.21.1", "fabric", "lots"), temp, TEST_ACCOUNT,
+            )
+
+            # -- sign in while the saved login is still being restored --
+            api, _window = fresh_api(temp, None)
+            api._restoring = True
+            refused = api.sign_in()
+            check("Sign in waits for a restore in flight", refused.get("ok") is False, repr(refused))
+            check("and does not take the busy flag", api._busy is False)
+
+            # -- Play while the game is still starting --
+            class Running:
+                pid = 777
+
+                def is_running(self) -> bool:
+                    return True
+
+            api, _window = fresh_api(temp)
+            api._game = Running()  # type: ignore[assignment]
+            again = api.play("1.21.1", "fabric", 2048)
+            check("Play is refused while the game still runs", again.get("ok") is False, repr(again))
+            check("the refusal says so in plain words", "already running" in str(again.get("error")))
+            check("and leaves the busy flag alone", api._busy is False)
+
+            # -- an old access token is renewed before launching --
+            launched: list[str] = []
+
+            def fake_launch(_version: str, _directory: Any, _user: str, _uuid: str, token: str, **_kw: Any) -> Any:
+                launched.append(token)
+                raise LaunchError("stop here")
+
+            renewed = Account(username="Tester", uuid=TEST_ACCOUNT.uuid,
+                              access_token="renewed-token", refresh_token="renewed-refresh")
+            patch(web.Api, "_ensure_profile", lambda _self, version, *_args: version)
+            patch(web.Api, "_confirm_world_state", lambda _self, *_args: True)
+            patch(installer, "link_shared_data", _make_instance_only)
+            patch(launch, "launch", fake_launch)
+            patch(auth, "save_account", lambda *_args: None)
+            patch(auth, "refresh", lambda *_args: renewed)
+            api, window = fresh_api(temp)
+            api._account_obtained = time.monotonic() - web.ACCESS_TOKEN_MAX_AGE_S - 60
+            api.play("1.21.1", "fabric", 2048)
+            join_worker("maestro-play")
+            check("a day-old token is renewed before launching", launched == ["renewed-token"], repr(launched))
+            check("the renewed login is kept", api._account is renewed)
+
+            # A recent token is used as it is, without a round trip.
+            launched.clear()
+            patch(auth, "refresh", raiser(AssertionError("must not renew a fresh token")))
+            api, window = fresh_api(temp)
+            api._account_obtained = time.monotonic()
+            api.play("1.21.1", "fabric", 2048)
+            join_worker("maestro-play")
+            check("a fresh token is not renewed", launched == ["fake-access-token"], repr(launched))
+
+            # A login that can no longer be renewed signs out and says what to click.
+            launched.clear()
+            patch(auth, "refresh", raiser(LoginRequired("expired")))
+            api, window = fresh_api(temp)
+            api._account_obtained = time.monotonic() - web.ACCESS_TOKEN_MAX_AGE_S - 60
+            api.play("1.21.1", "fabric", 2048)
+            join_worker("maestro-play")
+            check("an expired login does not launch", not launched, repr(launched))
+            check("an expired login signs out", api._account is None and bool(window.pushed("account.onSignedOut(")))
+            errors = window.pushed("job.onError(")
+            check("and says to click Sign in", bool(errors) and "Sign in" in errors[-1], repr(errors))
+            check("and releases the busy flag", api._busy is False)
+
+            # -- offline start --
+            saved = Account(username="Tester", uuid=TEST_ACCOUNT.uuid, access_token="",
+                            refresh_token="saved-refresh")
+            patch(auth, "load_account", lambda _directory: saved)
+            patch(auth, "refresh", raiser(network_error()))
+            api, window = fresh_api(temp, None)
+            api.restore_account()
+            join_worker("maestro-restore")
+            check("offline, the saved login is kept", api._account is saved)
+            check("offline, the page shows it signed in", bool(window.pushed("account.onSignedIn(")))
+            check("offline, the restore flag clears", api._restoring is False)
+            launched.clear()
+            api.play("1.21.1", "fabric", 2048)
+            join_worker("maestro-play")
+            check(
+                "offline, Play still starts single-player",
+                launched == [web.OFFLINE_ACCESS_TOKEN],
+                repr(launched),
+            )
+
+            # -- a watcher whose reporting fails still frees the Play button --
+            patch(launch, "find_crash_report", raiser(OSError("disk went away")))
+            api, window = fresh_api(temp)
+            game = launch.RunningGame(
+                process=_FakeProcess(),  # type: ignore[arg-type]
+                log_path=Path(temp) / "game.log",
+                command=[],
+            )
+            api._watch_until_exit(game, "1.21.1", Path(temp))
+            join_worker("maestro-play-watch")
+            check(
+                "the Play button hears the game exit even if reporting fails",
+                bool(window.pushed("play.onExited(")),
+                repr(window.scripts),
+            )
+        finally:
+            for owner, name, value in reversed(patched):
+                setattr(owner, name, value)
+
+    # -- an install cut short is repaired on the next Play --
+    with tempfile.TemporaryDirectory(prefix="maestro-test-repair-") as temp:
+        folder = Path(temp) / "versions" / "1.21.1"
+        folder.mkdir(parents=True)
+        (folder / "1.21.1.json").write_text(
+            '{"id": "1.21.1", "downloads": {"client": {"size": 1000, "url": "x", "sha1": "y"}}}',
+            encoding="utf-8",
+        )
+        repaired: list[str] = []
+        real_install = installer.install_version
+        installer.version_files_complete = _REAL_VERSION_FILES_COMPLETE
+        installer.install_version = lambda version_id, *_a, **_k: repaired.append(version_id)
+        try:
+            api = web.Api()
+            api.bind(FakeWindow())  # type: ignore[arg-type]
+            api._ensure_profile("1.21.1", "vanilla", Path(temp), lambda _p: None)
+        finally:
+            installer.install_version = real_install
+            installer.version_files_complete = lambda _version_id, _directory: True
+        check("a version missing its client jar is repaired on Play", repaired == ["1.21.1"], repr(repaired))
+
+
 def main() -> int:
     print("MaestroLauncher GUI test (gui_web, headless)\n")
 
@@ -1263,6 +1462,7 @@ def main() -> int:
         test_vanilla_variant()
         test_game_crash()
         test_variant_instances()
+        test_robustness()
     except Exception as exc:  # noqa: BLE001
         print(f"\nFAILED: the test itself blew up: {type(exc).__name__}: {exc}")
         raise

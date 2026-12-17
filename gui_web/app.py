@@ -51,11 +51,12 @@ import webview
 from PIL import Image, UnidentifiedImageError
 
 from core import __version__ as APP_VERSION
-from core import auth, imports, installer, launch, mods, singleton, update, worlds
+from core import auth, imports, installer, launch, migration, mods, singleton, update, worlds
 from core.auth import Account, AuthError, LoginCancelled, LoginRequired
 from core.installer import InstallError, Progress
 from core.launch import LaunchError
 from core.mods import ModError
+from gui_web import dialogs
 
 
 def _web_root() -> Path:
@@ -338,6 +339,11 @@ def _client_id() -> Optional[str]:
     return CLIENT_ID or None
 
 
+def _open_path(path: Path) -> None:
+    """Open a file or folder with its default app. A seam the tests replace."""
+    os.startfile(str(path))  # noqa: S606 -- Windows-only build
+
+
 def _read_log(path: Path) -> str:
     """The game's log so far. Empty if it has not been created yet -- a race
     at the very start of a launch, not a reason to blow up watching it."""
@@ -397,7 +403,13 @@ def _classify_installed(directory: Path) -> dict[str, dict[str, bool]]:
 
     for version_id in installer.installed_versions(directory):
         if installer.is_optimized_profile(version_id):
-            entry(installer.base_game_version(version_id, directory))["optimized"] = True
+            # Only once its pack finished: until then Play installs it again,
+            # so the menu must not call it installed.
+            base = installer.base_game_version(version_id, directory)
+            complete = installer.optimized_pack_complete(
+                installer.instance_directory(version_id, directory)
+            )
+            entry(base)["optimized"] = entry(base)["optimized"] or complete
         elif version_id.startswith(FABRIC_PROFILE_PREFIX):
             entry(installer.base_game_version(version_id, directory))["fabric"] = True
         elif installer.base_game_version(version_id, directory) == version_id:
@@ -483,6 +495,7 @@ class Api:
         # The version the page last said is selected, so a skipped-mods
         # re-check that finishes after they moved on does not ambush them.
         self._selected_version: Optional[str] = None
+        self._selected_variant: Optional[str] = None
 
     def bind(self, window: "webview.Window") -> None:
         self._window = window
@@ -544,7 +557,7 @@ class Api:
         self._push("job", "onNotice", text)
 
     def _confirm(self, title: str, message: str) -> bool:
-        """Ask OK/Cancel in a native dialog, the way install_update() does.
+        """Ask OK/Cancel in a native dialog owned by the launcher window.
 
         Blocks the calling thread until answered, so only ever call this
         from a worker or a js_api call, never anything the page is waiting
@@ -554,7 +567,7 @@ class Api:
         if self._window is None:
             return True
         try:
-            return bool(self._window.create_confirmation_dialog(title, message))
+            return dialogs.confirm(self._window, title, message)
         except Exception:  # noqa: BLE001 -- a dialog failing is not a reason to refuse
             LOG.exception("Confirmation dialog failed: %s", title)
             return True
@@ -677,6 +690,9 @@ class Api:
 
         if not send(starting):
             return
+        # Before listing: the menu reads the optimized instances' pack markers,
+        # which a migration may be about to write.
+        migrated = self._run_migration(directory)
         try:
             versions, warning = _ordered_versions(directory)
         except InstallError as exc:
@@ -700,6 +716,8 @@ class Api:
 
         if not send(loaded):
             return
+        if migrated:
+            send(lambda: self._notice(migrated))
         # A shared mods folder holding several versions is the exception,
         # because that is what stops a launch, and it stays up rather than
         # clearing.
@@ -731,6 +749,38 @@ class Api:
             "any more (each version has its own), but the old launcher profiles do, "
             "and Fabric will refuse to start with mixed versions in it."
         )
+
+    def _run_migration(self, directory: Path, version: Optional[str] = None) -> Optional[str]:
+        """Move older installs to separate Fabric / Optimized instances.
+
+        Returns one short line to show, or None. Every detail goes to the
+        log. Never raises: a migration that cannot finish leaves things as
+        they were and is retried next time.
+        """
+        try:
+            if version is None:
+                notes = migration.migrate_all(directory)
+            else:
+                notes = migration.migrate_version(version, directory)
+        except Exception:  # noqa: BLE001 -- must never stop the launcher
+            LOG.exception("Separating instances in %s failed", directory)
+            return None
+        if not notes:
+            return None
+        for note in notes:
+            LOG.warning("Instance migration: %s", note)
+        return (
+            "Plain Fabric and Fabric · Optimized now have separate folders "
+            f"({len(notes)} change(s); details in launcher.log)."
+        )
+
+    def _migrate_for(self, version: str, directory: Path) -> None:
+        """The per-version migration, for jobs that resolve an instance."""
+        if not version:
+            return
+        line = self._run_migration(directory, version)
+        if line:
+            self._show_report("Instances separated", line, [])
 
     def install_variant(self, version: str, variant: str) -> dict:
         """Install the Fabric, Fabric+Optimized or vanilla profile for ``version``.
@@ -986,11 +1036,12 @@ class Api:
             # makes Fabric refuse to start. Vanilla uses the same one: it
             # ignores mods/, and the shared worlds and settings come along.
             game_directory = installer.instance_directory(profile_id, directory)
-            game_directory.mkdir(parents=True, exist_ok=True)
 
             # Worlds, settings and packs are shared across versions; only mods
             # are not. Relinking before every launch keeps an instance made
-            # before this existed in step with one made after.
+            # before this existed in step with one made after. It also creates
+            # the instance folder, repairing whatever is in the way first -- a
+            # plain mkdir here would fail on a stray file before it could.
             for note in installer.link_shared_data(game_directory, directory):
                 self._status(note)
 
@@ -1038,17 +1089,17 @@ class Api:
             )
             self._result(f"Minecraft {profile_id} is running (pid {game.pid}).")
             self._push("play", "onPlaying", {"profile": profile_id, "pid": game.pid})
-            self._watch_until_exit(game, profile_id)
-        elif outcome == "crashed":
-            where = f" Crash report: {detail}" if detail else " Check the log."
-            self._failed(f"Minecraft {profile_id} crashed on startup.{where}")
-            self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
-        elif outcome == "exited":
-            self._failed(
-                f"Minecraft {profile_id} exited before reaching the main menu "
-                f"(exit code {detail}). Log: {game.log_path}"
+            self._watch_until_exit(game, profile_id, game_directory)
+        elif outcome in ("crashed", "exited"):
+            report = self._report_game_death(
+                game, profile_id, game_directory, outcome, detail, started=False
             )
             self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
+            # Released before the dialog, which blocks this thread until
+            # answered: the launcher is usable again whatever they pick.
+            self._release()
+            self._offer_crash_report(report)
+            return
         else:  # "timeout" -- still running, genuinely unknown either way
             self._status(
                 f"Minecraft {profile_id} (pid {game.pid}) is taking a while to start. "
@@ -1058,34 +1109,115 @@ class Api:
             # any other finished job), but the Play button still needs an
             # answer eventually -- keep reading the log in the background,
             # unbounded this time, purely to resolve that.
-            self._watch_after_timeout(game, profile_id)
+            self._watch_after_timeout(game, profile_id, game_directory)
         self._release()
 
-    def _watch_after_timeout(self, game: launch.RunningGame, profile_id: str) -> None:
+    def _watch_after_timeout(
+        self, game: launch.RunningGame, profile_id: str, game_directory: Path
+    ) -> None:
         """Background continuation of _await_game_start() past its own
-        deadline, for the Play button's benefit only -- no job status, no
-        result/error line, since the job already reported itself done."""
+        deadline, for the Play button's benefit -- and, if the game dies
+        instead of reaching the menu, to still say so."""
 
         def run() -> None:
-            outcome, _detail = self._await_game_start(game, timeout_s=None)
+            outcome, detail = self._await_game_start(game, timeout_s=None)
             if outcome == "menu":
                 self._push("play", "onPlaying", {"profile": profile_id, "pid": game.pid})
-                self._watch_until_exit(game, profile_id)
-            else:  # "crashed" or "exited" -- either way, not running any more
-                self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
+                self._watch_until_exit(game, profile_id, game_directory)
+                return
+            # "crashed" or "exited" -- either way, not running any more
+            report = self._report_game_death(
+                game, profile_id, game_directory, outcome, detail, started=False
+            )
+            self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
+            self._offer_crash_report(report)
 
         threading.Thread(target=run, daemon=True, name="maestro-play-watch").start()
 
-    def _watch_until_exit(self, game: launch.RunningGame, profile_id: str) -> None:
+    def _watch_until_exit(
+        self, game: launch.RunningGame, profile_id: str, game_directory: Path
+    ) -> None:
         """Once a launch has reached the main menu, this is the only thing
-        left to track: tell the Play button when the game actually closes."""
+        left to track: tell the Play button when the game actually closes,
+        and say so if it crashed rather than being quit."""
 
         def run() -> None:
             while game.is_running():
                 time.sleep(2.0)
+            code = game.process.poll()
+            report = None
+            if code != 0 or launch.find_crash_report(game_directory, game.started_at):
+                report = self._report_game_death(
+                    game, profile_id, game_directory, "exited", str(code), started=True
+                )
             self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
+            self._offer_crash_report(report)
 
         threading.Thread(target=run, daemon=True, name="maestro-play-watch").start()
+
+    def _report_game_death(
+        self,
+        game: launch.RunningGame,
+        profile_id: str,
+        game_directory: Path,
+        outcome: str,
+        detail: Optional[str],
+        started: bool,
+    ) -> Optional[Path]:
+        """Put why the game died in the status line, as an error. Returns the
+        crash report it found, if any.
+
+        ``detail`` is the report path the log named (``outcome="crashed"``)
+        or the exit code (``"exited"``). A game that exits without logging
+        the crash line may still have written a report, so the game folder
+        is checked for one newer than the launch either way.
+        """
+        report: Optional[Path] = None
+        if outcome == "crashed" and detail and Path(detail).is_file():
+            report = Path(detail)
+        if report is None:
+            report = launch.find_crash_report(game_directory, game.started_at)
+
+        when = "" if started else " while starting"
+        if report is not None:
+            reason = launch.summarize_crash_report(report)
+            because = f": {reason}" if reason else ""
+            because += "" if because.endswith(".") else "."
+            self._failed(f"Minecraft {profile_id} crashed{when}{because} Crash report: {report}")
+        elif outcome == "crashed":
+            self._failed(f"Minecraft {profile_id} crashed{when}. Log: {game.log_path}")
+        elif started:
+            self._failed(
+                f"Minecraft {profile_id} closed unexpectedly (exit code {detail}). "
+                f"Log: {game.log_path}"
+            )
+        else:
+            self._failed(
+                f"Minecraft {profile_id} exited before reaching the main menu "
+                f"(exit code {detail}). Log: {game.log_path}"
+            )
+        return report
+
+    def _offer_crash_report(self, report: Optional[Path]) -> None:
+        """Ask whether to open the crash report, and open it if so. Blocks
+        until answered, so never call it while holding the busy flag."""
+        if report is None or self._window is None:
+            return
+        try:
+            wanted = bool(
+                dialogs.confirm(
+                    self._window, "Minecraft crashed", f"Open the crash report?\n\n{report}"
+                )
+            )
+        except Exception:  # noqa: BLE001 -- the path is already in the status line
+            LOG.exception("Crash report dialog failed")
+            return
+        if wanted:
+            try:
+                _open_path(report)
+            except OSError:
+                LOG.exception("Could not open %s", report)
+                self._failed(f"Could not open the crash report: {report}")
 
     def focus_game(self) -> dict:
         """Bring the running game's window to the front, best-effort.
@@ -1250,6 +1382,8 @@ class Api:
         vanilla installs the plain version only -- no loader, no mods, and
         the Java runtime is mll's own, set up with the version.
         """
+        self._migrate_for(version, directory)
+
         if variant == "vanilla":
             if installer.is_installed(version, directory):
                 self._status(f"{version} is already installed.")
@@ -1260,40 +1394,72 @@ class Api:
 
         if variant == "optimized":
             profile_id = installer.optimized_profile_id(version)
-            if installer.is_installed(profile_id, directory):
+            instance = installer.variant_instance(version, variant, directory)
+            profile_present = installer.is_installed(profile_id, directory)
+            if profile_present and installer.optimized_pack_complete(instance):
                 self._status(f"{profile_id} is already installed.")
                 return profile_id
 
-            self._status(f"Installing Minecraft {version} and Fabric...")
-            profile_id = installer.install_optimized_profile(
-                version, directory, on_progress=report
-            )
-
-            instance = installer.instance_directory(profile_id, directory)
-            self._status("Installing the optimization pack from Modrinth...")
+            if profile_present:
+                # The profile is there but its pack never finished (offline,
+                # Modrinth down): finish it rather than launch without it.
+                self._status(f"Finishing the optimization pack for {profile_id}...")
+            else:
+                self._status(f"Installing Minecraft {version} and Fabric...")
+                profile_id = installer.install_optimized_profile(
+                    version, directory, on_progress=report
+                )
+                self._status("Installing the optimization pack from Modrinth...")
             # Sodium goes in first, so it wins any declared conflict (VulkanMod)
             # whatever order the collection lists things in. Where Sodium has no
             # build yet, the collection's own renderer stands in.
-            entries = mods.install_collection(
-                mods.OPTIMIZATION_COLLECTION,
-                version,
-                instance,
-                preferred_projects=("sodium",),
-                on_progress=report,
-            )
+            entries = installer.install_optimization_pack(version, directory, on_progress=report)
+            retry = mods.retryable_failures(entries)
+            if retry:
+                raise ModError(
+                    f"{len(retry)} mod(s) of the optimization pack could not be downloaded "
+                    f"({'; '.join(f'{e.title}: {e.error}' for e in retry)}). "
+                    "Press Play again to finish installing it."
+                )
             # Just installed, so the skip list it wrote is current: no point
             # re-asking Modrinth about it the moment this version is selected.
-            self._skipped_checked.add((str(directory), version))
+            self._skipped_checked.add((str(directory), version, "optimized"))
             self._report_optimization(profile_id, instance, entries)
             return profile_id
 
         existing = _installed_fabric_profile(version, directory)
         if existing is not None:
             self._status(f"{existing} is already installed.")
+            self._recheck_sodium(version, installer.instance_directory(existing, directory), report)
             return existing
 
         self._status(f"Installing Minecraft {version} with Fabric and Sodium...")
-        return installer.install_fabric_with_sodium(version, directory, on_progress=report)
+        notes: list[str] = []
+        profile_id = installer.install_fabric_with_sodium(
+            version, directory, on_progress=report, notes=notes
+        )
+        if notes:
+            self._show_report("Sodium not installed", " ".join(notes), [])
+        return profile_id
+
+    def _recheck_sodium(
+        self, version: str, instance: Path, report: Callable[[Progress], None]
+    ) -> None:
+        """Plain Fabric without the Sodium it was meant to have: try again.
+
+        Only when the skip list says Sodium could not be added before -- a
+        Sodium someone removed on purpose is left removed.
+        """
+        if installer.sodium_jars(instance / "mods"):
+            return
+        if not any(item.project_id == installer.SODIUM_PROJECT for item in mods.load_skipped(instance)):
+            return
+        self._status(f"Checking for a Sodium build for {version}...")
+        note = installer.add_sodium(version, instance, on_progress=report)
+        if note:
+            self._status(note)
+        else:
+            self._status(f"Sodium is now available for {version} and was added.")
 
     def _report_optimization(self, profile_id: str, instance: Path, entries: list) -> None:
         """Report what the optimization pack install did: how many mods went
@@ -1434,27 +1600,33 @@ class Api:
         selection here, so a re-check already in flight does not ask either.
         """
         self._selected_version = version if version and variant != "vanilla" else None
+        self._selected_variant = variant
         if not version or variant == "vanilla":
             return {"ok": True}
+        if variant not in VARIANTS:
+            return {"ok": False, "error": f"unknown variant: {variant}"}
         with self._busy_lock:
             if self._busy:
                 return {"ok": True}
         directory = self._directory
-        key = (str(directory), version)
+        key = (str(directory), version, variant)
         if key in self._skipped_checked:
             return {"ok": True}
         self._skipped_checked.add(key)
         threading.Thread(
             target=self._check_skipped_worker,
-            args=(version, directory),
+            args=(version, directory, variant),
             daemon=True,
             name="maestro-skipped-check",
         ).start()
         return {"ok": True}
 
-    def _check_skipped_worker(self, version: str, directory: Path) -> None:
+    def _check_skipped_worker(self, version: str, directory: Path, variant: str = "fabric") -> None:
         try:
-            instance = installer.instance_directory(version, directory)
+            line = self._run_migration(directory, version)
+            if line:
+                self._notice(line)
+            instance = installer.variant_instance(version, variant, directory)
             if not mods.load_skipped(instance):
                 return
             game_version = installer.base_game_version(version, directory)
@@ -1465,7 +1637,11 @@ class Api:
 
         if not available or self._busy:
             return
-        if self._selected_version != version or self._directory != directory:
+        if (
+            self._selected_version != version
+            or self._selected_variant != variant
+            or self._directory != directory
+        ):
             # They moved on while the check was in flight; do not ambush them.
             return
 
@@ -1525,8 +1701,9 @@ class Api:
             return {"ok": False, "cancelled": True}
         return {"ok": True, "path": selection[0]}
 
-    def open_instance_folder(self, version: str) -> dict:
-        """Open the selected version's mods/ folder in Explorer.
+    def open_instance_folder(self, version: str, variant: str = "fabric") -> dict:
+        """Open the selected version's mods/ folder in Explorer -- the
+        optimized instance's for Fabric · Optimized, the shared one otherwise.
 
         Created if it does not exist yet -- opening a path that is not there
         would just fail, and an empty mods/ is exactly what installing
@@ -1534,8 +1711,16 @@ class Api:
         """
         if not version:
             return {"ok": False, "error": "no version selected"}
+        if variant not in VARIANTS:
+            return {"ok": False, "error": f"unknown variant: {variant}"}
         directory = self._directory
-        instance = installer.instance_directory(version, directory)
+        self._run_migration(directory, version)
+        instance = installer.variant_instance(version, variant, directory)
+        if variant == "optimized":
+            try:
+                installer.mark_optimized_instance(instance, version, "install")
+            except InstallError as exc:
+                return {"ok": False, "error": str(exc)}
         mods_path = instance / "mods"
         try:
             mods_path.mkdir(parents=True, exist_ok=True)
@@ -1598,22 +1783,42 @@ class Api:
         self._result(f"{len(payload)} result(s) for “{query}”.")
         self._release()
 
-    def install_content(self, project: str, project_type: str, version: str) -> dict:
+    def install_content(
+        self, project: str, project_type: str, version: str, variant: str = "fabric"
+    ) -> dict:
         if not version:
             return {"ok": False, "error": "no version selected"}
+        if variant not in VARIANTS:
+            return {"ok": False, "error": f"unknown variant: {variant}"}
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
         threading.Thread(
             target=self._install_content_worker,
-            args=(project, project_type, version),
+            args=(project, project_type, version, variant),
             daemon=True,
             name="maestro-content-install",
         ).start()
         return {"ok": True}
 
-    def _install_content_worker(self, project: str, project_type: str, version: str) -> None:
+    def _content_instance(self, version: str, variant: str, directory: Path) -> Path:
+        """Where Content installs for the selected variant, migrated first."""
+        self._migrate_for(version, directory)
+        instance = installer.variant_instance(version, variant, directory)
+        if variant == "optimized":
+            installer.mark_optimized_instance(instance, version, "install")
+        return instance
+
+    def _install_content_worker(
+        self, project: str, project_type: str, version: str, variant: str = "fabric"
+    ) -> None:
         directory = self._directory
-        instance = installer.instance_directory(version, directory)
+        try:
+            instance = self._content_instance(version, variant, directory)
+        except InstallError as exc:
+            self._push("content", "onInstallError", {"project": project, "error": str(exc)})
+            self._failed(f"Install failed: {exc}")
+            self._release()
+            return
         report = self._reporter()
         self._status(f"Installing {project} for {version}...")
 
@@ -1662,7 +1867,7 @@ class Api:
             return {"ok": False, "cancelled": True}
         return {"ok": True, "paths": list(selection)}
 
-    def import_content_files(self, paths: list, version: str) -> dict:
+    def import_content_files(self, paths: list, version: str, variant: str = "fabric") -> dict:
         """Shared by "Add files" (paths from :meth:`pick_content_files`) and
         drag-and-drop (paths from :meth:`on_content_files_dropped`) -- both
         end up with real filesystem paths, so both funnel through here."""
@@ -1670,19 +1875,26 @@ class Api:
             return {"ok": False, "error": "no version selected"}
         if not paths:
             return {"ok": False, "error": "no files given"}
+        if variant not in VARIANTS:
+            return {"ok": False, "error": f"unknown variant: {variant}"}
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
         threading.Thread(
             target=self._import_content_worker,
-            args=(list(paths), version),
+            args=(list(paths), version, variant),
             daemon=True,
             name="maestro-content-import",
         ).start()
         return {"ok": True}
 
-    def _import_content_worker(self, paths: list, version: str) -> None:
+    def _import_content_worker(self, paths: list, version: str, variant: str = "fabric") -> None:
         directory = self._directory
-        instance = installer.instance_directory(version, directory)
+        try:
+            instance = self._content_instance(version, variant, directory)
+        except InstallError as exc:
+            self._failed(f"Import failed: {exc}")
+            self._release()
+            return
         report = self._reporter()
         self._status(f"Importing {len(paths)} file(s)...")
 
@@ -1793,7 +2005,8 @@ class Api:
             return {"ok": False, "error": "No window to confirm the update in."}
 
         size = f" ({info.download_size / 1_048_576:.1f} MB)" if info.download_size else ""
-        confirmed = self._window.create_confirmation_dialog(
+        confirmed = dialogs.confirm(
+            self._window,
             "Update MaestroLauncher",
             f"Install MaestroLauncher {info.latest_version}? You have {info.current_version}.\n\n"
             f"The installer{size} will be downloaded from GitHub and checked against its "

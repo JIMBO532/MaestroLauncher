@@ -23,10 +23,12 @@ Exits 0 on success, 1 on failure.
 from __future__ import annotations
 
 import inspect
+import os
 import re
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -413,6 +415,29 @@ def test_webview_storage_persists() -> None:
     )
 
 
+def test_dialogs_are_owned() -> None:
+    """Every confirmation goes through gui_web/dialogs.py, whose box is owned
+    by the launcher window. pywebview's own create_confirmation_dialog has no
+    owner and can open behind the launcher -- and a merge once silently put
+    the direct calls back, so this guards against that happening again."""
+    print("\nOwned confirmation dialogs\n")
+    source = Path(web.__file__).read_text(encoding="utf-8")
+    check(
+        "app.py never calls pywebview's ownerless dialog directly",
+        "create_confirmation_dialog" not in source,
+    )
+    calls: list[str] = []
+    real = web.dialogs.confirm
+    try:
+        web.dialogs.confirm = lambda window, title, message: calls.append(title) or True
+        api = web.Api()
+        api.bind(FakeWindow())  # type: ignore[arg-type]
+        answer = api._confirm("A title", "A message")
+        check("_confirm goes through dialogs.confirm", calls == ["A title"] and answer is True, repr(calls))
+    finally:
+        web.dialogs.confirm = real
+
+
 def test_world_warning_cancel() -> None:
     """Cancelling a world warning must not mark it as shown."""
     print("\nWorld warning\n")
@@ -590,6 +615,13 @@ def test_folder_change() -> None:
             installer.mixed_version_mods = real_mixed
 
 
+def _make_instance_only(instance: Any, _directory: Any) -> list[str]:
+    """Stands in for link_shared_data: creates the instance folder, which the
+    real one does before every launch, and links nothing."""
+    Path(instance).mkdir(parents=True, exist_ok=True)
+    return []
+
+
 class _FakeProcess:
     """A game process that has already exited, cleanly."""
 
@@ -628,6 +660,14 @@ def test_vanilla_variant() -> None:
         patch(installer, "installed_versions", lambda _directory: list(bases))
         patch(installer, "base_game_version", lambda version_id, _directory: bases.get(version_id, version_id))
         patch(installer, "list_releases", lambda: ["1.21.4", "1.21.1", "1.20.1"])
+        patch(installer, "optimized_pack_complete", lambda _instance: False)
+        unfinished = web._classify_installed(Path("unused"))
+        check(
+            "an optimized profile whose pack never finished is not installed",
+            unfinished.get("1.21.4", {}).get("optimized") is False,
+            repr(unfinished.get("1.21.4")),
+        )
+        installer.optimized_pack_complete = lambda _instance: True
         classified = web._classify_installed(Path("unused"))
         check(
             "a plain version counts as Vanilla installed",
@@ -718,7 +758,7 @@ def test_vanilla_variant() -> None:
         world = worlds.World(name="Future", folder="Future", data_version=99999, version_name="1.21.4")
         patch(installer, "is_installed", lambda version_id, _directory: version_id == "1.21.1")
         patch(installer, "base_game_version", lambda version_id, _directory: version_id)
-        patch(installer, "link_shared_data", lambda _instance, _directory: [])
+        patch(installer, "link_shared_data", _make_instance_only)
         patch(installer, "mixed_version_mods", forbidden("installer.mixed_version_mods"))
         patch(mods, "load_skipped", forbidden("mods.load_skipped"))
         patch(mods, "recheck_skipped", forbidden("mods.recheck_skipped"))
@@ -806,6 +846,405 @@ def test_vanilla_variant() -> None:
     check("the Content panel has a mods-need-Fabric note", 'id="content-vanilla-note"' in html)
 
 
+# Stands in for java: a real process, spawned through core.launch._spawn so its
+# output reaches a real log, that behaves like Minecraft dying in one of a few
+# ways. Run from the instance folder, as the game is.
+_FAKE_GAME = r'''
+import sys, time
+from pathlib import Path
+
+mode = sys.argv[1]
+REPORT = """---- Minecraft Crash Report ----
+// Who set us up the TNT?
+
+Time: 2026-12-17 10:00:00
+Description: {description}
+
+java.io.UncheckedIOException: java.nio.file.FileAlreadyExistsException: {saves}
+\tat knot//net.minecraft.client.Minecraft.<init>(Minecraft.java:605)
+Caused by: java.nio.file.FileAlreadyExistsException: {saves}
+\tat java.base/java.nio.file.Files.createDirectory(Files.java:647)
+"""
+
+def crash(description, announce):
+    folder = Path("crash-reports").resolve()
+    folder.mkdir(exist_ok=True)
+    path = folder / time.strftime("crash-%Y-%m-%d_%H.%M.%S-client.txt")
+    path.write_text(
+        REPORT.format(description=description, saves=Path("saves").resolve()), encoding="utf-8"
+    )
+    if announce:
+        print("#@!@# Game crashed! Crash report saved to: #@!@# " + str(path), flush=True)
+    sys.exit(255)
+
+if mode == "startup":
+    crash("Initializing game", announce=True)
+elif mode == "silent":
+    crash("Initializing game", announce=False)
+elif mode == "bare":
+    sys.exit(255)
+elif mode in ("late", "quit"):
+    print("[Render thread/INFO]: Sound engine started", flush=True)
+    time.sleep(1.5)
+    if mode == "late":
+        crash("Unexpected error", announce=True)
+    sys.exit(0)
+'''
+
+
+def test_game_crash() -> None:
+    """A game that dies before or after the main menu is reported with the
+    crash report's reason and path, and Play works again afterwards."""
+    print("\nGame crash reporting\n")
+
+    sample = (
+        "---- Minecraft Crash Report ----\n// There are four lights!\n\n"
+        "Time: 2026-09-12 19:30:48\nDescription: Initializing game\n\n"
+        "java.io.UncheckedIOException: java.nio.file.FileAlreadyExistsException: C:\\x\\saves\n"
+        "\tat knot//net.minecraft.client.Minecraft.<init>(Minecraft.java:605)\n"
+        "Caused by: java.nio.file.FileAlreadyExistsException: C:\\x\\saves\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="maestro-test-crash-") as temp:
+        root = Path(temp)
+        reports = root / "crash-reports"
+        reports.mkdir()
+        report = reports / "crash-2026-09-12_19.30.48-client.txt"
+        report.write_text(sample, encoding="utf-8")
+        check(
+            "summarize_crash_report gives the description and first exception",
+            launch.summarize_crash_report(report)
+            == "Initializing game: java.io.UncheckedIOException: "
+            "java.nio.file.FileAlreadyExistsException: C:\\x\\saves",
+            repr(launch.summarize_crash_report(report)),
+        )
+        check("a missing report summarizes to None", launch.summarize_crash_report(root / "no.txt") is None)
+        empty = root / "empty.txt"
+        empty.write_text("nothing useful\n", encoding="utf-8")
+        check("a report with neither summarizes to None", launch.summarize_crash_report(empty) is None)
+        long = root / "long.txt"
+        long.write_text("Description: " + "x" * 1000 + "\n", encoding="utf-8")
+        summary = launch.summarize_crash_report(long) or ""
+        check("a long reason is cut short", 0 < len(summary) <= 240 and summary.endswith("..."), repr(summary))
+
+        now = time.time()
+        os.utime(report, (now - 3600, now - 3600))
+        check("a report older than the launch is ignored", launch.find_crash_report(root, now) is None)
+        newer = reports / "crash-2026-12-17_10.00.00-client.txt"
+        newer.write_text(sample, encoding="utf-8")
+        check("a report written after the launch is found", launch.find_crash_report(root, now) == newer)
+        check("no crash-reports folder finds nothing", launch.find_crash_report(root / "nope", 0) is None)
+
+    patched: list[tuple[Any, str, Any]] = []
+
+    def patch(owner: Any, name: str, value: Any) -> None:
+        patched.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    opened: list[Path] = []
+    with tempfile.TemporaryDirectory(prefix="maestro-test-crash-") as temp:
+        script = Path(temp) / "fake_game.py"
+        script.write_text(_FAKE_GAME, encoding="utf-8")
+        modes: dict[str, str] = {}
+        games: list[launch.RunningGame] = []
+
+        def fake_launch(version_id: str, directory: Any, *_args: Any, **kwargs: Any) -> Any:
+            game_directory = Path(kwargs["game_directory"])
+            log = Path(directory) / "launcher_logs" / f"{version_id}.log"
+            game = launch._spawn(
+                [sys.executable, str(script), modes[version_id]], game_directory, log
+            )
+            games.append(game)
+            return game
+
+        try:
+            patch(web.Api, "_ensure_profile", lambda _self, version, *_args: version)
+            patch(web.Api, "_confirm_world_state", lambda _self, *_args: True)
+            patch(installer, "link_shared_data", _make_instance_only)
+            patch(launch, "launch", fake_launch)
+            patch(web, "_open_path", opened.append)
+
+            window = FakeWindow(answer=True)
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(temp)
+            api._account = TEST_ACCOUNT
+
+            def play(version: str, mode: str) -> list[str]:
+                """Play once, wait for every watcher, return the errors shown."""
+                modes[version] = mode
+                window.scripts.clear()
+                window.dialogs.clear()
+                started = api.play(version, "fabric", 2048)
+                check(f"[{mode}] Play starts", started.get("ok") is True, repr(started))
+                check(f"[{mode}] the play worker finishes", join_worker("maestro-play", 60))
+                check(f"[{mode}] the game watcher finishes", join_worker("maestro-play-watch", 60))
+                check(f"[{mode}] the busy flag is released", api._busy is False)
+                check(
+                    f"[{mode}] the Play button is told the game exited",
+                    bool(window.pushed("play.onExited(")),
+                    repr(window.scripts),
+                )
+                return window.pushed("job.onError(")
+
+            instance = lambda version: installer.instance_directory(version, Path(temp).resolve())
+
+            errors = play("26.3", "startup")
+            check(
+                "[startup] the error names the cause from the crash report",
+                len(errors) == 1
+                and "crashed while starting: Initializing game: java.io.UncheckedIOException" in errors[0]
+                and "saves. Crash report: " in errors[0]
+                and "FileAlreadyExistsException" in errors[0],
+                repr(errors),
+            )
+            check(
+                "[startup] and points at the crash report",
+                bool(errors) and "crash-reports" in errors[0],
+                repr(errors),
+            )
+            check("[startup] the user is offered the crash report", window.dialogs == ["Minecraft crashed"], repr(window.dialogs))
+            check(
+                "[startup] and it is opened when they say yes",
+                len(opened) == 1 and opened[0].parent == instance("26.3") / "crash-reports",
+                repr(opened),
+            )
+
+            errors = play("26.3-silent", "silent")
+            check(
+                "[silent] a report the log never mentioned is still found",
+                len(errors) == 1 and "Initializing game" in errors[0] and "crash-reports" in errors[0],
+                repr(errors),
+            )
+
+            stale = instance("26.3-bare") / "crash-reports"
+            stale.mkdir(parents=True)
+            old = stale / "crash-2020-01-01_00.00.00-client.txt"
+            old.write_text("Description: old\n", encoding="utf-8")
+            os.utime(old, (time.time() - 3600, time.time() - 3600))
+            opened.clear()
+            errors = play("26.3-bare", "bare")
+            check(
+                "[bare] no report: the exit code and log are shown",
+                len(errors) == 1
+                and "exited before reaching the main menu (exit code 255)" in errors[0]
+                and "old" not in errors[0].split("Log:")[0],
+                repr(errors),
+            )
+            check("[bare] no dialog for an older crash report", not window.dialogs and not opened, repr(window.dialogs))
+
+            window.answer = False
+            errors = play("26.3-late", "late")
+            check(
+                "[late] a crash after the menu is still reported",
+                len(errors) == 1 and "crashed: Unexpected error: java.io.UncheckedIOException" in errors[0],
+                repr(errors),
+            )
+            check("[late] it reached the menu first", bool(window.pushed("job.onPlayStarted(")))
+            check("[late] declining the dialog opens nothing", not opened, repr(opened))
+
+            errors = play("26.3-quit", "quit")
+            check("[quit] a normal quit is not an error", not errors and not window.dialogs, repr(errors))
+        finally:
+            for owner, name, value in reversed(patched):
+                setattr(owner, name, value)
+            for game in games:  # the log handles, or the temp folder cannot go
+                game.terminate()
+
+
+def test_variant_instances() -> None:
+    """Fabric · Optimized has its own instance; every caller that turns a
+    version into a folder uses the selected variant's."""
+    print("\nPer-variant instances\n")
+
+    patched: list[tuple[Any, str, Any]] = []
+
+    def patch(owner: Any, name: str, value: Any) -> None:
+        patched.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    from core import imports, migration
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as temp:
+        root = Path(temp).resolve()
+        plain = root / installer.INSTANCES_DIRNAME / "1.21.1"
+        optimized = root / installer.INSTANCES_DIRNAME / "1.21.1-optimized"
+        window = FakeWindow()
+        api = web.Api()
+        api.bind(window)  # type: ignore[arg-type]
+        api.set_game_folder(temp)
+        api._account = TEST_ACCOUNT
+        try:
+            # -- the mods folder button --
+            opened: list[str] = []
+            patch(web.os, "startfile", opened.append)
+            result = api.open_instance_folder("1.21.1", "optimized")
+            check(
+                "Open folder with Optimized selected opens the optimized instance",
+                result.get("path") == str(optimized / "mods") and opened[-1] == str(optimized / "mods"),
+                repr(result),
+            )
+            check(
+                "and marks it as ours, so it is never mistaken for an old folder",
+                (installer.read_instance_marker(optimized) or {}).get("variant") == "optimized",
+            )
+            fabric_path = api.open_instance_folder("1.21.1", "fabric").get("path")
+            vanilla_path = api.open_instance_folder("1.21.1", "vanilla").get("path")
+            check(
+                "Fabric and Vanilla open the shared plain instance",
+                fabric_path == vanilla_path == str(plain / "mods"),
+                f"{fabric_path} {vanilla_path}",
+            )
+            check("an unknown variant is refused", api.open_instance_folder("1.21.1", "forge").get("ok") is False)
+
+            # -- Content install and import --
+            installs: list[Path] = []
+
+            def fake_install(project: str, version: str, directory: Any, **_kw: Any) -> Path:
+                installs.append(Path(directory))
+                target = Path(directory) / "mods" / f"{project}.jar"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"x")
+                return target
+
+            patch(mods, "install_project", fake_install)
+            api.install_content("lithium", "mod", "1.21.1", "optimized")
+            join_worker("maestro-content-install")
+            api.install_content("lithium", "mod", "1.21.1")
+            join_worker("maestro-content-install")
+            check(
+                "Content installs into the selected variant's instance",
+                installs == [optimized, plain],
+                repr(installs),
+            )
+            imported: list[Path] = []
+            patch(imports, "import_files", lambda paths, directory, **_kw: imported.append(Path(directory)) or [])
+            api.import_content_files(["C:/nowhere.jar"], "1.21.1", "optimized")
+            join_worker("maestro-content-import")
+            api.import_content_files(["C:/nowhere.jar"], "1.21.1", "vanilla")
+            join_worker("maestro-content-import")
+            check("imports go to the selected variant's instance", imported == [optimized, plain], repr(imported))
+            check("the busy flag is released after content jobs", api._busy is False)
+
+            # -- skipped mods re-offer --
+            rechecked: list[Path] = []
+            mods.record_skipped(optimized, [mods.CollectionEntry("KuNKN7d2", "Noisium", error="no build")])
+            mods.remember_skipped(plain, "sodium", "Sodium", "no build")
+            patch(mods, "recheck_skipped", lambda instance, *_a, **_k: rechecked.append(Path(instance)) or [])
+            api.check_skipped("1.21.1", "optimized")
+            join_worker("maestro-skipped-check")
+            api.check_skipped("1.21.1", "fabric")
+            join_worker("maestro-skipped-check")
+            check(
+                "the skipped-mods re-check reads each variant's own skip list",
+                rechecked == [optimized, plain],
+                repr(rechecked),
+            )
+
+            # -- Optimized is installed only once its pack finished --
+            packs: list[str] = []
+            outcome: dict[str, list] = {"entries": []}
+
+            def fake_pack(version: str, directory: Any, on_progress: Any = None) -> list:
+                packs.append(version)
+                if not outcome["entries"]:
+                    installer.record_optimized_pack(optimized, {})
+                return outcome["entries"]
+
+            patch(installer, "is_installed", lambda _vid, _dir: True)
+            patch(installer, "install_optimized_profile", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("reinstalled the profile")))
+            patch(installer, "install_optimization_pack", fake_pack)
+            patch(installer, "link_shared_data", _make_instance_only)
+            (optimized / installer.PACK_MARKER).unlink(missing_ok=True)
+            outcome["entries"] = [
+                mods.CollectionEntry("P7dR8mSH", "Fabric API", error="Could not reach Modrinth", retryable=True)
+            ]
+            window.scripts.clear()
+            api.install_variant("1.21.1", "optimized")
+            join_worker("maestro-install")
+            check(
+                "a pack that could not finish downloading is an error, not 'ready'",
+                bool(window.pushed("versions.onInstallError(")) and not window.pushed("versions.onInstallComplete("),
+                repr(window.scripts[-3:]),
+            )
+            check("and is not recorded as finished", not installer.optimized_pack_complete(optimized))
+            outcome["entries"] = []
+            api.install_variant("1.21.1", "optimized")
+            join_worker("maestro-install")
+            check(
+                "the next try installs the pack again without reinstalling the profile",
+                packs == ["1.21.1", "1.21.1"] and installer.optimized_pack_complete(optimized),
+                repr(packs),
+            )
+            api.install_variant("1.21.1", "optimized")
+            join_worker("maestro-install")
+            check("once finished it is not installed a third time", packs == ["1.21.1", "1.21.1"], repr(packs))
+
+            # -- plain Fabric and its Sodium --
+            sodium_calls: list[Path] = []
+            patch(web, "_installed_fabric_profile", lambda _v, _d: "fabric-loader-0.16.10-1.21.1")
+            real_base = installer.base_game_version
+            patch(
+                installer,
+                "base_game_version",
+                lambda vid, d: "1.21.1" if vid.startswith("fabric-loader-") else real_base(vid, d),
+            )
+            patch(installer, "add_sodium", lambda version, instance, on_progress=None: sodium_calls.append(Path(instance)) or "still none")
+            api.install_variant("1.21.1", "fabric")
+            join_worker("maestro-install")
+            check(
+                "Play re-checks Sodium when plain Fabric was left without it",
+                sodium_calls == [plain],
+                repr(sodium_calls),
+            )
+            mods.forget_skipped(plain, "sodium")
+            api.install_variant("1.21.1", "fabric")
+            join_worker("maestro-install")
+            check("but not when nothing says it is missing", sodium_calls == [plain], repr(sodium_calls))
+
+            patch(web, "_installed_fabric_profile", lambda _v, _d: None)
+
+            def fake_fabric(version: str, directory: Any, on_progress: Any = None, notes: Any = None) -> str:
+                notes.append("Fabric 1.21.1 is installed without Sodium (no build).")
+                return "fabric-loader-0.16.10-1.21.1"
+
+            patch(installer, "install_fabric_with_sodium", fake_fabric)
+            window.scripts.clear()
+            api.install_variant("1.21.1", "fabric")
+            join_worker("maestro-install")
+            check(
+                "a Fabric install without Sodium still succeeds, and says so",
+                bool(window.pushed("versions.onInstallComplete("))
+                and any("without Sodium" in s for s in window.pushed("report.onShow(")),
+                repr(window.scripts),
+            )
+
+            # -- a migration is surfaced once, briefly --
+            patch(migration, "migrate_all", lambda _d, **_k: ["26.2: split", "1.21.11: split"])
+            patch(web, "_ordered_versions", lambda _d: ([], None))
+            patch(installer, "mixed_version_mods", lambda _d: {})
+            window.scripts.clear()
+            api.list_versions()
+            join_worker("maestro-versions")
+            notices = window.pushed("job.onNotice(")
+            check(
+                "a migration puts one short notice up",
+                len(notices) == 1 and "separate folders" in notices[0],
+                repr(notices),
+            )
+        finally:
+            for owner, name, value in reversed(patched):
+                setattr(owner, name, value)
+
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    for call in (
+        "open_instance_folder(currentSelection.version, currentSelection.variant)",
+        "install_content(project, currentContentType, currentSelection.version, currentSelection.variant)",
+        "import_content_files(result.paths, currentSelection.version, currentSelection.variant)",
+        "import_content_files(paths, currentSelection.version, currentSelection.variant)",
+    ):
+        check(f"the page passes the variant: {call.split('(')[0]}", call in script)
+
+
 def main() -> int:
     print("MaestroLauncher GUI test (gui_web, headless)\n")
 
@@ -818,9 +1257,12 @@ def main() -> int:
         test_push_is_safe()
         test_dwell_matches()
         test_webview_storage_persists()
+        test_dialogs_are_owned()
         test_world_warning_cancel()
         test_folder_change()
         test_vanilla_variant()
+        test_game_crash()
+        test_variant_instances()
     except Exception as exc:  # noqa: BLE001
         print(f"\nFAILED: the test itself blew up: {type(exc).__name__}: {exc}")
         raise

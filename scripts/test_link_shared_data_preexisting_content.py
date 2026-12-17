@@ -148,6 +148,51 @@ def test_genuine_collision_is_preserved_not_lost() -> list[str]:
     return problems
 
 
+def _sodium_jar(path: Path) -> None:
+    import json
+    import zipfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("fabric.mod.json", json.dumps({"id": "sodium", "version": "0.8.14"}))
+
+
+def test_root_sodium_is_not_a_user_mod() -> list[str]:
+    """Older launchers put plain Fabric's Sodium in the root mods folder
+    themselves. That alone must not raise the "mods from before" note, and
+    must not be counted by the mixed-versions check -- but a genuine user jar
+    beside it still must. Also: the optimized instance of a version is a
+    different folder from the plain one, and both link to the same data."""
+    problems = []
+    directory = TARGET / "case4"
+    _sodium_jar(directory / "mods" / "sodium-fabric-0.8.14+mc1.21.11.jar")
+    _sodium_jar(directory / "mods" / "sodium-fabric-0.9.2+mc26.2.jar")
+
+    plain = installer.variant_instance("26.2", "fabric", directory)
+    optimized = installer.variant_instance("26.2", "optimized", directory)
+    if plain == optimized:
+        problems.append("case4: plain Fabric and Optimized share one instance")
+    notes = installer.link_shared_data(plain, directory)
+    if any("from before" in note for note in notes):
+        problems.append(f"case4: our own Sodium raised the root-mods note: {notes}")
+    if installer.mixed_version_mods(directory):
+        problems.append(f"case4: Sodium counted as mixed versions: {installer.mixed_version_mods(directory)}")
+
+    notes = installer.link_shared_data(optimized, directory)
+    for name in installer.SHARED_DIRECTORIES:
+        if not installer._is_link_to(optimized / name, installer.shared_data_directory(directory) / name):
+            problems.append(f"case4: the optimized instance's {name} is not shared")
+    (plain / "saves" / "Seen By Both").mkdir()
+    if not (optimized / "saves" / "Seen By Both").is_dir():
+        problems.append("case4: a world made in plain Fabric is not visible in Optimized")
+
+    (directory / "mods" / "my-own-mod.jar").write_bytes(b"jar")
+    notes = installer.link_shared_data(plain, directory)
+    if not any("from before" in note for note in notes):
+        problems.append(f"case4: a real user jar beside Sodium no longer raises the note: {notes}")
+    return problems
+
+
 def main() -> int:
     if TARGET.exists():
         shutil.rmtree(TARGET)
@@ -159,6 +204,7 @@ def main() -> int:
         ("instance already populated", test_instance_already_populated),
         ("root .minecraft already populated", test_root_already_populated),
         ("genuine collision is preserved, not lost", test_genuine_collision_is_preserved_not_lost),
+        ("root Sodium is ours, not a user mod", test_root_sodium_is_not_a_user_mod),
     ]
 
     problems: list[str] = []

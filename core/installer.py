@@ -11,12 +11,16 @@ import json
 import re
 import os
 import shutil
+import time
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
 import minecraft_launcher_lib as mll
+
+from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
 
 @dataclass(frozen=True)
@@ -304,13 +308,26 @@ def install_fabric_loader(
 
     callback = _build_callback(on_progress) if on_progress else None
 
+    # Java reads its command line in the ANSI code page, so a folder name it
+    # cannot spell there (a Greek user name on English Windows) reaches it as
+    # "???". Route those through an ASCII junction -- a no-op otherwise.
+    try:
+        safe_java = java_safe_path(java)
+        safe_path = java_safe_path(path)
+        # mll downloads fabric-installer.jar into tempfile's folder and passes
+        # it to -jar; %TEMP% lives under that same user name.
+        if not is_java_encodable(tempfile.gettempdir()):
+            tempfile.tempdir = java_temp_directory()
+    except JavaPathError as exc:
+        raise InstallError(str(exc)) from exc
+
     try:
         return loader.install(
             minecraft_version,
-            str(path),
+            safe_path,
             loader_version=loader_version,
             callback=callback,
-            java=java,
+            java=safe_java,
         )
     except mll.exceptions.VersionNotFound as exc:
         raise InstallError(
@@ -353,12 +370,12 @@ def optimized_profile_id(minecraft_version: str) -> str:
 def instance_directory(version_id: str, directory: Path | str) -> Path:
     """The private game directory a version runs in.
 
-    Keyed by the *Minecraft* version, not by the profile, so ``26.2``,
-    ``fabric-loader-0.19.5-26.2`` and ``26.2-optimized`` all share one folder
-    while ``1.21.11`` gets its own. Mods are compatible with a game version
-    rather than with a profile, so that is the line worth drawing: a pack
-    installed for 26.2 is visible to every 26.2 profile and invisible to
-    everything else.
+    Keyed by the *Minecraft* version, so ``26.2`` and
+    ``fabric-loader-0.19.5-26.2`` share one folder while ``1.21.11`` gets its
+    own. The one exception is the optimized profile: ``26.2-optimized`` gets
+    ``maestro-instances/26.2-optimized``. Its pack lives in its own mods
+    folder, so picking plain Fabric really is plain Fabric (plus Sodium), and
+    vanilla shares plain Fabric's folder, where it ignores mods/ anyway.
 
     ``mods/`` is read from the *game* directory, not from the version, so every
     profile sharing one ``.minecraft`` also shares one mods folder. Install for
@@ -371,7 +388,145 @@ def instance_directory(version_id: str, directory: Path | str) -> Path:
     keyed by version already and are far too big to duplicate per profile.
     """
     base = base_game_version(version_id, directory)
-    return Path(directory).expanduser() / INSTANCES_DIRNAME / base
+    key = base
+    if is_optimized_profile(version_id) and base != version_id:
+        # base == version_id means the profile is not on disk to say what it
+        # inherits from; its ID is then already the key it would resolve to.
+        key = optimized_profile_id(base)
+    return Path(directory).expanduser() / INSTANCES_DIRNAME / key
+
+
+def variant_instance(minecraft_version: str, variant: str, directory: Path | str) -> Path:
+    """The instance a version-menu variant plays in: "fabric", "optimized" or
+    "vanilla". Only "optimized" has a folder of its own."""
+    if variant == "optimized":
+        return instance_directory(optimized_profile_id(minecraft_version), directory)
+    return instance_directory(minecraft_version, directory)
+
+
+# Written into an optimized instance when it is made, so a folder left by an
+# older naming scheme (one that happens to have the same name) can be told
+# apart from ours.
+INSTANCE_MARKER = "maestro-instance.json"
+
+# Written into an optimized instance once its pack finished installing. Until
+# then, Play treats the variant as not installed and installs the pack again.
+PACK_MARKER = "maestro-pack.json"
+
+
+def _write_json_atomic(path: Path, payload: object) -> None:
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def read_instance_marker(instance: Path | str) -> Optional[dict]:
+    """The instance's marker, or None if it has none (or it is unreadable)."""
+    try:
+        payload = json.loads((Path(instance) / INSTANCE_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def mark_optimized_instance(instance: Path | str, minecraft_version: str, origin: str) -> None:
+    """Create the optimized instance folder with its marker, if it has none yet.
+
+    ``origin`` is "install" for a fresh pack install and "split" for one made
+    out of the shared folder an older launcher used (see core.migration).
+    """
+    path = Path(instance)
+    if read_instance_marker(path) is not None:
+        return
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        _write_json_atomic(
+            path / INSTANCE_MARKER,
+            {"variant": "optimized", "version": minecraft_version, "origin": origin},
+        )
+    except OSError as exc:
+        raise InstallError(f"Could not set up the instance folder {path}: {exc}") from exc
+
+
+def optimized_pack_complete(instance: Path | str) -> bool:
+    """True once the optimization pack finished installing into this instance."""
+    return (Path(instance) / PACK_MARKER).is_file()
+
+
+def record_optimized_pack(instance: Path | str, details: dict) -> None:
+    """Mark the pack as finished. Call only after it really is."""
+    path = Path(instance)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        _write_json_atomic(
+            path / PACK_MARKER, {"completed": time.strftime("%Y-%m-%dT%H:%M:%S"), **details}
+        )
+    except OSError as exc:
+        raise InstallError(f"Could not record the finished pack in {path}: {exc}") from exc
+
+
+SODIUM_PROJECT = "sodium"
+SODIUM_MOD_ID = "sodium"
+
+
+def is_sodium_jar(jar: Path | str) -> bool:
+    """True for a Sodium jar, by what the jar says about itself."""
+    from core.mods import read_fabric_metadata  # core.mods imports this module
+
+    meta = read_fabric_metadata(jar)
+    return meta is not None and meta.mod_id == SODIUM_MOD_ID
+
+
+def sodium_jars(mods_folder: Path | str) -> list[Path]:
+    """The Sodium jars in a mods folder, oldest first."""
+    folder = Path(mods_folder)
+    try:
+        jars = [jar for jar in folder.glob("*.jar") if is_sodium_jar(jar)]
+    except OSError:
+        return []
+    return sorted(jars, key=lambda jar: jar.stat().st_mtime)
+
+
+def add_sodium(
+    minecraft_version: str,
+    instance: Path | str,
+    on_progress: Optional[ProgressCallback] = None,
+) -> Optional[str]:
+    """Put Sodium into an instance's mods folder. Returns a note if it could not.
+
+    Never raises for Sodium itself: plain Fabric still plays without it. What
+    could not be added goes on the instance's skip list, which is how a later
+    session notices a build appearing and offers it.
+    """
+    from core import mods  # core.mods imports this module
+
+    path = Path(instance)
+    if sodium_jars(path / "mods"):
+        return None
+    try:
+        sodium = mods.resolve_version(
+            SODIUM_PROJECT, minecraft_version, loader="fabric", project_type="mod"
+        )
+        mods.download_file(sodium, path, on_progress=on_progress)
+    except mods.ModError as exc:
+        reason = (
+            str(exc)
+            if isinstance(exc, mods.ModUnavailable)
+            else f"no build for Minecraft {minecraft_version}"
+        )
+        try:
+            mods.remember_skipped(path, SODIUM_PROJECT, "Sodium", reason)
+        except mods.ModError:
+            pass
+        return (
+            f"Fabric {minecraft_version} is installed without Sodium ({reason}). "
+            "It will be offered when it can be added."
+        )
+    try:
+        mods.forget_skipped(path, SODIUM_PROJECT)
+    except mods.ModError:
+        pass
+    return None
 
 
 def shared_mods_directory(directory: Path | str) -> Path:
@@ -406,6 +561,32 @@ def _is_link_to(path: Path, target: Path) -> bool:
         return False
 
 
+def _is_directory_link(path: Path) -> bool:
+    """True for a junction or symlink, including one whose target is gone.
+
+    ``Path.exists()`` and ``Path.is_symlink()`` are both False for a
+    junction whose target no longer exists, so they cannot be used to find
+    one. A ``.minecraft`` copied from another PC or user is the usual way to
+    get such a junction: it still points at the old ``C:\\Users\\<name>``.
+    """
+    try:
+        return os.path.isjunction(str(path)) or path.is_symlink()
+    except OSError:
+        return False
+
+
+def _set_aside(path: Path) -> Path:
+    """Rename ``path`` out of the way, never deleting it. Returns the new name."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = path.with_name(f"{path.name}.maestro-moved-{stamp}")
+    counter = 1
+    while os.path.lexists(str(candidate)):
+        candidate = path.with_name(f"{path.name}.maestro-moved-{stamp}-{counter}")
+        counter += 1
+    path.rename(candidate)
+    return candidate
+
+
 def _make_directory_link(link: Path, target: Path) -> None:
     """Point link at target, by junction on Windows and symlink elsewhere.
 
@@ -419,6 +600,22 @@ def _make_directory_link(link: Path, target: Path) -> None:
         _winapi.CreateJunction(str(target), str(link))
     else:
         link.symlink_to(target, target_is_directory=True)
+
+
+def _links_supported(folder: Path, target: Path) -> bool:
+    """True if a directory link to ``target`` can be made inside ``folder``."""
+    probe = folder / ".maestro-link-probe"
+    try:
+        if _is_directory_link(probe):
+            os.unlink(str(probe))
+        _make_directory_link(probe, target)
+    except OSError:
+        return False
+    try:
+        os.unlink(str(probe))
+    except OSError:
+        pass
+    return True
 
 
 def _acquire_link_lock(shared: Path):
@@ -435,24 +632,45 @@ def _acquire_link_lock(shared: Path):
     A lock file next to the shared data, not a ``threading.Lock``: a
     ``Lock`` only ever protects threads inside this one process.
     """
-    shared.mkdir(parents=True, exist_ok=True)
-    handle = open(shared / ".link.lock", "a+b")
+    path = shared / ".link.lock"
+    try:
+        handle = open(path, "a+b")
+    except OSError as exc:
+        raise InstallError(
+            f"Could not open {path}: {exc}. Check that the game folder is not "
+            "read-only; if that path is a folder, delete it."
+        ) from exc
     if os.name == "nt":
         import msvcrt
 
         # LK_LOCK retries for ~10s before raising -- ample margin for a
         # section that only ever touches the filesystem, never the network.
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        # Byte 0 explicitly: "a+b" opens at the end of the file, and release
+        # unlocks byte 0, so a lock file with anything in it must not be
+        # locked anywhere else.
+        try:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        except OSError as exc:
+            handle.close()
+            raise InstallError(
+                f"{shared} is busy: another launch is still setting up this game "
+                "folder. Wait a moment and press Play again."
+            ) from exc
     return handle
 
 
 def _release_link_lock(handle) -> None:
-    if os.name == "nt":
-        import msvcrt
+    try:
+        if os.name == "nt":
+            import msvcrt
 
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-    handle.close()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass  # closing the handle releases the lock anyway
+    finally:
+        handle.close()
 
 
 def _merge_into(source: Path, target: Path) -> list[str]:
@@ -540,7 +758,12 @@ def _migrate_root_content(directory: Path, shared: Path) -> list[str]:
 
     root_mods = directory / "mods"
     try:
-        has_mods = root_mods.is_dir() and any(root_mods.iterdir())
+        # Sodium is left out: older versions of this launcher put it here
+        # themselves, and it is not something the person brought with them.
+        has_mods = root_mods.is_dir() and any(
+            not (entry.suffix == ".jar" and is_sodium_jar(entry))
+            for entry in root_mods.iterdir()
+        )
     except OSError:
         has_mods = False
     if has_mods:
@@ -551,6 +774,74 @@ def _migrate_root_content(directory: Path, shared: Path) -> list[str]:
         )
 
     return notes
+
+
+def _require_directory(path: Path, notes: list[str]) -> None:
+    """Make ``path`` a real folder, creating it if missing.
+
+    For the folders everything else lives in (``maestro-instances``, the
+    instance, ``maestro-shared`` and its subfolders), where ``mkdir`` would
+    otherwise fail with a bare ``FileExistsError``. A file in the way is
+    renamed aside. A link to a folder that is gone is *not* replaced: it may
+    point at a drive that is only unplugged, and an empty folder in its place
+    would hide whatever lives there -- so refuse, and say what to do.
+    """
+    if os.path.isdir(str(path)):
+        return
+    if _is_directory_link(path):
+        raise InstallError(
+            f"{path} is a link to {os.path.realpath(str(path))}, which does not "
+            "exist (a drive that is not connected, or a folder copied from "
+            "another PC). Reconnect it, or delete the link, and press Play again."
+        )
+    try:
+        if os.path.lexists(str(path)):
+            moved_to = _set_aside(path)
+            notes.append(f"{path} was a file, not a folder; moved it to {moved_to.name}")
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if os.path.isdir(str(path)):
+            return  # a concurrent caller fixed it first
+        raise InstallError(f"Could not create the folder {path}: {exc}") from exc
+
+
+def _ensure_usable_directory(path: Path, notes: list[str]) -> None:
+    """Leave ``path`` as a folder the game can open.
+
+    The last line of defence before launch: a dangling link or a stray file
+    here is not a warning, it stops Minecraft from starting -- and so does a
+    folder that cannot be created at all. If it cannot be cleared, refuse to
+    launch with a message that says what to remove.
+    """
+    if os.path.isdir(str(path)):
+        return
+    if not os.path.lexists(str(path)):
+        # Linking failed. The game would create the folder itself; if we
+        # cannot, neither can it, and it crashes on start.
+        try:
+            path.mkdir()
+        except OSError as exc:
+            if os.path.isdir(str(path)):
+                return
+            raise InstallError(
+                f"Could not create {path}: {exc}. Minecraft needs to write there; "
+                "check the folder is not read-only or blocked by antivirus."
+            ) from exc
+        return
+    try:
+        if _is_directory_link(path):
+            os.unlink(str(path))
+            note = f"{path} pointed at a folder that no longer exists; gave it an empty one"
+        else:
+            moved_to = _set_aside(path)
+            note = f"{path} was not a folder; moved it to {moved_to.name}"
+        path.mkdir()
+    except OSError as exc:
+        raise InstallError(
+            f"{path} is broken (not a folder) and could not be repaired: {exc}. "
+            "Delete it and press Play again."
+        ) from exc
+    notes.append(note)
 
 
 def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
@@ -574,10 +865,15 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
     shared = shared_data_directory(directory)
     notes: list[str] = []
 
-    instance_path.mkdir(parents=True, exist_ok=True)
+    _require_directory(instance_path.parent, notes)
+    _require_directory(instance_path, notes)
+    _require_directory(shared, notes)
 
     lock = _acquire_link_lock(shared)
     try:
+        for name in SHARED_DIRECTORIES:
+            _require_directory(shared / name, notes)
+
         # Before this instance gets its own junctions, fold in whatever the
         # traditional root-level folders already hold -- content from before
         # this .minecraft ever had a shared-data directory at all. Otherwise
@@ -588,14 +884,40 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
 
         for name in SHARED_DIRECTORIES:
             target = shared / name
-            target.mkdir(parents=True, exist_ok=True)
             link = instance_path / name
 
             if _is_link_to(link, target):
                 continue
 
-            if link.is_dir() and not os.path.isjunction(str(link)) and not link.is_symlink():
+            if _is_directory_link(link):
+                # A link to somewhere else, or to nothing at all -- a junction
+                # left dangling is exactly what crashed the game on start
+                # ("FileAlreadyExistsException ... saves"). Removing a link
+                # never touches what it points at.
+                previous = os.path.realpath(str(link))
+                try:
+                    os.unlink(str(link))
+                except OSError as exc:
+                    notes.append(f"Could not replace {link}: {exc}")
+                    continue
+                if os.path.isdir(previous):
+                    notes.append(
+                        f"{link} pointed at {previous}; it now uses {target}. "
+                        "Nothing in the old folder was touched."
+                    )
+            elif link.is_dir():
                 # A real folder already here, possibly with worlds in it.
+                # Only empty it if a link can replace it: on a drive without
+                # junctions (exFAT/FAT32, some network shares) the worlds
+                # would move to the shared folder and the game, left with an
+                # empty folder here, would never show them again.
+                if not _links_supported(instance_path, target):
+                    notes.append(
+                        f"{name} is not shared across versions: a folder link "
+                        f"could not be made in {instance_path} (exFAT/FAT32 "
+                        "drives and some network shares do not support them)"
+                    )
+                    continue
                 collisions = _merge_into(link, target)
                 moved = not collisions
                 try:
@@ -611,17 +933,15 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                     continue
                 if moved and collisions == []:
                     pass
-            elif link.exists() or link.is_symlink():
-                # A stale link somewhere else, or a file where a folder should be.
+            elif os.path.lexists(str(link)):
+                # A file where a folder should be. The game cannot start with
+                # that in place, so move it aside -- renamed, not deleted.
                 try:
-                    if os.path.isjunction(str(link)) or link.is_symlink():
-                        link.unlink()
-                    else:
-                        notes.append(f"{link} is a file, so {name} could not be shared")
-                        continue
+                    moved_to = _set_aside(link)
                 except OSError as exc:
-                    notes.append(f"Could not replace {link}: {exc}")
+                    notes.append(f"Could not move {link} out of the way: {exc}")
                     continue
+                notes.append(f"{link} was a file, not a folder; moved it to {moved_to.name}")
 
             try:
                 _make_directory_link(link, target)
@@ -633,6 +953,12 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                 # link to something else is a real problem.
                 if not _is_link_to(link, target):
                     notes.append(f"Could not share {name}: {exc}")
+
+        # Whatever happened above, the game must find a usable folder (or
+        # nothing, which it creates itself) at each of these paths: anything
+        # else makes it crash while "Initializing game".
+        for name in SHARED_DIRECTORIES:
+            _ensure_usable_directory(instance_path / name, notes)
 
         for name in SHARED_FILES:
             target = shared / name
@@ -648,8 +974,18 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                 if link.is_file() and not target.exists():
                     # First instance to be linked donates its settings to everyone.
                     shutil.move(str(link), str(target))
-                elif link.exists():
-                    link.unlink()
+                elif _is_directory_link(link) or (
+                    os.path.lexists(str(link)) and not os.path.exists(str(link))
+                ):
+                    os.unlink(str(link))  # a link to elsewhere or to nothing
+                elif os.path.lexists(str(link)):
+                    # This version's own settings, or a folder by that name:
+                    # renamed aside, never deleted.
+                    moved_to = _set_aside(link)
+                    notes.append(
+                        f"{link} was replaced by the shared {name}; the old one "
+                        f"is kept as {moved_to.name}"
+                    )
 
                 if not target.exists():
                     # The game writes this on first run; the link has to exist
@@ -715,6 +1051,10 @@ def mixed_version_mods(directory: Path | str) -> dict[str, list[str]]:
     groups: dict[str, list[str]] = {}
     for jar in jars:
         meta = read_fabric_metadata(jar)
+        if meta and meta.mod_id == SODIUM_MOD_ID:
+            # Older versions of this launcher put Sodium here for every version
+            # played; core.migration moves it into the instances.
+            continue
         release = _declared_release(meta.minecraft if meta else "")
         if release:
             groups.setdefault(release, []).append(jar.name)
@@ -792,25 +1132,66 @@ def install_optimized_profile(
     return profile_id
 
 
+def install_optimization_pack(
+    minecraft_version: str,
+    directory: Path | str,
+    on_progress: Optional[ProgressCallback] = None,
+) -> list:
+    """Install the optimization pack into the version's optimized instance.
+
+    Returns the per-mod ``CollectionEntry`` list. The pack is recorded as
+    finished only when nothing failed for a reason a retry could fix (Modrinth
+    or the network); mods with no build for this version are a normal outcome
+    and go on the skip list instead. Until it is recorded, the optimized
+    variant counts as not installed, so the next Play tries again -- files
+    already downloaded are kept and not fetched twice.
+
+    Raises ``core.mods.ModError`` when the collection itself cannot be fetched.
+    """
+    from core import mods  # core.mods imports this module
+
+    path = _prepare_directory(directory)
+    instance = instance_directory(optimized_profile_id(minecraft_version), path)
+    mark_optimized_instance(instance, minecraft_version, "install")
+    # Sodium goes in first, so it wins any declared conflict (VulkanMod)
+    # whatever order the collection lists things in.
+    entries = mods.install_collection(
+        mods.OPTIMIZATION_COLLECTION,
+        minecraft_version,
+        instance,
+        preferred_projects=(SODIUM_PROJECT,),
+        on_progress=on_progress,
+    )
+    if not mods.retryable_failures(entries):
+        record_optimized_pack(
+            instance,
+            {
+                "collection": mods.OPTIMIZATION_COLLECTION,
+                "version": minecraft_version,
+                "installed": sorted(entry.filename for entry in entries if entry.installed),
+            },
+        )
+    return entries
+
+
 def install_fabric_with_sodium(
     minecraft_version: str,
     directory: Path | str,
     loader_version: Optional[str] = None,
     on_progress: Optional[ProgressCallback] = None,
+    notes: Optional[list[str]] = None,
 ) -> str:
     """Produce a ready-to-play Fabric profile with Sodium in place.
 
     Installs the vanilla version if it is missing, adds the Fabric loader on top,
     then resolves Sodium from Modrinth for this game version and drops the jar
-    into ``<directory>/mods/``. Returns the Fabric profile ID to launch.
+    into the version's instance, ``maestro-instances/<version>/mods/`` -- the
+    folder the game actually reads. Returns the Fabric profile ID to launch.
 
-    If Sodium cannot be fetched the Fabric profile is still installed and usable;
-    the raised error says so.
+    If Sodium cannot be added (no build yet, or Modrinth unreachable) the
+    profile is still installed and usable: a note saying so is appended to
+    ``notes``, and Sodium goes on the instance's skip list to be offered later.
     """
-    # core.mods imports Progress from this module, so importing it at module
-    # scope would be circular. Deferring it to call time breaks the cycle.
-    from core import mods
-
     path = _prepare_directory(directory)
 
     if not is_installed(minecraft_version, path):
@@ -823,15 +1204,10 @@ def install_fabric_with_sodium(
         on_progress=on_progress,
     )
 
-    try:
-        sodium = mods.resolve_version(
-            "sodium", minecraft_version, loader="fabric", project_type="mod"
-        )
-        mods.download_file(sodium, path, on_progress=on_progress)
-    except mods.ModError as exc:
-        raise InstallError(
-            f"The Fabric profile '{profile_id}' is installed, but Sodium could not "
-            f"be added: {exc}"
-        ) from exc
+    note = add_sodium(
+        minecraft_version, instance_directory(profile_id, path), on_progress=on_progress
+    )
+    if note and notes is not None:
+        notes.append(note)
 
     return profile_id

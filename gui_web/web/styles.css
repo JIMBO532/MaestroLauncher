@@ -1310,6 +1310,7 @@ html, body {
   letter-spacing: 0.02em;
   line-height: 1.3;
   color: var(--muted);
+  overflow-wrap: anywhere; /* crash-report paths have no spaces to break at */
 }
 
 .job-status[data-tone="error"] { color: #ff9c8f; }   /* 6.4:1 on the scrimmed base */

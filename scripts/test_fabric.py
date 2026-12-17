@@ -2,7 +2,10 @@
 
 Builds a ready-to-play Fabric profile for 1.21.1 in ./test_mc/ -- loader plus
 Sodium -- then checks the profile is really in versions/, Sodium's jar is really
-in mods/, and core/launch.py can build a valid command for the new profile.
+in the version's instance (maestro-instances/<version>/mods, the folder the game
+reads -- not the root mods/), and core/launch.py can build a valid command for
+the new profile. Also: a version Sodium has no build for still installs, with a
+note, and Sodium goes on the instance's skip list to be offered later.
 
 Also checks the thing that made this milestone necessary: that Java resolution
 finds the runtime bundled inside the game directory, since this machine has no
@@ -29,6 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.installer import (  # noqa: E402
     InstallError,
     Progress,
+    add_sodium,
+    instance_directory,
     find_java_executable,
     base_game_version,
     install_optimized_profile,
@@ -104,8 +109,14 @@ def main() -> int:
     # Build the profile.
     print("\nInstalling Fabric + Sodium\n")
     before = set(installed_versions(TARGET))
+    # test_mods.py downloads into the root mods/ on purpose, so only what this
+    # install adds there counts.
+    root_before = set((TARGET / "mods").glob("*.jar")) if (TARGET / "mods").is_dir() else set()
     try:
-        profile_id = install_fabric_with_sodium(version, TARGET, on_progress=render)
+        install_notes: list[str] = []
+        profile_id = install_fabric_with_sodium(
+            version, TARGET, on_progress=render, notes=install_notes
+        )
     except InstallError as exc:
         print(f"\n\nFAILED: {exc}")
         return 1
@@ -135,12 +146,25 @@ def main() -> int:
     except InstallError as exc:
         check("a second call is idempotent", False, str(exc))
 
-    # Sodium landed in mods/, not anywhere else.
-    mods_dir = TARGET / "mods"
+    # Sodium landed in the instance's mods/, the one the game reads.
+    check("a Sodium build was found, so there is no note", not install_notes, repr(install_notes))
+    mods_dir = instance_directory(profile_id, TARGET) / "mods"
+    check(
+        "the instance is the plain version's, not an optimized one",
+        mods_dir.parent.name == version,
+        str(mods_dir),
+    )
     jars = sorted(mods_dir.glob("*.jar")) if mods_dir.is_dir() else []
     sodium = [j for j in jars if "sodium" in j.name.lower()]
-    check("mods/ exists", mods_dir.is_dir(), str(mods_dir))
-    check("a sodium jar is in mods/", bool(sodium), f"{len(jars)} jars: {[j.name for j in jars]}")
+    check("the instance's mods/ exists", mods_dir.is_dir(), str(mods_dir))
+    check("a sodium jar is in the instance's mods/", bool(sodium), f"{len(jars)} jars: {[j.name for j in jars]}")
+    check("exactly one, after two installs", len(sodium) == 1, repr([j.name for j in sodium]))
+    root_after = set((TARGET / "mods").glob("*.jar")) if (TARGET / "mods").is_dir() else set()
+    check(
+        "nothing was put in the root mods/ the game does not read",
+        root_after <= root_before,
+        repr(sorted(p.name for p in root_after - root_before)),
+    )
     if sodium:
         size = sodium[0].stat().st_size
         check("the sodium jar is non-empty", size > 0, f"{size} bytes")
@@ -253,6 +277,29 @@ def main() -> int:
 
     again = install_optimized_profile(version, TARGET)
     check("building it twice is safe and stable", again == profile, again)
+    check(
+        "its instance is not plain Fabric's",
+        instance_directory(profile, TARGET) != instance_directory(profile_id, TARGET)
+        and instance_directory(profile, TARGET).name == f"{version}-optimized",
+        str(instance_directory(profile, TARGET)),
+    )
+
+    # -- no Sodium build: Fabric still installs -------------------------------
+    print("\nA version Sodium has no build for\n")
+    import tempfile
+
+    from core.mods import load_skipped
+
+    with tempfile.TemporaryDirectory(prefix="maestro-nosodium-") as temp:
+        instance = Path(temp) / "maestro-instances" / "1.14.4"
+        note = add_sodium("1.14.4", instance)
+        check("adding Sodium returns a note instead of raising", bool(note) and "without Sodium" in note, repr(note))
+        check("no jar was written", not list((instance / "mods").glob("*.jar")))
+        check(
+            "Sodium is on the instance's skip list, to be offered later",
+            [s.project_id for s in load_skipped(instance)] == ["sodium"],
+            repr(load_skipped(instance)),
+        )
 
     print(f"\n  {_passed} passed, {_failed} failed")
     if _failed:

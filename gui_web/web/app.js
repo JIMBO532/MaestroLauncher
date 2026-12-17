@@ -402,7 +402,7 @@
       console.log("[settings] pick a version first.");
       return;
     }
-    window.pywebview.api.open_instance_folder(currentSelection.version).then(function (result) {
+    window.pywebview.api.open_instance_folder(currentSelection.version, currentSelection.variant).then(function (result) {
       if (!result || !result.ok) {
         console.log("[settings] could not open the instance folder: " + (result && result.error));
       }
@@ -1388,9 +1388,10 @@
   var currentContentType = "mod";
   var contentVanillaNote = document.getElementById("content-vanilla-note");
 
-  // Content always installs for Fabric. With Vanilla selected that still
-  // works -- the files land in the same per-version folder Fabric uses --
-  // but mods and shaders only load once Fabric is what is played.
+  // Content always installs for Fabric, into the selected variant's folder:
+  // Fabric · Optimized has its own, Fabric and Vanilla share one. With
+  // Vanilla selected the files land in Fabric's folder, but mods and shaders
+  // only load once Fabric is what is played.
   function updateContentNote() {
     if (!contentVanillaNote) return;
     contentVanillaNote.hidden = !(currentSelection && currentSelection.variant === "vanilla");
@@ -1500,7 +1501,7 @@
     var project = row.getAttribute("data-project");
     button.setAttribute("data-state", "installing");
     button.textContent = "0%";
-    window.pywebview.api.install_content(project, currentContentType, currentSelection.version);
+    window.pywebview.api.install_content(project, currentContentType, currentSelection.version, currentSelection.variant);
   });
 
   function chooseContentFiles() {
@@ -1514,7 +1515,7 @@
     }
     window.pywebview.api.pick_content_files().then(function (result) {
       if (result && result.ok && result.paths && result.paths.length) {
-        window.pywebview.api.import_content_files(result.paths, currentSelection.version);
+        window.pywebview.api.import_content_files(result.paths, currentSelection.version, currentSelection.variant);
       }
     });
   }
@@ -1600,7 +1601,7 @@
         return;
       }
       if (!hasBridge()) return;
-      window.pywebview.api.import_content_files(paths, currentSelection.version);
+      window.pywebview.api.import_content_files(paths, currentSelection.version, currentSelection.variant);
     },
     onImportProgress: function (payload) {
       contentDropzone.textContent = payload.status + " (" + payload.percent + "%)";

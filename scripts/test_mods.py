@@ -279,6 +279,110 @@ def test_collection() -> int:
     return 0
 
 
+def test_pack_completion() -> int:
+    """The optimized variant counts as installed only once its pack finished,
+    and a Modrinth outage is never recorded as "this mod has no build"."""
+    import tempfile
+
+    import requests
+
+    from core import installer, mods
+
+    print("\nPack completion\n")
+    with tempfile.TemporaryDirectory(prefix="maestro-pack-") as tmp:
+        root = Path(tmp)
+        instance = installer.instance_directory(installer.optimized_profile_id("1.21.1"), root)
+        if instance.name != "1.21.1-optimized":
+            print(f"FAILED: the optimized pack would go to {instance}.")
+            return 1
+
+        # -- Modrinth unreachable --
+        session = mods._get_session()
+        real_get = session.get
+
+        def unreachable(*_args, **_kwargs):
+            raise requests.ConnectionError("simulated: no network")
+
+        session.get = unreachable
+        try:
+            try:
+                installer.install_optimization_pack("1.21.1", root)
+                print("FAILED: the pack install did not fail with Modrinth unreachable.")
+                return 1
+            except mods.ModError as exc:
+                print(f"    unreachable collection: ModError ({exc})")
+            if installer.optimized_pack_complete(instance):
+                print("FAILED: a pack that never installed was recorded as finished.")
+                return 1
+
+            # Modrinth answering the title lookup, then failing on the version
+            # lookup: the outage hits one mod rather than the whole call.
+            def versions_unreachable(url, *args, **kwargs):
+                if "/version" in url:
+                    raise requests.ConnectionError("simulated: dropped mid-install")
+                return real_get(url, *args, **kwargs)
+
+            session.get = versions_unreachable
+            entries = mods._install_projects(["sodium"], "1.21.1", instance)
+        finally:
+            session.get = real_get
+        if not (entries and entries[0].retryable and "no build" not in entries[0].error):
+            print(f"FAILED: an outage was recorded as a missing build: {entries}")
+            return 1
+        if not mods.retryable_failures(entries):
+            print("FAILED: retryable_failures missed the outage.")
+            return 1
+        print("    an outage is retryable, not 'no build for Minecraft 1.21.1'")
+
+        # -- a download failing midway --
+        real_download = mods.download_file
+        calls = {"n": 0}
+
+        def flaky(file, directory, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise mods.ModError(f"Could not download {file.filename}: simulated")
+            return real_download(file, directory, **kwargs)
+
+        mods.download_file = flaky
+        try:
+            entries = installer.install_optimization_pack("1.21.1", root)
+        finally:
+            mods.download_file = real_download
+        if installer.optimized_pack_complete(instance):
+            print("FAILED: a pack missing a download was recorded as finished.")
+            return 1
+        if len(mods.retryable_failures(entries)) != 1:
+            print(f"FAILED: expected one retryable failure, got {mods.retryable_failures(entries)}")
+            return 1
+        print(f"    one failed download leaves the pack unfinished ({mods.retryable_failures(entries)[0].title})")
+
+        # -- the retry --
+        jars_before = sorted(p.name for p in (instance / "mods").glob("*.jar"))
+        entries = installer.install_optimization_pack("1.21.1", root)
+        if not installer.optimized_pack_complete(instance):
+            print(f"FAILED: the retry did not finish the pack: {mods.retryable_failures(entries)}")
+            return 1
+        jars_after = sorted(p.name for p in (instance / "mods").glob("*.jar"))
+        if not set(jars_before) <= set(jars_after) or len(jars_after) != len(jars_before) + 1:
+            print(f"FAILED: the retry should add exactly the missing jar: {jars_before} -> {jars_after}")
+            return 1
+        print(f"    the retry finishes it, adding only the missing jar ({len(jars_after)} jars)")
+        marker = installer.read_instance_marker(instance) or {}
+        if marker.get("variant") != "optimized" or marker.get("origin") != "install":
+            print(f"FAILED: the instance marker is wrong: {marker}")
+            return 1
+
+        # -- which project is this file? --
+        sodium = [p for p in (instance / "mods").glob("sodium*.jar")]
+        found = mods.identify_files(sodium + [instance / installer.PACK_MARKER])
+        if not sodium or found.get(sodium[0]) != "AANobbMI" or len(found) != 1:
+            print(f"FAILED: identify_files: {found}")
+            return 1
+        print("    identify_files names Sodium by hash and ignores unknown files")
+    return 0
+
+
 def main() -> int:
     version = sys.argv[1] if len(sys.argv) > 1 else "1.21.1"
 
@@ -455,7 +559,7 @@ def main() -> int:
         return 1
     print("\n  shaders route to shaderpacks/, which is what Iris and OptiFine read")
 
-    failure = test_collection()
+    failure = test_collection() or test_pack_completion()
     if failure:
         return failure
 

@@ -57,6 +57,41 @@ def run_trial(index: int, directory: Path) -> list[str]:
     return problems
 
 
+def run_variant_trial(index: int, directory: Path) -> list[str]:
+    """Plain Fabric and Fabric · Optimized of one version are two instances
+    now; linking both at once must leave both linked to the same data."""
+    version = f"9.{index}"
+    instances = [
+        installer.variant_instance(version, "fabric", directory),
+        installer.variant_instance(version, "optimized", directory),
+    ]
+    escaped: list[BaseException] = []
+    barrier = threading.Barrier(2)
+
+    def worker(instance: Path) -> None:
+        barrier.wait()
+        try:
+            installer.link_shared_data(instance, directory)
+        except BaseException as exc:  # noqa: BLE001
+            escaped.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in instances]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    problems = [f"variant trial {index}: {type(exc).__name__}: {exc}" for exc in escaped]
+    if instances[0] == instances[1]:
+        problems.append(f"variant trial {index}: both variants got {instances[0]}")
+    shared = installer.shared_data_directory(directory)
+    for instance in instances:
+        for name in installer.SHARED_DIRECTORIES:
+            if not installer._is_link_to(instance / name, shared / name):
+                problems.append(f"variant trial {index}: {instance.name}/{name} is not linked")
+    return problems
+
+
 def main() -> int:
     if TARGET.exists():
         shutil.rmtree(TARGET)
@@ -71,6 +106,11 @@ def main() -> int:
         problems.extend(run_trial(i, TARGET))
         print(f"\r  {i + 1}/{TRIALS}", end="", flush=True)
     print()
+
+    variant_trials = 20
+    for i in range(variant_trials):
+        problems.extend(run_variant_trial(i, TARGET))
+    print(f"  {variant_trials} more: plain and optimized instances of one version racing")
 
     shutil.rmtree(TARGET, ignore_errors=True)
 

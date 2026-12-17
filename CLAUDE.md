@@ -18,6 +18,8 @@ core/        engine. no GUI imports allowed in here, ever.
   auth.py        Microsoft login (milestone 2)
   mods.py        Modrinth search/download (milestone 4)
   launch.py      command construction + process spawn
+  migration.py   one-time moves of existing installs to the current layout
+  winpath.py     ASCII junctions so Java can read non-ASCII paths
 scripts/     throwaway manual test scripts, one per milestone
 gui_web/     pywebview app: app.py (Python API) + web/ (HTML/CSS/JS)
 main.py      entry point (runs gui_web)

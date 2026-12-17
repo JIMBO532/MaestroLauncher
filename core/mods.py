@@ -80,6 +80,15 @@ class ModError(RuntimeError):
     """Anything that stopped a Modrinth search, lookup or download."""
 
 
+class ModUnavailable(ModError):
+    """Modrinth could not be asked at all: offline, rate limited, or down.
+
+    Separate from a plain ModError because "Modrinth said there is no such
+    build" is an answer, and this is the absence of one -- worth retrying,
+    never worth recording as a mod that has no build.
+    """
+
+
 @dataclass(frozen=True)
 class SearchResult:
     """One project from a search. Enough to render a row and then resolve it."""
@@ -143,20 +152,35 @@ def _api_get(
     try:
         response = _get_session().get(url, params=params, timeout=TIMEOUT)
     except requests.RequestException as exc:
-        raise ModError(f"Could not reach Modrinth: {exc}") from exc
+        raise ModUnavailable(f"Could not reach Modrinth: {exc}") from exc
+    return _parse_response(response, path)
 
+
+def _api_post(path: str, body: Any, api_root: str = API_ROOT) -> Any:
+    """POST JSON to a Modrinth endpoint and return parsed JSON, or raise ModError."""
+    url = f"{api_root}{path}"
+    try:
+        response = _get_session().post(url, json=body, timeout=TIMEOUT)
+    except requests.RequestException as exc:
+        raise ModUnavailable(f"Could not reach Modrinth: {exc}") from exc
+    return _parse_response(response, path)
+
+
+def _parse_response(response: requests.Response, path: str) -> Any:
     if response.status_code == 404:
         raise ModError(f"Modrinth has no such project or version ({path}).")
     if response.status_code == 429:
         reset = response.headers.get("X-Ratelimit-Reset", "?")
-        raise ModError(f"Modrinth rate limit hit. Try again in {reset}s.")
+        raise ModUnavailable(f"Modrinth rate limit hit. Try again in {reset}s.")
+    if response.status_code >= 500:
+        raise ModUnavailable(f"Modrinth returned {response.status_code} for {path}.")
     if not response.ok:
         raise ModError(f"Modrinth returned {response.status_code} for {path}.")
 
     try:
         return response.json()
     except ValueError as exc:
-        raise ModError(f"Modrinth sent a malformed response for {path}.") from exc
+        raise ModUnavailable(f"Modrinth sent a malformed response for {path}.") from exc
 
 
 def _prepare_directory(path: Path) -> Path:
@@ -471,10 +495,22 @@ class CollectionEntry:
     version_number: str = ""
     stable: bool = True
     error: str = ""
+    # True when the failure was Modrinth or the network, not the mod: worth
+    # retrying, and a reason not to call the install finished.
+    retryable: bool = False
 
     @property
     def installed(self) -> bool:
         return self.path is not None
+
+
+def retryable_failures(entries: Sequence[CollectionEntry]) -> list[CollectionEntry]:
+    """The entries that failed for a reason a retry could fix.
+
+    A pack install with none of these is finished, even if it skipped mods
+    that have no build for this version -- those are recorded and re-offered.
+    """
+    return [entry for entry in entries if not entry.installed and entry.retryable]
 
 
 def fetch_collection(collection: str) -> Collection:
@@ -521,6 +557,35 @@ def project_titles(project_ids: Sequence[str]) -> dict[str, str]:
         if identifier:
             titles[str(identifier)] = str(project.get("title") or identifier)
     return titles
+
+
+def identify_files(paths: Sequence[Path | str]) -> dict[Path, str]:
+    """Which Modrinth project each file came from, by its SHA-1, in one request.
+
+    Files Modrinth does not know (made elsewhere, or edited) are simply absent
+    from the result. Raises ModError when Modrinth cannot be asked.
+    """
+    by_hash: dict[str, list[Path]] = {}
+    for item in paths:
+        path = Path(item)
+        try:
+            by_hash.setdefault(_sha1(path), []).append(path)
+        except OSError:
+            continue
+    if not by_hash:
+        return {}
+
+    payload = _api_post("/version_files", {"hashes": list(by_hash), "algorithm": "sha1"})
+    if not isinstance(payload, dict):
+        raise ModUnavailable("Modrinth sent an unexpected answer to a file lookup.")
+
+    found: dict[Path, str] = {}
+    for digest, version in payload.items():
+        project_id = version.get("project_id") if isinstance(version, dict) else None
+        if project_id:
+            for path in by_hash.get(str(digest), []):
+                found[path] = str(project_id)
+    return found
 
 
 @dataclass(frozen=True)
@@ -637,6 +702,7 @@ def _install_projects(
             on_progress(Progress(f"Installing {title}", index, total))
 
         file = None
+        last_error: Optional[ModError] = None
         for unstable in ((False, True) if not prefer_newest else (True,)):
             try:
                 file = resolve_version(
@@ -652,11 +718,19 @@ def _install_projects(
                 last_error = exc
 
         if file is None:
+            # "No build" is an answer from Modrinth; not reaching it is not,
+            # and must not be recorded as if this mod had no build.
+            unreachable = isinstance(last_error, ModUnavailable)
             results.append(
                 CollectionEntry(
                     project_id=project_id,
                     title=title,
-                    error=f"no build for Minecraft {game_version}",
+                    error=(
+                        str(last_error)
+                        if unreachable
+                        else f"no build for Minecraft {game_version}"
+                    ),
+                    retryable=unreachable,
                 )
             )
             continue
@@ -665,7 +739,9 @@ def _install_projects(
             path = download_file(file, directory)
         except ModError as exc:
             results.append(
-                CollectionEntry(project_id=project_id, title=title, error=str(exc))
+                CollectionEntry(
+                    project_id=project_id, title=title, error=str(exc), retryable=True
+                )
             )
             continue
 
@@ -887,6 +963,34 @@ def load_skipped(directory: Path | str) -> list[SkippedMod]:
                 )
             )
     return skipped
+
+
+def _write_skipped(directory: Path | str, skipped: Sequence[SkippedMod]) -> None:
+    path = skipped_path(directory)
+    payload = [
+        {"project_id": s.project_id, "title": s.title, "reason": s.reason} for s in skipped
+    ]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        temp.replace(path)
+    except OSError as exc:
+        raise ModError(f"Could not record skipped mods in {path}: {exc}") from exc
+
+
+def remember_skipped(directory: Path | str, project_id: str, title: str, reason: str) -> None:
+    """Add one project to an instance's skip list, keeping everything else on it."""
+    kept = [item for item in load_skipped(directory) if item.project_id != project_id]
+    _write_skipped(directory, kept + [SkippedMod(project_id, title, reason)])
+
+
+def forget_skipped(directory: Path | str, project_id: str) -> None:
+    """Take one project off an instance's skip list, if it is there."""
+    current = load_skipped(directory)
+    kept = [item for item in current if item.project_id != project_id]
+    if len(kept) != len(current):
+        _write_skipped(directory, kept)
 
 
 def recheck_skipped(

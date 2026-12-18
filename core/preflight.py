@@ -33,7 +33,7 @@ from typing import Optional, Sequence
 
 import minecraft_launcher_lib as mll
 
-from core import installer, launch
+from core import installer, launch, mods
 
 OK = "ok"
 WARN = "warn"
@@ -818,6 +818,14 @@ def run_preflight(
     )
     result.checks.append(java_check)
     result.checks.append(check_install(profile_id, minecraft_version, game))
+    if variant in ("fabric", "optimized"):
+        pair = mods.blocking_pair(instance_directory)
+        if pair:
+            if set(pair) == {"sodium", "vulkanmod"}:
+                detail = "Sodium and VulkanMod cannot run together. Disable VulkanMod in Mods to keep Sodium, then press Play again."
+            else:
+                detail = f"{pair[0]} and {pair[1]} cannot run together. Disable one in Mods, then press Play again."
+            result.checks.append(PreflightCheck("mods", BLOCK, "Incompatible mods", detail, "open_mods"))
     return result
 
 

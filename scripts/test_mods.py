@@ -123,6 +123,8 @@ def test_collection() -> int:
                 meta = read_fabric_metadata(jar)
                 if meta and meta.minecraft and meta.minecraft.replace(" ", "") == version:
                     continue
+                if meta and meta.minecraft.lower().endswith(".x") and version.startswith(meta.minecraft[:-1]):
+                    continue
                 if meta and meta.minecraft and not any(
                     c in meta.minecraft for c in "<>=~^*| ,"
                 ) and meta.minecraft != version:

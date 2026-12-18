@@ -257,7 +257,7 @@ def _check_variant(variant: Any) -> str:
     if not isinstance(variant, str):
         raise ServerError("Pick Vanilla, Fabric, Optimized or a modpack for this server.")
     clean = variant.strip()
-    if clean in VARIANTS:
+    if clean in VARIANTS or re.fullmatch(r"instance:[0-9a-f]{32}", clean):
         return clean
     if clean.startswith(PACK_PREFIX):
         pack = clean[len(PACK_PREFIX):].strip()
@@ -278,7 +278,7 @@ class ServerEntry:
     """One saved server.
 
     ``version`` is the launcher version id the player picked ("1.21.11");
-    ``variant`` is "vanilla", "fabric", "optimized" or "pack:<folder name>".
+    ``variant`` is a built-in variant, "pack:<folder name>" or "instance:<id>".
     """
 
     name: str

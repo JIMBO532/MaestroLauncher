@@ -175,3 +175,22 @@ Requested 2026-12-17. Code signing is out of scope.
 
 ### Phase 5 — Integration
 - [x] Cross-feature audit, full test run, release
+- [x] Stabilize shared jobs, running-instance checks, account changes and pre-flight replay
+- [x] Exercise Mods, Servers, skins and modal behavior in an isolated WebView2
+- [x] v1.7.0 Step 2 — Vanilla, Fabric, Optimized, skins and multiplayer passed live testing. Optimized passed with VulkanMod disabled and C2ME enabled. Account switching had automated coverage only.
+- [x] v1.7.0 Step 3 — Protect installed and disabled mods during retries, check version compatibility and run isolated regression tests
+- [ ] Before release, verify a fresh installation and an upgrade from v1.5.0 on separate test systems
+
+## M10 — Instances and local backups
+
+- [x] Create and rename private Vanilla and Fabric instances with stable server links
+- [x] Duplicate or export JAR and ZIP content as a private .mrpack, without worlds or accounts
+- [x] Choose per-instance memory and Java for Play, Join and pre-flight
+- [x] Manage local resource packs and shaders and show recently played instances
+- [x] Verify local world backups on demand and before detected world format upgrades
+
+## M11 — Appearance and activity
+
+- [x] Add background themes, dimming and reduced motion
+- [x] Show download sizes, session activity and release notes with offline feedback
+- [x] Polish the desktop layout, keyboard navigation and version picker performance

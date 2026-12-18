@@ -228,7 +228,7 @@ def _candidate_versions(game: Path) -> list[str]:
     try:
         for entry in _instances(game).iterdir():
             name = entry.name
-            if name.startswith(".") or "maestro-moved" in name or not entry.is_dir():
+            if name.startswith((".", "instance-", "pack-")) or "maestro-moved" in name or not entry.is_dir():
                 continue
             found.add(name[: -len(suffix)] if name.endswith(suffix) else name)
     except OSError:

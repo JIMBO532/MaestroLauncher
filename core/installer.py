@@ -31,6 +31,11 @@ class Progress:
     status: str
     current: int
     total: int
+    unit: str = "steps"
+
+    def to_dict(self) -> dict:
+        return {"status": self.status, "percent": self.percent, "current": self.current,
+                "total": self.total, "unit": self.unit}
 
     @property
     def fraction(self) -> float:
@@ -571,6 +576,13 @@ def add_sodium(
     path = Path(instance)
     if sodium_jars(path / "mods"):
         return None
+    for jar in (path / "mods").glob("*.jar.disabled"):
+        if is_sodium_jar(jar):
+            return "Sodium is disabled in Mods. Your setting was kept."
+    for jar in (path / "mods").glob("*.jar"):
+        meta = mods.read_fabric_metadata(jar)
+        if meta and (meta.mod_id == "vulkanmod" or SODIUM_MOD_ID in meta.hard_breaks):
+            return f"Sodium was skipped because it conflicts with {meta.mod_id}."
     try:
         sodium = mods.resolve_version(
             SODIUM_PROJECT, minecraft_version, loader="fabric", project_type="mod"

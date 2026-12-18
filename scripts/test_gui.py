@@ -23,6 +23,7 @@ Exits 0 on success, 1 on failure.
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 import re
 import sys
@@ -34,6 +35,11 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+# Redirect logging, settings, and caches before the GUI initializes them.
+_SETTINGS_DIR = tempfile.TemporaryDirectory(prefix="maestro-test-gui-settings-")
+os.environ["APPDATA"] = _SETTINGS_DIR.name
+logging.getLogger("maestro").addHandler(logging.NullHandler())
+
 import gui_web.app as web  # noqa: E402
 
 # Keep this run out of the real launcher.log.
@@ -41,7 +47,6 @@ web.LOG.disabled = True
 
 # ...and out of the real settings.json: set_game_folder() saves the folder
 # there, and every case below points the Api at a throwaway one.
-_SETTINGS_DIR = tempfile.TemporaryDirectory(prefix="maestro-test-gui-settings-")
 web.settings_path = lambda: Path(_SETTINGS_DIR.name) / "settings.json"
 
 import core  # noqa: E402
@@ -494,6 +499,9 @@ def test_world_warning_cancel() -> None:
                 repr(window.dialogs),
             )
             window.answer = True
+            world_dir = installer.shared_data_directory(directory) / "saves" / world.folder
+            world_dir.mkdir(parents=True)
+            (world_dir / "level.dat").write_bytes(b"fixture")
             accepted = api._confirm_world_state("1.21.4", directory)
             again = api._confirm_world_state("1.21.4", directory)
             check("OK lets the launch go ahead", accepted is True and again is True)
@@ -2026,12 +2034,13 @@ def test_accounts() -> None:
             # A play worker that finds no account says so and unlocks.
             api._account = None
             api._busy = True
-            api._play_worker("1.21.1", "vanilla", 2048)
+            api._start_job("maestro-play", api._play_worker, "1.21.1", "vanilla", 2048)
+            join_worker("maestro-play")
             check("a play worker with no account releases the busy flag", api._busy is False)
             check("and says to sign in", "Sign in first" in (window.pushed("job.onError(") or [""])[-1])
 
             # A token a game was launched with stays redacted after a switch.
-            api._launch_tokens.add("old-launch-access")
+            api._session_tokens.add("old-launch-access")
             check("launch tokens are redacted from support bundles",
                   "old-launch-access" in api._known_tokens(Path(temp)))
 

@@ -544,7 +544,8 @@ def download_pack_version(
 
     def on_bytes(done: int, total: int) -> None:
         if on_progress:
-            on_progress(Progress(f"Downloading {version.file_name}", done, total or version.file_size))
+            on_progress(Progress(f"Downloading {version.file_name}", done, total or version.file_size,
+                                 unit="bytes"))
 
     try:
         download_verified(

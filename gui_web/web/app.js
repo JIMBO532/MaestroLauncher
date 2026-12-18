@@ -40,6 +40,8 @@
 
   var root = document.documentElement;
   var backdrop = document.querySelector(".backdrop");
+  var scrimRequest = 0;
+  var backgroundRequest = 0;
   var dropHint = document.getElementById("dropzone-hint");
   var settingsToggle = document.getElementById("settings-toggle");
   var settingsPanel = document.getElementById("settings-panel");
@@ -81,13 +83,12 @@
     backdrop.style.backgroundImage = 'url("' + url + '")';
   }
 
-  // The three spots text actually sits: .brand (top-left), .account
-  // (top-right) and .bottom-group (bottom-centre) in styles.css. Sampled as
-  // fractions of the image so it holds at any window size.
+  // Sample the visible crop under each set of floating controls.
   var REGIONS = {
     logo: [0, 0, 0.34, 0.22],
     account: [0.78, 0, 1, 0.16],
-    bottom: [0.22, 0.78, 0.78, 1]
+    rail: [0.86, 0.17, 1, 0.83],
+    bottom: [0.15, 0.72, 0.85, 1]
   };
 
   // Below this, an image is already as dark as the bundled night shot and
@@ -118,30 +119,46 @@
 
   // Reads the image back off the GPU to measure it, so this runs after
   // whatever URL is already on screen, not before.
+  var sampleImage;
+  var sampleTimer;
   function applyAdaptiveScrim(imageUrl) {
+    var request = ++scrimRequest;
     var image = new Image();
-    image.onload = function () {
+    sampleImage = function () {
+      if (request !== scrimRequest) return;
+      if (!image.naturalWidth || !image.naturalHeight) return;
       var w = 240;
-      var h = Math.max(1, Math.round(w * (image.naturalHeight / image.naturalWidth || 0.5625)));
+      var h = Math.max(1, Math.round(w * window.innerHeight / Math.max(1, window.innerWidth)));
       var canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
       var ctx = canvas.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(image, 0, 0, w, h);
+      var scale = Math.max(w / image.naturalWidth, h / image.naturalHeight);
+      var width = image.naturalWidth * scale;
+      var height = image.naturalHeight * scale;
+      ctx.drawImage(image, (w - width) / 2, (h - height) / 2, width, height);
 
       var logo = regionBrightness(ctx, w, h, REGIONS.logo);
       var account = regionBrightness(ctx, w, h, REGIONS.account);
+      var rail = regionBrightness(ctx, w, h, REGIONS.rail);
       var bottom = regionBrightness(ctx, w, h, REGIONS.bottom);
 
       root.style.setProperty("--scrim-logo", brightnessToAlpha(logo, 0.62).toFixed(2));
       root.style.setProperty("--scrim-account", brightnessToAlpha(account, 0.55).toFixed(2));
+      root.style.setProperty("--scrim-rail", brightnessToAlpha(rail, 0.7).toFixed(2));
       root.style.setProperty("--scrim-bottom", brightnessToAlpha(bottom, 0.55).toFixed(2));
     };
+    image.onload = sampleImage;
     image.onerror = function () {
       console.log("[background] could not sample brightness for scrim tuning");
     };
     image.src = imageUrl;
   }
+
+  window.addEventListener("resize", function () {
+    clearTimeout(sampleTimer);
+    if (sampleImage) sampleTimer = setTimeout(sampleImage, 150);
+  });
 
   function applyBackground(url) {
     setBackgroundImage(url);
@@ -149,53 +166,72 @@
   }
 
   function resetToDefault() {
+    setTheme("original");
+    setDimming(0);
     applyBackground(DEFAULT_BACKGROUND_URL);
   }
 
   function handleImportResult(result) {
     if (result && result.ok && result.dataUrl) {
+      if (root.dataset.theme === "black") setTheme("original");
       applyBackground(result.dataUrl);
     } else if (result && !result.cancelled) {
-      console.log("[background] import failed: " + (result.error || "unknown error"));
+      holdStatus(result.error || "Could not load this image. Choose a PNG or JPEG.", "error");
     }
   }
 
   function handleChosenFile(file) {
     if (ACCEPTED_TYPES.indexOf(file.type) === -1) {
-      console.log("[background] ignored " + (file.type || "unknown type") + ", PNG or JPEG only");
+      holdStatus("Choose a PNG or JPEG for your background.", "error");
       return;
     }
+    var request = ++backgroundRequest;
     var reader = new FileReader();
     reader.onload = function () {
+      if (request !== backgroundRequest) return;
       var dataUrl = reader.result;
       if (hasBridge()) {
         // Persisted to the app's own data directory and re-compressed there;
         // this data URL is only the instant on-screen preview.
-        window.pywebview.api.import_background_data(dataUrl).then(handleImportResult);
+        window.pywebview.api.import_background_data(dataUrl).then(function (result) {
+          if (request === backgroundRequest) handleImportResult(result);
+        }).catch(backgroundError);
       } else {
         // No native bridge (previewing in a plain browser): apply visually
         // only, so the adaptive scrim can still be exercised.
         applyBackground(dataUrl);
       }
     };
+    reader.onerror = backgroundError;
     reader.readAsDataURL(file);
+  }
+
+  function backgroundError() {
+    holdStatus("Could not load your background. Choose a readable PNG or JPEG and try again.", "error");
   }
 
   function chooseBackground() {
     if (hasBridge()) {
+      var request = ++backgroundRequest;
       window.pywebview.api.pick_background().then(function (result) {
+        if (request !== backgroundRequest) return;
         handleImportResult(result);
-        closeSettingsPanel();
-      });
+        if (result && result.ok) closeSettingsPanel();
+      }).catch(backgroundError);
     } else {
       fileInput.click();
     }
   }
 
   function resetBackground() {
+    var request = ++backgroundRequest;
     closeSettingsPanel();
     if (hasBridge()) {
-      window.pywebview.api.reset_background().then(resetToDefault);
+      window.pywebview.api.reset_background().then(function (result) {
+        if (request !== backgroundRequest) return;
+        if (result && result.ok) resetToDefault();
+        else holdStatus("Could not restore the default background. Check the launcher data folder.", "error");
+      }).catch(backgroundError);
     } else {
       resetToDefault();
     }
@@ -232,6 +268,52 @@
     }
   }
 
+  var themeButtons = Array.from(document.querySelectorAll("[data-theme-option]"));
+  var dim = document.getElementById("background-dim");
+  var dimValue = document.getElementById("dim-value");
+  var reduce = document.getElementById("motion-toggle");
+  var systemMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  function setTheme(theme) {
+    if (!themeButtons.some(function (item) { return item.dataset.themeOption === theme; })) theme = "original";
+    root.dataset.theme = theme;
+    themeButtons.forEach(function (item) {
+      item.setAttribute("aria-pressed", String(item.dataset.themeOption === theme));
+    });
+    dim.disabled = theme === "black";
+    writeLocal("maestro.theme", theme);
+  }
+
+  function setDimming(value) {
+    dim.value = String(Math.max(0, Math.min(70, Number(value) || 0)));
+    root.style.setProperty("--image-dim", Number(dim.value) / 100);
+    dimValue.textContent = dim.value + "%";
+    dim.style.setProperty("--filled", 100 * Number(dim.value) / Number(dim.max) + "%");
+    dim.setAttribute("aria-valuetext", dimValue.textContent);
+    writeLocal("maestro.dim", dim.value);
+  }
+
+  function applyMotion() {
+    var reduced = systemMotion.matches || readLocal("maestro.reduceMotion", "false") === "true";
+    root.dataset.motion = reduced ? "reduced" : "full";
+    reduce.setAttribute("aria-checked", String(reduced));
+    reduce.disabled = systemMotion.matches;
+    reduce.title = systemMotion.matches ? "Reduced motion is enabled in Windows." : "";
+  }
+
+  themeButtons.forEach(function (button) {
+    button.addEventListener("click", function () { setTheme(button.dataset.themeOption); });
+  });
+  dim.addEventListener("input", function () { setDimming(dim.value); });
+  reduce.addEventListener("click", function () {
+    writeLocal("maestro.reduceMotion", String(reduce.getAttribute("aria-checked") !== "true"));
+    applyMotion();
+  });
+  systemMotion.addEventListener("change", applyMotion);
+  setTheme(readLocal("maestro.theme", "original"));
+  setDimming(readLocal("maestro.dim", "0"));
+  applyMotion();
+
   // -- memory --
   //
   // core/launch.py already takes memory_mb; this only has to show and
@@ -249,8 +331,8 @@
     var max = Number(ramSlider.max);
     var value = Number(ramSlider.value);
     var pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
-    ramSlider.style.background =
-      "linear-gradient(to right, rgba(255,255,255,0.5) " + pct + "%, rgba(255,255,255,0.16) " + pct + "%)";
+    ramSlider.style.setProperty("--filled", pct + "%");
+    ramSlider.setAttribute("aria-valuetext", formatGb(value));
   }
 
   function setRamValue(memoryMb) {
@@ -414,13 +496,14 @@
     }
     window.pywebview.api.open_instance_folder(currentSelection.version, currentSelection.variant).then(function (result) {
       if (!result || !result.ok) {
-        console.log("[settings] could not open the instance folder: " + (result && result.error));
+        holdStatus((result && result.error) || "Could not open the instance folder. Try again.", "error");
       }
     });
   }
 
   settingsToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeAccountPanel();
     closeSkinsPanel();
     closeVersionMenu();
     closeContentPanel();
@@ -433,6 +516,17 @@
   });
 
   settingsPanel.addEventListener("click", function (event) {
+    var section = event.target.dataset.section;
+    if (section) {
+      settingsPanel.querySelectorAll("[data-section]").forEach(function (item) {
+        item.setAttribute("aria-pressed", String(item.dataset.section === section));
+      });
+      settingsPanel.querySelectorAll("[data-page]").forEach(function (item) {
+        item.hidden = item.dataset.page !== section;
+      });
+      settingsPanel.querySelector(".settings-panel__scroll").scrollTop = 0;
+      return;
+    }
     var action = event.target.getAttribute("data-action");
     if (action === "choose-background") {
       chooseBackground();
@@ -491,6 +585,10 @@
   var versionMenu = document.getElementById("version-menu");
   var versionLabel = document.getElementById("version-label");
   var variantSwitch = document.getElementById("variant-switch");
+  var privateProfile = document.getElementById("private-profile");
+  privateProfile.addEventListener("click", function () {
+    document.getElementById("instances-toggle").click();
+  });
   var variantSwitchOptions = variantSwitch.querySelectorAll(".variant-switch__option");
   var versionSearch = document.getElementById("version-search");
   var versionList = document.getElementById("version-list");
@@ -502,18 +600,47 @@
   var VARIANTS = ["fabric", "optimized", "vanilla"];
 
   var versionsData = null;     // [{version, fabricInstalled, optimizedInstalled, vanillaInstalled}], null until loaded
-  var packsData = [];          // [{variant: "pack:<folder>", label, name, version, loader}] -- imported modpacks
+  var packsData = [];          // Private folders (imported packs and named instances).
   var PACKS_GROUP = "__packs"; // groupElements key for the modpacks group
   var currentSelection = null; // {version, variant}
-  var groupElements = {};      // version -> its rendered .version-menu__group
+  var releasesShown = 0;
+  var matches = [];
+  var cataloguePending = false;
+  var refreshQueued = false;
+  var groupElements = Object.create(null);      // version -> its rendered .version-menu__group
   var jobBusy = false;         // a job holds app.py's busy flag -- see setBusy
+
+  function requestVersions() {
+    if (cataloguePending) return;
+    cataloguePending = true;
+    var folder = currentGameFolder;
+    function failed(message) {
+      if (folder === currentGameFolder) window.__maestro.versions.onError(message || "Try opening the list again.");
+    }
+    window.pywebview.api.list_versions().then(function (reply) {
+      if (!reply || !reply.ok) failed(reply && reply.error);
+    }).catch(function () { failed(); });
+  }
+
+  function finishVersionRequest() {
+    cataloguePending = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      requestVersions();
+    }
+  }
 
   function openVersionMenu() {
     versionMenu.hidden = false;
     versionToggle.setAttribute("aria-expanded", "true");
+    if (versionsData !== null && !jobBusy) {
+      versionSearch.value = "";
+      applyFilter();
+    }
+    versionSearch.focus({preventScroll: true});
     if (versionsData === null && hasBridge()) {
       gameFolderReady.then(function () {
-        window.pywebview.api.list_versions();
+        if (versionsData === null) requestVersions();
       });
     }
   }
@@ -526,17 +653,21 @@
     packsData = [];
     currentSelection = null;
     versionList.innerHTML = "";
-    groupElements = {};
+    groupElements = Object.create(null);
+    matches = [];
     versionList.appendChild(versionEmpty);
     versionEmpty.hidden = false;
     versionEmpty.textContent = "Loading versions…";
     versionLabel.textContent = "Loading versions…";
     statusInstalled.textContent = "—";
     updateVariantSwitch();
-    window.pywebview.api.list_versions();
+    cataloguePending = false;
+    refreshQueued = false;
+    requestVersions();
   }
 
   function closeVersionMenu() {
+    if (versionMenu.contains(document.activeElement)) versionToggle.focus({preventScroll: true});
     versionMenu.hidden = true;
     versionToggle.setAttribute("aria-expanded", "false");
   }
@@ -546,6 +677,12 @@
   // Off while there is no version to apply it to, or a job is running.
   function updateVariantSwitch() {
     var entry = null;
+    var isolated = currentSelection && findPack(currentSelection.variant);
+    variantSwitch.hidden = !!isolated;
+    privateProfile.hidden = !isolated;
+    if (isolated) {
+      privateProfile.textContent = isolated.loader + " · " + isolated.version + " · Manage";
+    }
     if (currentSelection && versionsData) {
       for (var i = 0; i < versionsData.length; i += 1) {
         if (versionsData[i].version === currentSelection.version) { entry = versionsData[i]; break; }
@@ -563,7 +700,7 @@
   }
 
   function isPackVariant(variant) {
-    return typeof variant === "string" && variant.indexOf("pack:") === 0;
+    return typeof variant === "string" && /^(pack|instance):/.test(variant);
   }
 
   function findPack(variant) {
@@ -580,7 +717,7 @@
       var pack = findPack(currentSelection.variant);
       var name = pack ? pack.name : "Modpack";
       versionLabel.textContent = name;
-      versionToggle.setAttribute("aria-label", "Choose version. Currently the modpack " + (pack ? pack.label : name));
+      versionToggle.setAttribute("aria-label", "Choose version. Currently " + (pack ? pack.label : name));
       statusInstalled.textContent = pack ? pack.label : name;
       updateContentNote();
       return;
@@ -607,6 +744,9 @@
   function setOptionState(optionEl, installed) {
     if (optionEl.getAttribute("data-state") !== "installing") {
       optionEl.setAttribute("data-state", installed ? "installed" : "not-installed");
+      var release = optionEl.closest("[data-version]").dataset.version;
+      optionEl.setAttribute("aria-label", (installed ? "Select " : "Install ") +
+        VARIANT_LABEL[optionEl.dataset.variant] + " " + release);
     }
   }
 
@@ -629,16 +769,16 @@
   // Imported modpacks, as one group above the releases. Each is played as a
   // whole -- its own Minecraft version, loader and mods -- so it is a single
   // row rather than a Fabric / Optimized / Vanilla trio.
-  function buildPacksGroup() {
+  function buildPacksGroup(items) {
     var group = document.createElement("div");
     group.className = "version-menu__group";
     group.setAttribute("data-version", PACKS_GROUP);
     var heading = document.createElement("div");
     heading.className = "version-menu__group-label";
-    heading.textContent = "Modpacks";
+    heading.textContent = "Instances & modpacks";
     group.appendChild(heading);
     var check = versionGroupTemplate.content.querySelector(".version-menu__check");
-    packsData.forEach(function (pack) {
+    items.forEach(function (pack) {
       var option = document.createElement("button");
       option.className = "version-menu__option";
       option.type = "button";
@@ -655,7 +795,8 @@
       text.className = "version-menu__option-text";
       var label = document.createElement("span");
       label.className = "version-menu__option-label";
-      label.textContent = pack.label;
+      label.textContent = pack.label + " · " + (pack.loader === "fabric" ? "Fabric" : "Vanilla");
+      option.title = label.textContent;
       text.appendChild(label);
       main.appendChild(text);
       option.appendChild(main);
@@ -665,23 +806,17 @@
   }
 
   function renderVersions() {
-    versionList.innerHTML = "";
-    groupElements = {};
-
-    if ((!versionsData || !versionsData.length) && !packsData.length) return;
-
-    var fragment = document.createDocumentFragment();
-    if (packsData.length) {
-      var packsGroup = buildPacksGroup();
-      groupElements[PACKS_GROUP] = packsGroup;
-      fragment.appendChild(packsGroup);
+    // Keep the full catalogue in memory. Build rows only while the picker is open.
+    versionList.replaceChildren(versionEmpty);
+    groupElements = Object.create(null);
+    matches = [];
+    if (!versionsData.length && !packsData.length) {
+      currentSelection = null;
+      versionLabel.textContent = "No versions";
+      statusInstalled.textContent = "—";
+      updateVariantSwitch();
+      return;
     }
-    (versionsData || []).forEach(function (entry) {
-      var group = buildGroup(entry);
-      groupElements[entry.version] = group;
-      fragment.appendChild(group);
-    });
-    versionList.appendChild(fragment);
 
     // A selection for a version this list does not have is left over from
     // another folder's list; the default for this one replaces it.
@@ -691,12 +826,13 @@
         return entry.version === currentSelection.version;
       }));
     if (!stillListed) {
-      currentSelection = defaultSelection(versionsData || []) ||
-        (packsData.length ? { version: packsData[0].version, variant: packsData[0].variant } : null);
-      updateClosedLabel();
+      var saved = findPack(readLocal("maestro.instance." + currentGameFolder, ""));
+      currentSelection = saved ? {version: saved.version, variant: saved.variant} :
+        defaultSelection(versionsData || []) ||
+          (packsData.length ? { version: packsData[0].version, variant: packsData[0].variant } : null);
       offerSkippedMods();
     }
-    markSelected();
+    updateClosedLabel();
   }
 
   // Tell app.py which version is selected so it can re-check, once per
@@ -722,33 +858,72 @@
 
   function selectVariant(version, variant) {
     currentSelection = { version: version, variant: variant };
+    writeLocal("maestro.instance." + currentGameFolder, isPackVariant(variant) ? variant : "");
     updateClosedLabel();
     markSelected();
     offerSkippedMods();
+    window.dispatchEvent(new Event("maestro-selection"));
+  }
+
+  function appendReleases() {
+    var end = Math.min(matches.length, releasesShown + 12);
+    if (releasesShown >= end) return;
+    var fragment = document.createDocumentFragment();
+    for (; releasesShown < end; releasesShown += 1) {
+      var entry = matches[releasesShown];
+      var group = buildGroup(entry);
+      groupElements[entry.version] = group;
+      if (currentSelection && !isPackVariant(currentSelection.variant) && entry.version === currentSelection.version) {
+        var selected = findOption(entry.version, currentSelection.variant);
+        if (selected) selected.setAttribute("aria-selected", "true");
+      }
+      fragment.appendChild(group);
+    }
+    versionList.appendChild(fragment);
   }
 
   function applyFilter() {
+    if (versionMenu.hidden || versionsData === null) return;
     var query = versionSearch.value.trim().toLowerCase();
-    var visibleCount = 0;
-    Object.keys(groupElements).forEach(function (version) {
-      if (version === PACKS_GROUP) {
-        var anyPack = false;
-        Array.prototype.forEach.call(groupElements[version].querySelectorAll(".version-menu__option"), function (option) {
-          var hit = option.textContent.toLowerCase().indexOf(query) !== -1;
-          option.hidden = !hit;
-          if (hit) anyPack = true;
-        });
-        groupElements[version].hidden = !anyPack;
-        if (anyPack) visibleCount += 1;
-        return;
-      }
-      var matches = version.toLowerCase().indexOf(query) !== -1;
-      groupElements[version].hidden = !matches;
-      if (matches) visibleCount += 1;
+    matches = versionsData.filter(function (entry) {
+      return entry.version.toLowerCase().includes(query);
     });
-    versionEmpty.hidden = visibleCount !== 0;
-    versionEmpty.textContent = "No versions match “" + versionSearch.value + "”.";
+    var packs = packsData.filter(function (pack) {
+      return (pack.label + " " + pack.version + " " + pack.loader).toLowerCase().includes(query);
+    });
+    releasesShown = 0;
+    groupElements = Object.create(null);
+    versionList.replaceChildren(versionEmpty);
+    versionList.scrollTop = 0;
+    versionEmpty.hidden = !!(matches.length || packs.length);
+    versionEmpty.textContent = query ? "No matches. Try another version or instance name." : "No versions found.";
+    if (packs.length) {
+      var group = buildPacksGroup(packs);
+      groupElements[PACKS_GROUP] = group;
+      versionList.appendChild(group);
+      markSelected();
+    }
+    appendReleases();
   }
+
+  versionList.addEventListener("scroll", function () {
+    if (releasesShown < matches.length &&
+        versionList.scrollTop + versionList.clientHeight >= versionList.scrollHeight - 360) appendReleases();
+  }, {passive: true});
+
+  versionMenu.addEventListener("keydown", function (event) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    var options = versionList.querySelectorAll(".version-menu__option:enabled");
+    var index = Array.prototype.indexOf.call(options, document.activeElement);
+    if (index === options.length - 1 && event.key === "ArrowDown") {
+      appendReleases();
+      options = versionList.querySelectorAll(".version-menu__option:enabled");
+    }
+    var next = event.key === "ArrowDown" ? index + 1 : index - 1;
+    if (next < 0) versionSearch.focus();
+    else if (options[next]) options[next].focus();
+  });
 
   function findOption(version, variant) {
     var group = groupElements[version];
@@ -780,6 +955,7 @@
 
   versionToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeAccountPanel();
     closeSkinsPanel();
     closeSettingsPanel();
     closeContentPanel();
@@ -857,10 +1033,12 @@
         console.log("[versions] ignored a list for " + payload.directory + ", now in " + currentGameFolder);
         return;
       }
+      finishVersionRequest();
       versionsData = payload.versions || [];
-      packsData = payload.packs || [];
+      packsData = (payload.instances || []).concat(payload.packs || []);
       renderVersions();
       applyFilter();
+      window.dispatchEvent(new Event("maestro-versions"));
       if (payload.warning) {
         console.log("[versions] " + payload.warning);
       }
@@ -870,6 +1048,7 @@
       }
     },
     onError: function (message) {
+      finishVersionRequest();
       versionEmpty.textContent = "Could not load versions: " + message;
       versionEmpty.hidden = false;
     },
@@ -881,9 +1060,11 @@
     },
     onInstallComplete: function (payload) {
       var option = findOption(payload.version, payload.variant);
-      if (!option) return;
-      option.setAttribute("data-state", "installed");
-      var progressWrap = option.querySelector(".version-menu__progress");
+      if (option) {
+        option.removeAttribute("data-state");
+        setOptionState(option, true);
+      }
+      var progressWrap = option && option.querySelector(".version-menu__progress");
       if (progressWrap) progressWrap.hidden = true;
       versionsData.forEach(function (entry) {
         if (entry.version !== payload.version) return;
@@ -922,7 +1103,7 @@
       // Both read the game folder (the saved login lives inside it), so
       // both wait for the remembered one to be pushed.
       gameFolderReady.then(function () {
-        window.pywebview.api.list_versions();
+        requestVersions();
         // Bring back a saved login without opening a browser. app.py uses
         // auth.refresh() for this, not login_or_refresh(), so a dead token
         // leaves the panel signed out rather than launching a browser
@@ -1063,14 +1244,47 @@
     }, RESULT_DWELL_MS);
   }
 
-  function showProgress(percent) {
+  function formatTransfer(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KiB";
+    return (bytes / 1048576).toFixed(1) + " MiB";
+  }
+
+  function progressText(payload) {
+    var parts = [payload.status || "Working"];
+    if (payload.unit === "bytes") {
+      parts.push(formatTransfer(payload.current || 0) +
+        (payload.total > 0 ? " / " + formatTransfer(payload.total) : ""));
+    }
+    if (payload.total !== 0) parts.push(Math.max(0, Math.min(100, payload.percent || 0)) + "%");
+    return parts.join(" · ");
+  }
+
+  function activity(kind, text) {
+    if (text) window.dispatchEvent(new CustomEvent("maestro-activity", {detail: {kind: kind, text: text}}));
+  }
+
+  function showProgress(payload) {
+    var percent = Math.max(0, Math.min(100, payload.percent || 0));
+    var unknown = payload.total === 0;
     jobBar.hidden = false;
-    jobFill.style.transform = "scaleX(" + Math.max(0, Math.min(100, percent)) / 100 + ")";
+    jobBar.classList.toggle("is-indeterminate", unknown);
+    if (unknown) jobBar.removeAttribute("aria-valuenow");
+    else jobBar.setAttribute("aria-valuenow", String(percent));
+    jobFill.style.transform = unknown ? "none" : "scaleX(" + percent / 100 + ")";
+    var text = progressText(payload);
+    setStatus(text);
+    window.dispatchEvent(new CustomEvent("maestro-progress", {detail: {
+      text: text, percent: unknown ? null : percent
+    }}));
   }
 
   function clearProgress() {
     jobBar.hidden = true;
+    jobBar.classList.remove("is-indeterminate");
+    jobBar.removeAttribute("aria-valuenow");
     jobFill.style.transform = "scaleX(0)";
+    window.dispatchEvent(new CustomEvent("maestro-progress", {detail: null}));
   }
 
   // Locked inputs while a job runs, so nothing changes under it. Play is the
@@ -1085,6 +1299,7 @@
     var locked = [
       playButton,
       versionToggle,
+      versionSearch,
       accountToggle,
       searchButton,
       searchInput,
@@ -1147,6 +1362,7 @@
 
   function closeAccountPanel() {
     accountPanel.hidden = true;
+    accountToggle.setAttribute("aria-expanded", "false");
   }
 
   // Draws the face (and the hat layer over it) of a skin onto an 8x8 canvas.
@@ -1190,6 +1406,7 @@
     var previousUuid = accountUuid;
     accountUsername = username || null;
     accountUuid = accountUsername ? uuid || null : null;
+    if (previousUuid !== accountUuid) clearPending();
     if (accountUsername) {
       accountToggle.setAttribute("data-signed-in", "true");
       accountToggle.setAttribute("aria-label", "Account: " + accountUsername + ". Open the account list.");
@@ -1287,6 +1504,7 @@
       return;
     }
     accountPanel.hidden = !accountPanel.hidden;
+    accountToggle.setAttribute("aria-expanded", String(!accountPanel.hidden));
     if (!accountPanel.hidden && hasBridge()) {
       // Fresh from the store: a login that expired since the last push
       // shows "Sign in again" rather than a tick.
@@ -1345,6 +1563,7 @@
 
   function setPlayState(state) {
     playState = state;
+    playButton.dataset.state = state;
     playButton.textContent =
       state === "launching" ? "LAUNCHING..." : state === "playing" ? "PLAYING NOW" : "PLAY";
   }
@@ -1404,22 +1623,24 @@
       setStatus(text);
     },
     onProgress: function (payload) {
-      showProgress(payload.percent);
-      setStatus(payload.status + " (" + payload.percent + "%)");
+      showProgress(payload);
     },
     onResult: function (text) {
       clearProgress();
       flashStatus(text);
+      activity("Done", text);
     },
     onError: function (text) {
       clearProgress();
       holdStatus(text, "error");
+      activity("Error", text);
     },
     // Something to read that is not a failure -- the mixed shared mods
     // folder, mods still skipped after a catch-up install. Held like an
     // error, without the error tone. A held error still outranks it: the
     // notice is added after the error rather than erasing it.
     onNotice: function (text) {
+      activity("Notice", text);
       if (statusHeld && jobStatus.getAttribute("data-tone") === "error") {
         var current = jobStatus.textContent;
         if (current.indexOf(text) === -1) holdStatus(current + " " + text, "error");
@@ -1447,10 +1668,15 @@
     onPlaying: function (payload) {
       if (payload.pid !== trackedGamePid) return;
       setPlayState("playing");
+      window.dispatchEvent(new Event("maestro-playtime"));
     },
     onExited: function (payload) {
       if (payload.pid !== trackedGamePid) return;
       setPlayState("idle");
+      window.dispatchEvent(new Event("maestro-playtime"));
+    },
+    onWatchFailed: function (payload) {
+      if (payload.pid === trackedGamePid) setPlayState("idle");
     },
     onCrashed: function (payload) {
       showCrash(payload);
@@ -1487,6 +1713,7 @@
   var preflightList = document.getElementById("preflight-list");
   var preflightRamButton = document.getElementById("preflight-ram");
   var preflightRepairButton = document.getElementById("preflight-repair");
+  var preflightModsButton = document.getElementById("preflight-mods");
   var preflightCancelButton = document.getElementById("preflight-cancel");
   var preflightLaunchButton = document.getElementById("preflight-launch");
   var preflightResult = null;
@@ -1537,12 +1764,14 @@
     preflightRamButton.hidden = !fixes.auto_fix_ram;
     preflightRamButton.textContent = "Auto-fix RAM (" + formatGb(result.recommendedMemoryMb) + ")";
     preflightRepairButton.hidden = !fixes.repair;
+    preflightModsButton.hidden = !fixes.open_mods;
     preflightLaunchButton.textContent = result.blocked ? "Launch" : "Launch anyway";
     preflightLaunchButton.title = result.blocked ? "Fix the problem marked Must fix first." : "";
     updatePreflightLaunch();
     preflightDialog.hidden = false;
     var first = !preflightRamButton.hidden ? preflightRamButton
-      : !preflightRepairButton.hidden ? preflightRepairButton : preflightCancelButton;
+      : !preflightRepairButton.hidden ? preflightRepairButton
+      : !preflightModsButton.hidden ? preflightModsButton : preflightCancelButton;
     first.focus();
   }
 
@@ -1555,9 +1784,30 @@
     event.stopPropagation();
   });
   preflightCancelButton.addEventListener("click", closePreflight);
+  preflightModsButton.addEventListener("click", function () {
+    closePreflight();
+    if (document.getElementById("mods-panel").hidden) document.getElementById("mods-toggle").click();
+  });
   preflightRamButton.addEventListener("click", function () {
     var result = preflightResult;
     if (!result || !result.request) return;
+    if (result.request.instanceMemory) {
+      var request = result.request;
+      preflightRamButton.disabled = true;
+      window.pywebview.api.set_instance_memory(request.version, request.variant, result.recommendedMemoryMb)
+        .then(function (saved) {
+          if (preflightResult !== result) return;
+          if (!saved || !saved.ok) {
+            holdStatus((saved && saved.error) || "Could not save this instance’s memory.", "error");
+            return;
+          }
+          closePreflight();
+          startPlay(request.version, request.variant, request.join, false);
+        }).catch(function () {
+          holdStatus("Could not save this instance’s memory. Please try again.", "error");
+        }).finally(function () { preflightRamButton.disabled = jobBusy; });
+      return;
+    }
     setRamValue(result.recommendedMemoryMb);
     writeLocal("maestro.memoryMb", String(result.recommendedMemoryMb));
     closePreflight();
@@ -1718,11 +1968,38 @@
   };
 
   document.addEventListener("keydown", function (event) {
+    if (event.isComposing || event.defaultPrevented) return;
+    if (event.key === "Tab") {
+      var dialogs = document.querySelectorAll('.report:not([hidden])');
+      var active = dialogs[dialogs.length - 1];
+      if (!active) return;
+      var controls = Array.from(active.querySelectorAll("button:enabled")).filter(function (button) {
+        return button.getClientRects().length;
+      });
+      var index = controls.indexOf(document.activeElement);
+      if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+        event.preventDefault();
+        if (controls.length) controls[event.shiftKey ? controls.length - 1 : 0].focus();
+      }
+      return;
+    }
     if (event.key !== "Escape") return;
-    if (!preflightDialog.hidden) closePreflight();
-    if (!crashDialog.hidden) crashDialog.hidden = true;
+    // Equal z-index: the last visible dialog in the DOM is on top.
+    // Consume this key before extra.js can close the panel underneath.
     if (!supportDialog.hidden) supportDialog.hidden = true;
-  });
+    else if (!crashDialog.hidden) crashDialog.hidden = true;
+    else if (!preflightDialog.hidden) closePreflight();
+    else if (!reportDialog.hidden) closeReport();
+    else if (!versionMenu.hidden) { closeVersionMenu(); versionToggle.focus(); }
+    else if (!settingsPanel.hidden) { closeSettingsPanel(); settingsToggle.focus(); }
+    else if (!contentPanel.hidden) { closeContentPanel(); contentToggle.focus(); }
+    else if (!aboutPanel.hidden) { closeAboutPanel(); aboutToggle.focus(); }
+    else if (!skinsPanel.hidden) { closeSkinsPanel(); accountToggle.focus(); }
+    else if (!accountPanel.hidden) { closeAccountPanel(); accountToggle.focus(); }
+    else return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
 
   /* -------------------------------------------------------------- skins -- */
 
@@ -1967,8 +2244,9 @@
 
   skinChooseButton.addEventListener("click", function () {
     if (!hasBridge()) return;
+    var owner = accountUuid;
     window.pywebview.api.pick_skin_file().then(function (result) {
-      if (!result || result.cancelled) return;
+      if (owner !== accountUuid || !result || result.cancelled) return;
       if (!result.ok) {
         setSkinNote(result.error);
         return;
@@ -2088,6 +2366,7 @@
 
   aboutToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeAccountPanel();
     closeSkinsPanel();
     closeSettingsPanel();
     closeVersionMenu();
@@ -2114,32 +2393,43 @@
     }
   });
 
+  var manualCheck = false;
+  var lastCheck = null;
+  var checkLabel = aboutCheckButton.textContent.trim();
+  var checkTimer;
+
+  function checkReleases() {
+    if (manualCheck) return;
+    manualCheck = true;
+    clearTimeout(checkTimer);
+    aboutCheckButton.disabled = true;
+    aboutCheckButton.textContent = "Checking…";
+    window.dispatchEvent(new Event("maestro-checking"));
+    function failed() { window.__maestro.update.onChecked({ok: false}); }
+    if (!hasBridge()) return failed();
+    window.pywebview.api.check_for_update().then(function (result) {
+      if (!result || !result.ok) failed();
+    }).catch(failed);
+  }
+
   aboutCheckButton.addEventListener("click", function (event) {
     event.stopPropagation();
-    if (!hasBridge()) return;
-    aboutCheckButton.disabled = true;
-    var previousText = aboutCheckButton.textContent;
-    aboutCheckButton.textContent = "Checking…";
-    // check_for_update() only ever speaks up through onAvailable below --
-    // silence is success (already current) as much as it is failure, on
-    // purpose (see core/update.py) -- so a press needs its own feedback
-    // here or "checking" would just hang forever either way. 4s is a guess
-    // at how long the GitHub round trip takes, not a guarantee: a genuine
-    // onAvailable arriving later still updates the panel correctly, this
-    // just means the button's own "up to date" message was too hasty on an
-    // unusually slow connection.
-    window.setTimeout(function () {
-      aboutCheckButton.disabled = false;
-      aboutCheckButton.textContent = aboutUpdate.hidden ? "You're up to date" : previousText;
-      window.setTimeout(function () {
-        aboutCheckButton.textContent = previousText;
-      }, 2500);
-    }, 4000);
-    window.pywebview.api.check_for_update();
+    checkReleases();
   });
 
   window.__maestro = window.__maestro || {};
   window.__maestro.update = {
+    onChecked: function (payload) {
+      lastCheck = payload;
+      if (manualCheck) {
+        manualCheck = false;
+        aboutCheckButton.disabled = false;
+        aboutCheckButton.textContent = !payload.ok ? "Check failed · try again" :
+          payload.available ? "Update available" : "You’re up to date";
+        checkTimer = setTimeout(function () { aboutCheckButton.textContent = checkLabel; }, 4000);
+      }
+      window.dispatchEvent(new Event("maestro-release"));
+    },
     onAvailable: function (payload) {
       // A failure notice outranks a later re-check's "available" -- the
       // one-click path just failed, so don't offer it again this session.
@@ -2200,9 +2490,6 @@
     // this, so a stray click cannot throw away unread text.
     event.stopPropagation();
   });
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape" && !reportDialog.hidden) closeReport();
-  });
 
   window.__maestro = window.__maestro || {};
   window.__maestro.report = {
@@ -2241,7 +2528,12 @@
   // only load once Fabric is what is played.
   function updateContentNote() {
     if (!contentVanillaNote) return;
-    contentVanillaNote.hidden = !(currentSelection && currentSelection.variant === "vanilla");
+    var isolated = currentSelection && findPack(currentSelection.variant);
+    contentVanillaNote.hidden = !(currentSelection && (currentSelection.variant === "vanilla" ||
+      (isolated && isolated.loader === "vanilla")));
+    contentVanillaNote.textContent = isolated
+      ? "This Vanilla instance can use resource packs. Choose a Fabric instance for mods and shaders."
+      : "Vanilla is selected. Mods and shaders install for Fabric and only load when you play Fabric or Optimized.";
   }
 
   // How much room the dock and the readout under it need, measured rather
@@ -2277,6 +2569,7 @@
 
   contentToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeAccountPanel();
     closeSkinsPanel();
     closeSettingsPanel();
     closeVersionMenu();
@@ -2476,6 +2769,9 @@
   // What extra.js (mods, modpacks, servers -- loaded after this file) may
   // use. play() is the very path the Play button takes, pre-flight included.
   window.Maestro = {
+    checkReleases: checkReleases,
+    lastCheck: function () { return lastCheck; },
+    progressText: progressText,
     play: function (options) {
       var opts = options || {};
       var version = opts.version || (currentSelection && currentSelection.version) || "";
@@ -2490,11 +2786,33 @@
       if (!hasBridge()) return;
       // Keeps the selection when it is still listed -- see renderVersions.
       gameFolderReady.then(function () {
-        window.pywebview.api.list_versions();
+        // A pack may have finished importing after the active scan read its folders.
+        if (cataloguePending) refreshQueued = true;
+        else requestVersions();
       });
     },
     selection: function () {
       return currentSelection ? { version: currentSelection.version, variant: currentSelection.variant } : null;
+    },
+    instanceChoices: function () {
+      return {
+        directory: currentGameFolder, private: packsData.slice(),
+        releases: (versionsData || []).map(function (row) { return row.version; })
+      };
+    },
+    selectInstance: function (entry, updated) {
+      if (updated && entry.variant.indexOf("instance:") === 0) {
+        packsData = [entry].concat(packsData.filter(function (row) { return row.variant !== entry.variant; }));
+        renderVersions();
+        applyFilter();
+      }
+      var listed = findPack(entry.variant);
+      if (listed && listed.version === entry.version) selectVariant(entry.version, entry.variant);
+      else if (VARIANTS.indexOf(entry.variant) !== -1 &&
+               (versionsData || []).some(function (row) { return row.version === entry.version; })) {
+        selectVariant(entry.version, entry.variant);
+      } else return false;
+      return true;
     },
     memoryMb: function () {
       return currentMemoryMb();
@@ -2521,7 +2839,9 @@
       applyAdaptiveScrim(DEFAULT_BACKGROUND_URL);
       return;
     }
+    var request = backgroundRequest;
     window.pywebview.api.get_custom_background().then(function (result) {
+      if (request !== backgroundRequest) return;
       if (result && result.ok && result.dataUrl) {
         applyBackground(result.dataUrl);
       } else {

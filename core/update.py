@@ -94,6 +94,16 @@ class UpdateInfo:
 
 
 @dataclass(frozen=True)
+class LatestRelease:
+    """Public release information, including when this build is already current."""
+
+    version: str
+    published: str
+    notes: tuple[str, ...]
+    available: Optional[UpdateInfo]
+
+
+@dataclass(frozen=True)
 class InstallOutcome:
     target_version: str
     succeeded: bool
@@ -111,14 +121,41 @@ def _parse_version(text: str) -> tuple[int, ...]:
 
 
 def _is_github_https(url: str) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme == "https" and parsed.hostname == "github.com"
+    try:
+        parsed = urlparse(url)
+        return (parsed.scheme == "https" and parsed.hostname == "github.com"
+                and parsed.username is None and parsed.password is None)
+    except ValueError:
+        return False
+
+
+def _notes(body: object) -> tuple[str, ...]:
+    """Short, plain release text. No embedded images, links or remote markup."""
+    if not isinstance(body, str):
+        return ()
+    result = []
+    for raw in body[:16000].splitlines():
+        line = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", raw).strip()
+        line = re.sub(r"https?://\S+|<[^>]*>", "", line)
+        line = " ".join(line.replace("**", "").replace("`", "").split()).strip(" #-*>")
+        if not line or "@" in line or re.search(r"[A-Za-z0-9_=-]{52,}", line):
+            continue
+        result.append(line[:300])
+        if len(result) == 10:
+            break
+    return tuple(result)
 
 
 def check_for_update() -> Optional[UpdateInfo]:
     """The latest release, if it is newer than this build. None otherwise,
     including on any failure -- there is no error case a caller needs to
     handle differently from "nothing to report right now"."""
+    release = latest_release()
+    return release.available if release else None
+
+
+def latest_release() -> Optional[LatestRelease]:
+    """One bounded request for both the updater and the optional news panel."""
     try:
         response = requests.get(
             RELEASES_API_URL,
@@ -137,10 +174,19 @@ def check_for_update() -> Optional[UpdateInfo]:
     except (requests.RequestException, ValueError, AttributeError, TypeError):
         return None
 
+    if not re.fullmatch(r"[vV]?[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}", tag):
+        return None
     latest = _parse_version(tag)
     current = _parse_version(__version__)
-    if not latest or not current or latest <= current:
+    if not latest or not current or payload.get("draft") or payload.get("prerelease"):
         return None
+    version = tag.lstrip("vV")
+    published = str(payload.get("published_at") or "")[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", published):
+        published = ""
+    notes = _notes(payload.get("body"))
+    if latest <= current:
+        return LatestRelease(version, published, notes, None)
 
     installer = assets.get(INSTALLER_ASSET_NAME) or {}
     checksum = assets.get(CHECKSUM_ASSET_NAME) or {}
@@ -149,17 +195,18 @@ def check_for_update() -> Optional[UpdateInfo]:
     installable = _is_github_https(download_url) and _is_github_https(checksum_url)
     try:
         size = int(installer.get("size") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         size = 0
 
-    return UpdateInfo(
+    info = UpdateInfo(
         current_version=__version__,
-        latest_version=tag[1:] if tag[:1] in "vV" else tag,
+        latest_version=version,
         url=url if _is_github_https(url) else FALLBACK_RELEASES_URL,
         download_url=download_url if installable else None,
         checksum_url=checksum_url if installable else None,
         download_size=size,
     )
+    return LatestRelease(version, published, notes, info)
 
 
 def fetch_expected_sha256(url: str) -> str:
@@ -207,7 +254,7 @@ def download_installer(
 
     def emit(current: int, total: int) -> None:
         if on_progress:
-            on_progress(Progress("Downloading the update", current, total))
+            on_progress(Progress("Downloading the update", current, total, unit="bytes"))
 
     try:
         with requests.get(
@@ -229,7 +276,9 @@ def download_installer(
                         continue
                     handle.write(chunk)
                     written += len(chunk)
-                    emit(written, total or written)
+                    emit(written, total)
+            if not total:
+                emit(written, written)
     except requests.RequestException as exc:
         partial.unlink(missing_ok=True)
         raise UpdateError(f"Could not download the update: {exc}") from exc

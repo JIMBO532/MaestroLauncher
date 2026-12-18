@@ -67,6 +67,14 @@ def test_check_requires_checksum_asset():
     assert update.check_for_update() is None
 
 
+def test_current_notes_and_unavailable_check():
+    with_get(FakeResponse({"tag_name": "v" + __version__, "body": "- **Local** [news](https://example.invalid)"}))
+    result = update.latest_release()
+    assert result and result.available is None and result.notes == ("Local news",)
+    with_get(FakeResponse({}, status=503))
+    assert update.latest_release() is None
+
+
 def test_checksum_parsing():
     digest = "ab" * 32
     for text in (digest, f"{digest}  MaestroLauncherSetup.exe\n", digest.upper()):

@@ -4,9 +4,9 @@
 
 .x-panel {
   position: absolute;
-  top: clamp(70px, 10vh, 110px);
+  top: var(--panel-top);
   bottom: var(--dock-clearance, 220px);
-  right: calc(var(--edge) + 64px + 14px);
+  right: calc(var(--edge) + 74px + 14px);
   width: 440px;
   display: flex;
   flex-direction: column;
@@ -495,6 +495,53 @@
 .x-preview__title { font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .x-preview__meta { margin-top: 2px; font-size: 10.5px; color: var(--muted); }
 .x-preview__description { font-size: 11.5px; line-height: 1.5; color: rgba(255, 255, 255, 0.78); }
+
+/* Instance controls stay above the dock, even at the minimum window height. */
+.variant-switch[hidden], .private-profile[hidden], .i-panel [hidden] { display: none; }
+.private-profile { font-size: 11px; letter-spacing: 0.1em; }
+.version__value { max-width: 20vw; overflow: hidden; text-overflow: ellipsis; }
+.version__chevron { flex: none; }
+#instances-toggle .rail__item-label { letter-spacing: 0.09em; }
+.i-panel .x-panel__heading { flex: 1; }
+.i-panel .x-panel__header { padding: 14px 16px 10px; }
+.i-panel .x-panel__subtitle { text-transform: capitalize; }
+.i-tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 0 12px 10px;
+}
+.i-tabs .x-button {
+  flex: 1;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  padding: 8px 4px;
+}
+.i-tabs .x-button[aria-pressed="true"], .i-tabs .x-button:hover {
+  background: rgba(255,255,255,0.10);
+  color: var(--fg);
+}
+.i-body { padding: 2px 16px 16px; gap: 10px; }
+.i-body > * { flex: none; }
+.i-field { display: grid; min-width: 0; gap: 5px; }
+.i-field .x-label { margin: 0; }
+.i-row { gap: 6px; flex-wrap: wrap; }
+.i-row > .x-button { padding: 8px 10px; font-size: 10.5px; letter-spacing: 0.04em; }
+.i-row > .x-select, .i-row > .i-field { flex: 1; min-width: 110px; }
+.i-block, .i-form { display: grid; gap: 9px; }
+.i-block { border-top: 1px solid rgba(255,255,255,0.1); padding-top: 12px; }
+.i-heading { color: var(--fg); font-weight: 500; font-size: 16px; }
+.i-path { overflow-wrap: anywhere; font-size: 13px; color: var(--fg); }
+.i-form .i-row:last-child { justify-content: flex-end; }
+.i-panel .x-hint { font-size: 12px; line-height: 1.4; }
+.i-panel .x-item { padding: 8px; }
+.i-panel .x-item__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-height: 700px) {
+  .i-panel .x-panel__header { padding: 10px 12px 8px; }
+  .i-body, .i-block, .i-form { gap: 7px; }
+  .i-panel .x-hint { font-size: 11.5px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .x-button:active, .x-icon-button:active { transform: none; }

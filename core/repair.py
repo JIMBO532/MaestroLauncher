@@ -282,10 +282,11 @@ def _repair_fabric(
     game: Path,
     on_progress: Optional[ProgressCallback],
     cancel_event: Optional[threading.Event],
+    loader_version: Optional[str] = None,
 ) -> tuple[str, int]:
     """Re-run the Fabric install (and rewrite the Optimized profile). Returns
     (profile ID, files checked)."""
-    loader = preflight.fabric_loader_version(profile_id, game) if profile_id else None
+    loader = loader_version or (preflight.fabric_loader_version(profile_id, game) if profile_id else None)
 
     def report(progress: Progress) -> None:
         _check_cancel(cancel_event)
@@ -589,6 +590,8 @@ def repair_instance(
     instance_directory: Path | str,
     on_progress: Optional[ProgressCallback] = None,
     cancel_event: Optional[threading.Event] = None,
+    loader_version: Optional[str] = None,
+    base_version: Optional[str] = None,
 ) -> RepairSummary:
     """Repair one version + variant. Safe on a healthy install (it only checks).
 
@@ -599,7 +602,7 @@ def repair_instance(
     """
     game = Path(game_directory).expanduser()
     instance = Path(instance_directory).expanduser()
-    minecraft_version = installer.base_game_version(version_id, game)
+    minecraft_version = base_version or installer.base_game_version(version_id, game)
     if minecraft_version == version_id:
         profile_id = preflight.find_profile_id(minecraft_version, variant, game)
     else:
@@ -623,7 +626,8 @@ def repair_instance(
 
     if variant != "vanilla":
         profile_id, checked = _repair_fabric(
-            minecraft_version, variant, profile_id, game, on_progress, cancel_event
+            minecraft_version, variant, profile_id, game, on_progress, cancel_event,
+            **({"loader_version": loader_version} if loader_version else {}),
         )
         summary.profile_id = profile_id
         summary.checked_files += checked

@@ -31,7 +31,7 @@ import threading
 from pathlib import Path
 from typing import Any, Optional
 
-from core import installer, modmanager, mrpack, servers
+from core import installer, instances, modmanager, mrpack, servers
 from core.installer import Progress
 
 # A child of the launcher's "maestro" logger, so it lands in launcher.log.
@@ -118,7 +118,7 @@ class ExtraApi:
         rate-limited the same way Api._reporter() is."""
 
         def emit(progress: Progress) -> None:
-            payload = {"status": progress.status, "percent": progress.percent}
+            payload = progress.to_dict()
             self._push(channel, "onProgress", payload)
             self._push("job", "onProgress", payload)
 
@@ -127,6 +127,9 @@ class ExtraApi:
 
     @staticmethod
     def _x_variant_label(version: str, variant: str, packs: dict) -> str:
+        if instances.is_named(variant):
+            item = packs.get(variant)
+            return item.entry()["label"] if item else "Instance (not installed)"
         if variant.startswith(PACK_PREFIX):
             pack = packs.get(variant[len(PACK_PREFIX):])
             if pack is None:
@@ -148,6 +151,17 @@ class ExtraApi:
         version = (version or "").strip()
         if not variant:
             raise _Refusal("Pick a version beside Play first.")
+        if instances.is_named(variant):
+            try:
+                item = instances.get(directory, variant)
+                if item.version != version:
+                    raise _Refusal("This instance changed. Select it again beside Play.")
+                if item.loader == "vanilla":
+                    raise _Refusal(VANILLA_MESSAGE)
+                instances.checked_path(directory, item.directory / "mods")
+            except instances.InstanceError as exc:
+                raise _Refusal(str(exc)) from exc
+            return {"instance": item.directory, "minecraft": item.version, "title": item.name}
         if variant.startswith(PACK_PREFIX):
             folder = variant[len(PACK_PREFIX):]
             if (
@@ -226,6 +240,7 @@ class ExtraApi:
                     "label": f"{pack.name} (modpack, Minecraft {pack.minecraft_version})",
                 }
             )
+        choices.extend(item.entry() for item in instances.list_instances(directory))
         return {"ok": True, "choices": choices}
 
     # -- mod manager ------------------------------------------------------------
@@ -237,13 +252,9 @@ class ExtraApi:
         with self._x_lock:
             self._x_mods_generation += 1
             generation = self._x_mods_generation
-        threading.Thread(
-            target=self._x_mods_list_worker,
-            args=(version, variant, key, generation),
-            daemon=True,
-            name="maestro-mods-list",
-        ).start()
-        return {"ok": True, "key": key}
+        result = self._spawn("maestro-mods-list", self._x_mods_list_worker, version, variant, key, generation)
+        result["key"] = key
+        return result
 
     def _x_mods_list_worker(self, version: str, variant: str, key: str, generation: int) -> None:
         def current() -> bool:
@@ -304,8 +315,6 @@ class ExtraApi:
 
     def _x_mod_target(self, version: str, variant: str) -> Path:
         """The instance for a file-changing action, after the refusals."""
-        if self._x_busy():
-            raise _Refusal(BUSY_MESSAGE)
         target = self._x_resolve_instance(version, variant, self._x_game_dir())
         instance: Path = target["instance"]
         if self._x_game_running_in(instance):
@@ -313,6 +322,8 @@ class ExtraApi:
         return instance
 
     def mods_set_enabled(self, version: str, variant: str, file_name: str, enabled: bool) -> dict:
+        if not self._claim():
+            return {"ok": False, "error": BUSY_MESSAGE}
         try:
             instance = self._x_mod_target(version, variant)
             new_name = modmanager.set_enabled(instance, str(file_name), bool(enabled))
@@ -323,10 +334,14 @@ class ExtraApi:
         except Exception as exc:  # noqa: BLE001
             LOG.exception("Switching %s %s failed", file_name, "on" if enabled else "off")
             return {"ok": False, "error": UNEXPECTED.format(detail=exc)}
+        finally:
+            self._release()
         LOG.info("Mod %s %s (%s)", file_name, "enabled" if enabled else "disabled", instance)
         return {"ok": True, "fileName": new_name}
 
     def mods_delete(self, version: str, variant: str, file_name: str, display_name: str = "") -> dict:
+        if self._x_busy():
+            return {"ok": False, "error": BUSY_MESSAGE}
         name = display_name or file_name
         try:
             instance = self._x_mod_target(version, variant)
@@ -343,17 +358,21 @@ class ExtraApi:
             return {"ok": False, "cancelled": True}
         # Asked again: the game (or a repair / update of this instance) may
         # have been started while the box was open.
-        if self._x_busy():
+        if not self._claim():
             return {"ok": False, "error": BUSY_MESSAGE}
-        if self._x_game_running_in(instance):
-            return {"ok": False, "error": RUNNING_MESSAGE}
         try:
+            if instance != self._x_mod_target(version, variant):
+                return {"ok": False, "error": "The game folder changed. Reopen Mods and try again."}
             recycled = modmanager.delete_mod(instance, str(file_name))
+        except _Refusal as exc:
+            return {"ok": False, "error": str(exc)}
         except modmanager.ModManagerError as exc:
             return {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
             LOG.exception("Deleting %s failed", file_name)
             return {"ok": False, "error": UNEXPECTED.format(detail=exc)}
+        finally:
+            self._release()
         LOG.info("Mod %s deleted from %s (recycled=%s)", file_name, instance, recycled)
         return {"ok": True, "recycled": recycled}
 
@@ -367,13 +386,12 @@ class ExtraApi:
             if self._x_mods_checking:
                 return {"ok": False, "error": "Already checking for updates."}
             self._x_mods_checking = True
-        threading.Thread(
-            target=self._x_check_updates_worker,
-            args=(target, key),
-            daemon=True,
-            name="maestro-mods-check",
-        ).start()
-        return {"ok": True, "key": key}
+        result = self._spawn("maestro-mods-check", self._x_check_updates_worker, target, key)
+        if not result["ok"]:
+            with self._x_lock:
+                self._x_mods_checking = False
+        result["key"] = key
+        return result
 
     def _x_check_updates_worker(self, target: dict, key: str) -> None:
         try:
@@ -417,77 +435,79 @@ class ExtraApi:
 
     def mods_update_all(self, version: str, variant: str) -> dict:
         key = f"{version}|{variant}"
-        try:
-            target = self._x_resolve_instance(version, variant, self._x_game_dir())
-        except _Refusal as exc:
-            return {"ok": False, "error": str(exc)}
-        if self._x_game_running_in(target["instance"]):
-            return {"ok": False, "error": RUNNING_MESSAGE}
         if not self._claim():
             return {"ok": False, "error": BUSY_MESSAGE}
+        try:
+            target = self._x_resolve_instance(version, variant, self._x_game_dir())
+            if self._x_game_running_in(target["instance"]):
+                raise _Refusal(RUNNING_MESSAGE)
+        except _Refusal as exc:
+            self._release()
+            return {"ok": False, "error": str(exc)}
+        except Exception:
+            self._release()
+            LOG.exception("Could not resolve the mod update target")
+            return {"ok": False, "error": "Could not read the instance. Check the game folder and try again."}
         cancel = threading.Event()
         self._x_mods_cancel = cancel
-        threading.Thread(
-            target=self._x_update_all_worker,
-            args=(target, key, cancel),
-            daemon=True,
-            name="maestro-mods-update",
-        ).start()
-        return {"ok": True, "key": key}
+        result = self._start_job(
+            "maestro-mods-update", self._x_update_all_worker, target, key, cancel,
+            finish=self._x_finish_update,
+        )
+        result["key"] = key
+        return result
+
+    def _x_finish_update(self) -> None:
+        self._x_mods_cancel = None
 
     def _x_update_all_worker(self, target: dict, key: str, cancel: threading.Event) -> None:
+        self._status(f"Updating mods for {target['title']}...")
         try:
-            self._status(f"Updating mods for {target['title']}...")
-            try:
-                summary = modmanager.update_all(
-                    target["instance"],
-                    target["minecraft"],
-                    MOD_LOADER,
-                    on_progress=self._x_progress("modManager"),
-                    cancel_event=cancel,
-                )
-            except modmanager.ModManagerCancelled:
-                summary = modmanager.UpdateSummary(cancelled=True)
-            except modmanager.ModManagerUnavailable:
-                message = (
-                    "Couldn't reach Modrinth, so nothing was updated. Check your internet "
-                    "connection, then press Update all again."
-                )
-                self._push("modManager", "onUpdateFailed", {"key": key, "message": message})
-                self._failed(message)
-                return
-            except modmanager.ModManagerError as exc:
-                self._push("modManager", "onUpdateFailed", {"key": key, "message": str(exc)})
-                self._failed(f"Updating mods failed: {exc}")
-                return
-            except Exception as exc:  # noqa: BLE001 -- the launcher must not stay locked
-                LOG.exception("Updating mods in %s failed", target["instance"])
-                message = UNEXPECTED.format(detail=exc)
-                self._push("modManager", "onUpdateFailed", {"key": key, "message": message})
-                self._failed(message)
-                return
-            text = self._x_describe_summary(summary)
-            self._push(
-                "modManager",
-                "onUpdateDone",
-                {
-                    "key": key,
-                    "text": text,
-                    "cancelled": summary.cancelled,
-                    "updated": [f"{old} → {new}" for old, new in summary.updated],
-                    "upToDate": list(summary.up_to_date),
-                    "skipped": list(summary.skipped),
-                    "failed": [f"{name}: {why}" for name, why in summary.failed],
-                },
+            summary = modmanager.update_all(
+                target["instance"],
+                target["minecraft"],
+                MOD_LOADER,
+                on_progress=self._x_progress("modManager"),
+                cancel_event=cancel,
             )
-            if summary.failed:
-                self._failed(text)
-            else:
-                self._result(text)
-        finally:
-            if self._x_mods_cancel is cancel:
-                self._x_mods_cancel = None
-            self._release()
+        except modmanager.ModManagerCancelled:
+            summary = modmanager.UpdateSummary(cancelled=True)
+        except modmanager.ModManagerUnavailable:
+            message = (
+                "Couldn't reach Modrinth, so nothing was updated. Check your internet "
+                "connection, then press Update all again."
+            )
+            self._push("modManager", "onUpdateFailed", {"key": key, "message": message})
+            self._failed(message)
+            return
+        except modmanager.ModManagerError as exc:
+            self._push("modManager", "onUpdateFailed", {"key": key, "message": str(exc)})
+            self._failed(f"Updating mods failed: {exc}")
+            return
+        except Exception as exc:  # noqa: BLE001 -- the launcher must not stay locked
+            LOG.exception("Updating mods in %s failed", target["instance"])
+            message = UNEXPECTED.format(detail=exc)
+            self._push("modManager", "onUpdateFailed", {"key": key, "message": message})
+            self._failed(message)
+            return
+        text = self._x_describe_summary(summary)
+        self._push(
+            "modManager",
+            "onUpdateDone",
+            {
+                "key": key,
+                "text": text,
+                "cancelled": summary.cancelled,
+                "updated": [f"{old} → {new}" for old, new in summary.updated],
+                "upToDate": list(summary.up_to_date),
+                "skipped": list(summary.skipped),
+                "failed": [f"{name}: {why}" for name, why in summary.failed],
+            },
+        )
+        if summary.failed:
+            self._failed(text)
+        else:
+            self._result(text)
 
     @staticmethod
     def _x_describe_summary(summary: modmanager.UpdateSummary) -> str:
@@ -574,13 +594,7 @@ class ExtraApi:
         with self._x_lock:
             self._x_pack_generation += 1
             generation = self._x_pack_generation
-        threading.Thread(
-            target=self._x_pack_lookup_worker,
-            args=(text, generation),
-            daemon=True,
-            name="maestro-pack-lookup",
-        ).start()
-        return {"ok": True}
+        return self._spawn("maestro-pack-lookup", self._x_pack_lookup_worker, text, generation)
 
     def _x_pack_lookup_worker(self, text: str, generation: int) -> None:
         def push(event: str, payload: dict) -> None:
@@ -691,13 +705,13 @@ class ExtraApi:
             return {"ok": False, "error": BUSY_MESSAGE}
         cancel = threading.Event()
         self._x_pack_cancel = cancel
-        threading.Thread(
-            target=self._x_pack_install_worker,
-            args=(job, bool(include_optional), cancel),
-            daemon=True,
-            name="maestro-pack-install",
-        ).start()
-        return {"ok": True}
+        return self._start_job(
+            "maestro-pack-install", self._x_pack_install_worker, job, bool(include_optional), cancel,
+            finish=self._x_finish_pack,
+        )
+
+    def _x_finish_pack(self) -> None:
+        self._x_pack_cancel = None
 
     def _x_pack_install_worker(self, job: dict, include_optional: bool, cancel: threading.Event) -> None:
         directory = self._x_game_dir()
@@ -752,9 +766,6 @@ class ExtraApi:
         finally:
             if download_dir is not None:
                 shutil.rmtree(download_dir, ignore_errors=True)
-            if self._x_pack_cancel is cancel:
-                self._x_pack_cancel = None
-            self._release()
         text = f"{instance.name} installed -- pick it in the version menu and press Play."
         self._push(
             "packImport",
@@ -780,6 +791,7 @@ class ExtraApi:
 
     def _x_server_payload(self, entries: list, directory: Path) -> list[dict]:
         packs = self._x_installed_packs(directory)
+        packs.update({item.variant: item for item in instances.list_instances(directory)})
         return [
             dict(entry.to_dict(), versionLabel=self._x_variant_label(entry.version, entry.variant, packs))
             for entry in entries
@@ -865,10 +877,7 @@ class ExtraApi:
         with self._x_lock:
             self._x_ping_generation += 1
             generation = self._x_ping_generation
-        threading.Thread(
-            target=self._x_ping_worker, args=(generation,), daemon=True, name="maestro-servers-ping"
-        ).start()
-        return {"ok": True}
+        return self._spawn("maestro-servers-ping", self._x_ping_worker, generation)
 
     def _x_ping_worker(self, generation: int) -> None:
         try:
@@ -896,19 +905,25 @@ class ExtraApi:
         main = directory / "servers.dat"
         if main.is_file():
             found.append((main, "Minecraft", "", ""))
-        instances = directory / installer.INSTANCES_DIRNAME
+        root = directory / installer.INSTANCES_DIRNAME
         try:
-            folders = sorted(p for p in instances.iterdir() if p.is_dir())
+            folders = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")
+                             and "maestro-moved" not in p.name and not installer._is_directory_link(p))
         except OSError:
             folders = []
         packs = self._x_installed_packs(directory)
+        named = {item.directory: item for item in instances.list_instances(directory)}
         suffix = "-" + installer.OPTIMIZED_SUFFIX
         for folder in folders:
             dat = folder / "servers.dat"
             if not dat.is_file():
                 continue
             name = folder.name
-            if name in packs:
+            if name.startswith(instances.FOLDER_PREFIX):
+                if folder in named:
+                    item = named[folder]
+                    found.append((dat, item.name, item.version, item.variant))
+            elif name in packs:
                 pack = packs[name]
                 found.append((dat, pack.name, pack.minecraft_version, PACK_PREFIX + name))
             elif name.endswith(suffix):

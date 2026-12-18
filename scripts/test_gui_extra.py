@@ -21,6 +21,7 @@ Exits 0 and prints PASSED on success.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -38,6 +39,7 @@ sys.path.insert(0, str(ROOT))
 # here go to a throwaway folder, never the real %APPDATA%\MaestroLauncher.
 _APPDATA = tempfile.TemporaryDirectory(prefix="maestro-test-extra-appdata-")
 os.environ["APPDATA"] = _APPDATA.name
+logging.getLogger("maestro").addHandler(logging.NullHandler())
 
 import gui_web.app as web  # noqa: E402
 from core import installer, modmanager, mrpack, servers  # noqa: E402
@@ -652,6 +654,7 @@ def test_page_wiring() -> None:
     check("extra.js loads after app.js", 0 <= index.find('src="app.js"') < index.find('src="extra.js"'))
     check("extra.css linked", 'href="extra.css"' in index)
     script = (ROOT / "gui_web" / "web" / "extra.js").read_text(encoding="utf-8")
+    script += (ROOT / "gui_web" / "web" / "instances.js").read_text(encoding="utf-8")
     called = set(re.findall(r"bridge\.([a-z_]+)\(", script))
     missing = sorted(name for name in called if not callable(getattr(web.Api, name, None)))
     check("every bridge call exists on Api", called and not missing, str(missing))
@@ -661,8 +664,8 @@ def test_page_wiring() -> None:
     check("every pushed event has a page handler", handlers and not missing_js, str(missing_js))
     check("mod delete has a double-click guard", "deletingMod" in script)
     check("pack Install is disabled before the call",
-          script.find("packInstallButton.disabled = true;") < script.find("bridge.packs_install(") and
-          "packInstallButton.disabled = true;" in script)
+          0 <= script.find("setPackInstalling(true);") < script.find("bridge.packs_install(") and
+          "packInstallButton.disabled = on;" in script)
 
 
 def main() -> int:

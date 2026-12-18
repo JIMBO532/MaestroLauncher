@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import time
 import zipfile
-from dataclasses import dataclass
+import zlib
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -399,7 +401,7 @@ def download_file(
 
     def emit(status: str, current: int, total: int) -> None:
         if on_progress:
-            on_progress(Progress(status, current, total))
+            on_progress(Progress(status, current, total, unit="bytes"))
 
     if destination.exists() and not overwrite:
         try:
@@ -478,7 +480,7 @@ def _download_once(
                     handle.write(chunk)
                     digest.update(chunk)
                     written += len(chunk)
-                    emit(status, written, total or written)
+                    emit(status, written, total)
     except requests.RequestException as exc:
         partial.unlink(missing_ok=True)
         raise _TransientDownloadError(
@@ -655,6 +657,7 @@ class FabricMod:
     minecraft: str
     breaks: dict[str, str]
     filename: str
+    hard_breaks: tuple[str, ...] = ()
 
 
 def read_fabric_metadata(jar: Path | str) -> Optional[FabricMod]:
@@ -662,15 +665,17 @@ def read_fabric_metadata(jar: Path | str) -> Optional[FabricMod]:
     path = Path(jar)
     try:
         with zipfile.ZipFile(path) as archive:
+            if archive.getinfo("fabric.mod.json").file_size > 1024 * 1024:
+                return None
             raw = archive.read("fabric.mod.json").decode("utf-8")
-    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError):
+    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError, RuntimeError, EOFError, zlib.error):
         return None
 
     try:
         # Some mods ship a fabric.mod.json with trailing commas or comments;
         # those are not worth a parser, they are worth not crashing over.
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
@@ -678,11 +683,14 @@ def read_fabric_metadata(jar: Path | str) -> Optional[FabricMod]:
     depends = data.get("depends")
     depends = depends if isinstance(depends, dict) else {}
     declared_breaks: dict[str, str] = {}
+    hard_breaks = []
     for key in ("breaks", "conflicts"):
         section = data.get(key)
         if isinstance(section, dict):
             for name, constraint in section.items():
                 declared_breaks[str(name)] = str(constraint)
+                if key == "breaks" and constraint == "*":
+                    hard_breaks.append(str(name))
 
     return FabricMod(
         mod_id=str(data.get("id", "")),
@@ -690,20 +698,38 @@ def read_fabric_metadata(jar: Path | str) -> Optional[FabricMod]:
         minecraft=str(depends.get("minecraft", "")),
         breaks=declared_breaks,
         filename=path.name,
+        hard_breaks=tuple(hard_breaks),
     )
 
 
-def _is_exact_version(constraint: str) -> bool:
-    """True when a Fabric dependency string names one version and nothing else.
+def _enabled_mods(directory: Path | str) -> list[FabricMod]:
+    folder = Path(directory).expanduser() / SUBDIRECTORY["mod"]
+    return [meta for path in sorted(folder.glob("*.jar"))
+            if (meta := read_fabric_metadata(path)) and meta.mod_id]
 
-    Ranges need a real predicate parser and are left to Modrinth's own
-    compatibility tags. A bare literal like ``"1.21.11"`` needs no parser and is
-    the case that actually bites -- VulkanMod pins exactly one game version, so a
-    build for the wrong one is a guaranteed startup failure rather than a risk.
-    """
-    return bool(constraint) and not any(
-        character in constraint for character in "<>=~^*| ,"
-    )
+
+def blocking_pair(directory: Path | str) -> Optional[tuple[str, str]]:
+    """Only unconditional Fabric 'breaks' prevent Play. 'conflicts' is advisory."""
+    enabled = _enabled_mods(directory)
+    ids = {meta.mod_id for meta in enabled}
+    for meta in enabled:
+        for other in meta.hard_breaks:
+            if other in ids and other != meta.mod_id:
+                return meta.mod_id, other
+    return None
+
+
+def _wrong_game_version(constraint: str, game_version: str) -> bool:
+    """Check literal versions and simple wildcard families, leaving ranges to Modrinth."""
+    if not constraint or any(c in constraint for c in "<>~^| ,[]"):
+        return False
+    version = constraint.removeprefix("=")
+    if version.lower() in ("x", "*"):
+        return False
+    if version.lower().endswith((".x", ".*")):
+        family = version[:-2]
+        return game_version != family and not game_version.startswith(family + ".")
+    return version != game_version
 
 
 def conflicts_between(metadata: Sequence[FabricMod]) -> list[tuple[str, str, str]]:
@@ -749,7 +775,11 @@ def _install_projects(
 
     total = len(wanted)
     results: list[CollectionEntry] = []
-    staged: list[tuple[int, FabricMod]] = []
+    instance = Path(directory).expanduser()
+    folder = _prepare_directory(instance / SUBDIRECTORY["mod"])
+    enabled = _enabled_mods(instance)
+    disabled = {meta.mod_id for path in folder.glob("*.jar.disabled")
+                if (meta := read_fabric_metadata(path)) and meta.mod_id}
 
     for index, project_id in enumerate(wanted):
         title = titles.get(project_id, project_id)
@@ -791,82 +821,34 @@ def _install_projects(
             )
             continue
 
-        try:
-            path = download_file(file, directory)
-        except ModError as exc:
-            results.append(
-                CollectionEntry(
-                    project_id=project_id, title=title, error=str(exc), retryable=True
-                )
-            )
-            continue
-
         entry = CollectionEntry(
-            project_id=project_id,
-            title=title,
-            path=path,
-            filename=file.filename,
-            version_number=file.version_number,
-            stable=file.is_stable,
+            project_id=project_id, title=title, filename=file.filename,
+            version_number=file.version_number, stable=file.is_stable,
         )
-
-        # The jar's own pin beats Modrinth's tag when the two disagree, because
-        # the jar's is the one Fabric enforces.
-        meta = read_fabric_metadata(path)
-        if meta and _is_exact_version(meta.minecraft) and meta.minecraft != game_version:
-            _discard(path)
-            results.append(
-                CollectionEntry(
-                    project_id=project_id,
-                    title=title,
-                    error=(
-                        f"built for Minecraft {meta.minecraft}, not {game_version}"
-                    ),
-                )
-            )
-            continue
-
-        results.append(entry)
-        if meta:
-            staged.append((len(results) - 1, meta))
-
-    # Now that everything is on disk, let the mods themselves say what cannot sit
-    # beside what. Whichever of a conflicting pair came later is the one dropped,
-    # so the collection's own order decides and the result is reproducible.
-    kept: dict[str, int] = {}
-    order = {position: rank for rank, (position, _) in enumerate(staged)}
-    metas = [meta for _, meta in staged]
-    for blocker_id, blocked_id, constraint in conflicts_between(metas):
-        if constraint != "*":
-            # A ranged break needs a version predicate parser to settle. Left
-            # alone rather than guessed at; the caller surfaces it as a warning.
-            continue
-        positions = {meta.mod_id: position for position, meta in staged}
-        blocker_pos, blocked_pos = positions.get(blocker_id), positions.get(blocked_id)
-        if blocker_pos is None or blocked_pos is None:
-            continue
-        loser_pos = max(blocker_pos, blocked_pos)
-        winner_pos = min(blocker_pos, blocked_pos)
-        loser = results[loser_pos]
-        if not loser.installed:
-            continue
-        _discard(loser.path)
-        results[loser_pos] = CollectionEntry(
-            project_id=loser.project_id,
-            title=loser.title,
-            error=(
-                f"conflicts with {results[winner_pos].title} -- they are mutually "
-                "exclusive and only one can be installed"
-            ),
-        )
-        staged = [(p, m) for p, m in staged if p != loser_pos]
+        target = folder / file.filename
+        try:
+            # A retry can reuse a verified download, but must never overwrite
+            # or discard a file the player already had.
+            if target.exists():
+                if file.sha1 and _sha1(target) == file.sha1:
+                    results.append(replace(entry, path=target))
+                else:
+                    results.append(replace(entry, error="already present with different contents"))
+                continue
+            with tempfile.TemporaryDirectory(prefix=".candidate-", dir=instance) as stage:
+                path = download_file(file, stage)
+                meta = read_fabric_metadata(path)
+                if meta and _wrong_game_version(meta.minecraft, game_version):
+                    results.append(replace(entry, error=f"built for Minecraft {meta.minecraft}, not {game_version}"))
+                    continue
+                results.append(_activate_mod(replace(entry, path=path), folder, enabled, disabled, meta))
+        except (ModError, OSError) as exc:
+            results.append(replace(entry, error=str(exc), retryable=True))
 
     if on_progress:
         on_progress(Progress("Finished", total, total))
 
     return results
-
-
 
 
 def install_collection(
@@ -910,12 +892,7 @@ def install_collection(
     later session can re-check whether a build has appeared since.
     """
     found = fetch_collection(collection)
-    preferred = [p for p in preferred_projects if p not in found.project_ids]
-    wanted = (
-        preferred
-        + list(found.project_ids)
-        + [p for p in extra_projects if p not in found.project_ids and p not in preferred]
-    )
+    wanted = list(dict.fromkeys((*preferred_projects, *found.project_ids, *extra_projects)))
     results = _install_projects(
         wanted, game_version, directory,
         loader=loader, allow_unstable=allow_unstable,
@@ -923,16 +900,6 @@ def install_collection(
     )
     record_skipped(directory, results)
     return results
-
-def _discard(path: Optional[Path]) -> None:
-    """Remove a jar we decided not to keep. Failing to is not worth raising over."""
-    if path is None:
-        return
-    try:
-        Path(path).unlink(missing_ok=True)
-    except OSError:
-        pass
-
 
 def ranged_conflict_warnings(directory: Path | str) -> list[str]:
     """Possible conflicts in a mods folder that need a version range to settle.
@@ -1071,6 +1038,10 @@ def recheck_skipped(
     """
     available: list[SkippedMod] = []
     for entry in load_skipped(directory):
+        # Older skip lists also contain deliberate exclusions. A matching
+        # Modrinth tag alone cannot overturn a conflict declared by the jar.
+        if entry.reason.startswith(("conflicts with ", "built for Minecraft ", "already present")):
+            continue
         try:
             resolve_version(
                 entry.project_id,
@@ -1084,6 +1055,37 @@ def recheck_skipped(
             continue
         available.append(entry)
     return available
+
+
+def _activate_mod(
+    entry: CollectionEntry, folder: Path, enabled: list[FabricMod], disabled: set[str],
+    meta: Optional[FabricMod],
+) -> CollectionEntry:
+    """Check a staged jar against the active instance before making it visible."""
+    if entry.path is None:
+        return entry
+    target = folder / entry.filename
+    reason = ""
+    if (target.exists() or target.with_name(target.name + ".disabled").exists()
+            or (meta and meta.mod_id in disabled)):
+        reason = "already present in Mods"
+    elif meta and meta.mod_id:
+        for current in enabled:
+            if current.mod_id == meta.mod_id:
+                reason = "already present in Mods"
+                break
+            if current.breaks.get(meta.mod_id) == "*" or meta.breaks.get(current.mod_id) == "*":
+                reason = f"conflicts with {current.mod_id}"
+                break
+    if reason:
+        return replace(entry, path=None, error=reason)
+    try:
+        entry.path.rename(target)
+    except OSError as exc:
+        return replace(entry, path=None, error=f"Could not add {entry.title} to Mods: {exc}", retryable=True)
+    if meta and meta.mod_id:
+        enabled.append(meta)
+    return replace(entry, path=target)
 
 
 def install_skipped(
@@ -1100,30 +1102,20 @@ def install_skipped(
     trustworthy than one that arrived on time.
     """
     results = _install_projects(
-        list(projects), game_version, directory, loader=loader,
+        projects, game_version, directory, loader=loader,
         prefer_newest=True, on_progress=on_progress,
     )
 
     # Anything still not installable stays on the list, and anything that made it
     # comes off; otherwise the same mod is offered every session forever.
-    remaining = [item for item in load_skipped(directory)]
-    installed_ids = {entry.project_id for entry in results if entry.installed}
-    still_skipped = [item for item in remaining if item.project_id not in installed_ids]
+    remaining = load_skipped(directory)
+    checked_ids = {entry.project_id for entry in results}
+    still_skipped = [item for item in remaining if item.project_id not in checked_ids]
     for entry in results:
         if not entry.installed and entry.project_id not in {s.project_id for s in still_skipped}:
             still_skipped.append(
                 SkippedMod(entry.project_id, entry.title, entry.error)
             )
 
-    try:
-        _write_json_atomic(
-            skipped_path(directory),
-            [
-                {"project_id": s.project_id, "title": s.title, "reason": s.reason}
-                for s in still_skipped
-            ],
-        )
-    except OSError:
-        pass
-
+    _write_skipped(directory, still_skipped)
     return results

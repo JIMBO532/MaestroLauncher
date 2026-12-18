@@ -1,0 +1,151 @@
+"""Per-selection launch preferences and local play history, outside game folders."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import threading
+import time
+from typing import Optional
+
+from core import launch
+from core.instances import InstanceError, checked_path, write_json
+
+_LOCK = threading.RLock()
+MAX_MEMORY_MB = 16384
+
+
+def _file(data: Path, game: Path) -> Path:
+    key = os.path.normcase(os.path.realpath(game))
+    name = hashlib.sha256(os.fsencode(key)).hexdigest() + ".json"
+    return checked_path(data, data / "profiles" / name)
+
+
+def _key(version: str, variant: str) -> str:
+    return json.dumps([version, variant], separators=(",", ":"))
+
+
+def _load(path: Path) -> dict:
+    try:
+        if path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError
+        records = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(records, dict) or not all(isinstance(v, dict) for v in records.values()):
+            raise ValueError
+        return records
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise InstanceError(
+            "Could not read the launcher’s instance settings. Check the profiles folder in launcher data."
+        ) from exc
+
+
+def _store(path: Path, records: dict) -> None:
+    try:
+        write_json(path, records)
+    except OSError as exc:
+        raise InstanceError("Could not save your settings. Check free disk space and try again.") from exc
+
+
+def _count(value: object) -> int:
+    return value if type(value) is int and 0 <= value < 10**12 else 0
+
+
+def _memory(value: object) -> int:
+    amount = _count(value)
+    return amount if launch.MINIMUM_MEMORY_MB <= amount <= MAX_MEMORY_MB else 0
+
+
+def _java(value: object) -> Optional[str]:
+    if not value:
+        return None
+    if isinstance(value, str) and "\0" not in value:
+        path = Path(value)
+        if path.is_absolute() and path.name.lower() in ("java.exe", "javaw.exe"):
+            return str(path)
+    raise InstanceError("This Java choice is invalid. Open Instances and reset Java to Automatic.")
+
+
+def settings(data: Path, game: Path, version: str, variant: str) -> dict:
+    """Only these fields may cross the bridge. Zero RAM means inherit."""
+    with _LOCK:
+        record = _load(_file(data, game)).get(_key(version, variant), {})
+        try:
+            java = _java(record.get("java"))
+        except InstanceError:
+            return {"memoryMb": _memory(record.get("memoryMb")), "java": None, "invalidJava": True,
+                    "lastPlayed": _count(record.get("lastPlayed")), "seconds": _count(record.get("seconds"))}
+        return {
+            "memoryMb": _memory(record.get("memoryMb")),
+            "java": java,
+            "lastPlayed": _count(record.get("lastPlayed")),
+            "seconds": _count(record.get("seconds")),
+        }
+
+
+def set_memory(data: Path, game: Path, version: str, variant: str, memory_mb: int) -> None:
+    if type(memory_mb) is not int or _memory(memory_mb) != memory_mb:
+        raise InstanceError("Choose a memory amount from the list, or use the launcher default.")
+    with _LOCK:
+        path = _file(data, game)
+        records = _load(path)
+        records.setdefault(_key(version, variant), {})["memoryMb"] = memory_mb
+        _store(path, records)
+
+
+def set_java(data: Path, game: Path, version: str, variant: str, selected: Optional[str]) -> None:
+    """Only the native file chooser can supply a path. None restores Automatic."""
+    java = _java(selected)
+    if java and not Path(java).is_file():
+        raise InstanceError("Choose java.exe or javaw.exe from the bin folder of your Java installation.")
+    with _LOCK:
+        path = _file(data, game)
+        records = _load(path)
+        records.setdefault(_key(version, variant), {})["java"] = java
+        _store(path, records)
+
+
+def recent(data: Path, game: Path) -> list[dict]:
+    result = []
+    with _LOCK:
+        for key, record in _load(_file(data, game)).items():
+            last = _count(record.get("lastPlayed"))
+            if not last:
+                continue
+            try:
+                pair = json.loads(key)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(pair, list) and len(pair) == 2 and all(isinstance(v, str) for v in pair):
+                result.append({"version": pair[0], "variant": pair[1], "lastPlayed": last,
+                               "seconds": _count(record.get("seconds"))})
+    return sorted(result, key=lambda row: row["lastPlayed"], reverse=True)
+
+
+@dataclass
+class Session:
+    """Track only games that reached the main menu. Wall clock for dates, monotonic for duration."""
+    data: Path
+    game: Path
+    version: str
+    variant: str
+    started: float
+    date: int
+    saved: int = -1
+
+    def checkpoint(self, *, final: bool = False) -> None:
+        with _LOCK:
+            elapsed = max(0, int(time.monotonic() - self.started))
+            if self.saved >= 0 and (elapsed <= self.saved or (not final and elapsed - self.saved < 60)):
+                return
+            path = _file(self.data, self.game)
+            records = _load(path)
+            record = records.setdefault(_key(self.version, self.variant), {})
+            record["seconds"] = _count(record.get("seconds")) + elapsed - max(0, self.saved)
+            record["lastPlayed"] = max(self.date, _count(record.get("lastPlayed")))
+            _store(path, records)
+            self.saved = elapsed

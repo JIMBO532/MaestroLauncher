@@ -63,6 +63,12 @@
   }
 
   var ICONS = {
+    instances: [
+      ["rect", { x: "3", y: "3", width: "7", height: "7", rx: "1.5" }],
+      ["rect", { x: "14", y: "3", width: "7", height: "7", rx: "1.5" }],
+      ["rect", { x: "3", y: "14", width: "7", height: "7", rx: "1.5" }],
+      ["path", { d: "M14 17.5h7m-3.5-3.5v7" }]
+    ],
     mods: [
       ["path", { d: "M21 16V8l-9-5-9 5v8l9 5 9-5z" }],
       ["polyline", { points: "3.3 7 12 12 20.7 7" }],
@@ -218,7 +224,7 @@
         class: "rail__item",
         id: id,
         type: "button",
-        "aria-haspopup": "true",
+        "aria-haspopup": "dialog",
         "aria-expanded": "false",
         "aria-controls": panelId
       },
@@ -229,6 +235,7 @@
   }
 
   function registerPanel(name, toggle, panel, onOpen) {
+    panel.setAttribute("role", "dialog");
     panels[name] = { toggle: toggle, panel: panel, onOpen: onOpen };
     document.body.appendChild(panel);
     toggle.addEventListener("click", function () {
@@ -262,6 +269,23 @@
     });
   }
 
+  // Keyboard activation should enter the opened panel rather than continuing
+  // through the rail. Pointer users keep their current scroll position.
+  document.addEventListener("click", function (event) {
+    if (event.detail !== 0) return;
+    var trigger = event.target.closest("button[aria-controls]");
+    if (!trigger || trigger.id === "version-toggle") return;
+    var target = document.getElementById(trigger.getAttribute("aria-controls"));
+    if (!target) return;
+    setTimeout(function () {
+      if (target.hidden || target.contains(document.activeElement) ||
+          document.querySelector(".report:not([hidden])")) return;
+      var first = Array.from(target.querySelectorAll("button:enabled,input:enabled,select:enabled"))
+        .find(function (node) { return node.getClientRects().length; });
+      if (first) first.focus({preventScroll: true});
+    }, 0);
+  }, true);
+
   // Capture phase: runs before app.js's toggles stop their click from
   // bubbling, and before a re-render can detach the clicked element.
   document.addEventListener(
@@ -271,8 +295,7 @@
         var entry = panels[name];
         if (entry.panel.hidden) return;
         if (entry.panel.contains(event.target) || entry.toggle.contains(event.target)) return;
-        var report = document.getElementById("report");
-        if (report && report.contains(event.target)) return;
+        if (event.target.closest(".report")) return;
         closePanel(name);
       });
     },
@@ -281,9 +304,13 @@
 
   document.addEventListener("keydown", function (event) {
     if (event.key !== "Escape" || !anyOpen()) return;
-    var report = document.getElementById("report");
-    if (report && !report.hidden) return;
-    Object.keys(panels).forEach(closePanel);
+    if (event.defaultPrevented) return;
+    Object.keys(panels).forEach(function (name) {
+      if (!panels[name].panel.hidden) {
+        closePanel(name);
+        panels[name].toggle.focus();
+      }
+    });
   });
 
   // While one of our panels is open, a file dropped anywhere but our own
@@ -438,16 +465,22 @@
     });
   }
 
-  function loadMods() {
+  function loadMods(keepSummary) {
     var bridge = api();
     if (!bridge) {
       noBridge(modsMessage);
       return;
     }
-    modsSummary.hidden = true;
+    if (!keepSummary) modsSummary.hidden = true;
     currentSelection().then(function (selection) {
+      var key = selection.version + "|" + selection.variant;
+      if (key !== mods.key) {
+        clear(modsList);
+        modsSummary.hidden = true;
+        setModsControls(false);
+      }
       mods.selection = selection;
-      mods.key = selection.version + "|" + selection.variant;
+      mods.key = key;
       if (!selection.variant) {
         modsTitle.textContent = "";
         clear(modsList);
@@ -457,7 +490,11 @@
         return;
       }
       setMessage(modsMessage, "Loading mods…", "info");
-      bridge.mods_list(selection.version, selection.variant);
+      bridge.mods_list(selection.version, selection.variant).then(function (r) {
+        if (!r || !r.ok) window.__maestro.modManager.onError({
+          key: key, message: (r && r.error) || "Couldn't load mods. Click Refresh to try again."
+        });
+      });
     });
   }
 
@@ -550,13 +587,15 @@
     }
     modsSummary.hidden = true;
     setMessage(modsMessage, "", null);
+    // A worker can finish before pywebview resolves the start request.
+    setModsControls(false);
+    modsProgress.show("Starting…", 0);
     bridge.mods_update_all(mods.selection.version, mods.selection.variant).then(function (r) {
       if (!r || !r.ok) {
+        modsProgress.hide();
+        setModsControls(true);
         setMessage(modsMessage, (r && r.error) || "Couldn't start the update.", "error");
-        return;
       }
-      setModsControls(false);
-      modsProgress.show("Starting…", 0);
     });
   }
 
@@ -631,16 +670,18 @@
       setMessage(modsMessage, payload.message, "error");
     },
     onProgress: function (payload) {
-      modsProgress.show(payload.status, payload.percent);
+      modsProgress.show(maestro().progressText(payload), payload.percent);
     },
     onUpdateDone: function (payload) {
       modsProgress.hide();
+      if (payload.key !== mods.key) return;
       setModsControls(true);
       showSummary(payload);
-      loadMods();
+      loadMods(true);
     },
     onUpdateFailed: function (payload) {
       modsProgress.hide();
+      if (payload.key !== mods.key) return;
       setModsControls(true);
       setMessage(modsMessage, payload.message, "error");
     }
@@ -689,16 +730,15 @@
     var includeOptional = optionalToggle.getAttribute("aria-checked") === "true";
     // Off before the call, not after it answers: a double click used to send
     // a second install whose "still running" error then sat under the first.
-    packInstallButton.disabled = true;
+    setPackInstalling(true);
+    setMessage(packMessage, "", null);
+    packProgress.show("Starting…", 0);
     bridge.packs_install(request, includeOptional).then(function (r) {
       if (!r || !r.ok) {
-        if (!pack.installing) packInstallButton.disabled = false;
+        setPackInstalling(false);
+        packProgress.hide();
         setMessage(packMessage, (r && r.error) || "Couldn't start the install.", "error");
-        return;
       }
-      setPackInstalling(true);
-      setMessage(packMessage, "", null);
-      packProgress.show("Starting…", 0);
     });
   }
 
@@ -707,7 +747,8 @@
     packInstallButton.disabled = on;
     packLookupButton.disabled = on;
     packInput.disabled = on;
-    packVersionSelect.disabled = on;
+    packVersionSelect.disabled = on || packVersionSelect.options.length < 2;
+    packDropzone.querySelector("button").disabled = on;
     modsBack.disabled = on;
   }
 
@@ -738,7 +779,7 @@
       packPreview.hidden = false;
     },
     onProgress: function (payload) {
-      packProgress.show(payload.status, payload.percent);
+      packProgress.show(maestro().progressText(payload), payload.percent);
     },
     onInstalled: function (payload) {
       setPackInstalling(false);
@@ -869,7 +910,11 @@
       srv.status[s.id] = srv.status[s.id] ? Object.assign({}, srv.status[s.id], { pinging: true }) : { pinging: true };
     });
     renderServers(srv.list);
-    bridge.servers_ping();
+    bridge.servers_ping().then(function (r) {
+      if (!r || !r.ok) window.__maestro.serverList.onPingError({
+        message: (r && r.error) || "Couldn't check servers. Click Refresh to try again."
+      });
+    });
   }
 
   function renderServers(list) {
@@ -971,6 +1016,7 @@
 
   function variantName(variant) {
     if (variant.indexOf("pack:") === 0) return "Modpack";
+    if (variant.indexOf("instance:") === 0) return "Instance";
     return { fabric: "Fabric", optimized: "Fabric · Optimized", vanilla: "Vanilla" }[variant] || variant;
   }
 
@@ -1034,9 +1080,8 @@
     closePanel("servers");
     var m = maestro();
     if (m && typeof m.play === "function") {
-      Promise.resolve(m.play({ version: server.version, variant: server.variant, join: join })).then(function (r) {
-        if (r && r.ok === false && r.error) shared("error", r.error);
-      });
+      // The shared Play path already reports refusals to the status line.
+      m.play({ version: server.version, variant: server.variant, join: join });
       return;
     }
     bridge.servers_join(server.id, memoryMb()).then(function (r) {
@@ -1133,6 +1178,11 @@
   };
 
   /* -------------------------------------------------------------- startup */
+
+  window.MaestroPanels = {
+    h: h, api: api, railItem: railItem, register: registerPanel, close: closePanel,
+    setMessage: setMessage, iconButton: iconButton
+  };
 
   function attachDrop() {
     var bridge = api();

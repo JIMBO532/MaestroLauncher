@@ -22,6 +22,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      executable_hash: ${{ steps.payload.outputs.sha256 }}
+      version: ${{ steps.payload.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -51,7 +54,12 @@ jobs:
           }
 
       - name: Test
-        run: python scripts/test_update.py
+        shell: pwsh
+        run: |
+          foreach ($suite in 'update','integration','instances') {
+            python -B "scripts/test_$suite.py"
+            if ($LASTEXITCODE) { throw "$suite failed" }
+          }
 
       - name: Build
         shell: cmd
@@ -60,6 +68,13 @@ jobs:
       # When signing is added, it goes between Build and here -- and the
       # .sha256 has to be regenerated afterwards, since signing changes the
       # file the launcher will verify.
+      - name: Record expected installed executable
+        id: payload
+        shell: pwsh
+        run: |
+          "sha256=$((Get-FileHash launcher/MaestroLauncher.exe).Hash)" >> $env:GITHUB_OUTPUT
+          "version=$(python installer/app_version.py)" >> $env:GITHUB_OUTPUT
+
       - uses: actions/upload-artifact@v7
         with:
           name: MaestroLauncherSetup
@@ -68,8 +83,79 @@ jobs:
             launcher/MaestroLauncherSetup.exe.sha256
           if-no-files-found: error
 
-  release:
+  installation:
     needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: MaestroLauncherSetup
+          path: dist
+
+      - name: Verify installation and startup
+        shell: pwsh
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          EXPECTED_HASH: ${{ needs.build.outputs.executable_hash }}
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\MaestroLauncher\MaestroLauncher.exe'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6BDC25FF-3343-4B71-9AA2-691883FEFB4D}_is1'
+          if ((Test-Path $exe) -or (Test-Path $key)) { throw 'Expected a clean runner' }
+          function Install-LauncherBuild($setup, $hash, $version, $options) {
+            if ((Get-FileHash $setup).Hash -ne $hash) { throw "Checksum mismatch for $version" }
+            $process = Start-Process -FilePath $setup -WindowStyle Hidden -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- $options"
+            if (!$process.WaitForExit(120000)) { throw "Setup timeout for $version" }
+            if ($process.ExitCode -ne 0) { throw "Setup exited with $($process.ExitCode)" }
+            if (!(Test-Path $exe) -or (Get-ItemPropertyValue $key DisplayVersion) -ne $version) {
+              throw "Missing or incorrect installation for $version"
+            }
+            Write-Host "Installed $version"
+          }
+          $options = ''
+          if ($env:SCENARIO -eq 'upgrade') {
+            $old = Join-Path $env:RUNNER_TEMP 'previous.exe'
+            Invoke-WebRequest 'https://github.com/JIMBO532/MaestroLauncher/releases/download/v1.5.0/MaestroLauncherSetup.exe' -OutFile $old
+            Install-LauncherBuild $old 'd8791f292e95e7c3f7060415d952b6237d0e5380a34a7781e2d05f85d0da44cf' '1.5.0' ''
+            $options = '/RELAUNCH=1'
+          }
+          $markers = @('MaestroLauncher\test-marker.txt', '.minecraft\saves\Fixture\test-marker.txt')
+          foreach ($relative in $markers) {
+            $marker = Join-Path $env:APPDATA $relative
+            [IO.Directory]::CreateDirectory((Split-Path $marker)) | Out-Null
+            [IO.File]::WriteAllText($marker, 'preserve')
+          }
+          $hash = ((Get-Content 'dist/MaestroLauncherSetup.exe.sha256' -Raw) -split '\s+')[0]
+          Install-LauncherBuild (Resolve-Path 'dist/MaestroLauncherSetup.exe').Path $hash $env:EXPECTED_VERSION $options
+          if ((Get-FileHash $exe).Hash -ne $env:EXPECTED_HASH) { throw 'Installed executable differs from build' }
+          if ($env:SCENARIO -eq 'fresh') { Start-Process -FilePath $exe -WindowStyle Hidden }
+          $deadline = (Get-Date).AddSeconds(90)
+          do {
+            Start-Sleep -Seconds 1
+            $window = Get-Process -Name MaestroLauncher -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 -and $_.Responding } |
+              Select-Object -First 1
+          } until ($window -or (Get-Date) -ge $deadline)
+          if (!$window) { throw 'No responsive launcher window' }
+          Start-Sleep -Seconds 5
+          if (!$window.CloseMainWindow() -or !$window.WaitForExit(30000) -or $window.ExitCode -ne 0) {
+            throw 'Launcher did not exit cleanly'
+          }
+          foreach ($relative in $markers) {
+            if ([IO.File]::ReadAllText((Join-Path $env:APPDATA $relative)) -ne 'preserve') {
+              throw 'Fixture changed during installation'
+            }
+          }
+          Write-Host 'Verified executable, window startup, clean exit and data preservation'
+
+  release:
+    needs: [build, installation]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:

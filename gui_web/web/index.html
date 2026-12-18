@@ -3,14 +3,11 @@
 <head>
 <meta charset="utf-8">
 <title>MaestroLauncher</title>
-<!-- Barlow: squared, technical, real thin weights, and it tracks out well in
-     caps. Progressive enhancement -- Segoe UI Variable carries the layout if
-     the machine is offline. -->
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@200;300;400;500;600&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preload" href="assets/background.jpg" as="image">
 <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="extra.css">
+  <link rel="stylesheet" href="appearance.css">
 </head>
 <body>
 
@@ -25,13 +22,22 @@
 
   <div class="brand">
     <img class="logo" src="assets/logo.png" alt="" draggable="false">
-    <span class="wordmark">MaestroLauncher</span>
+    <span class="wordmark" aria-label="MaestroLauncher">Maestro<span>Launcher</span></span>
   </div>
 
   <!-- Top right: account. The blocky head is the strongest Minecraft cue on the
        screen that costs no asset -- a generic skin silhouette, not anyone's. -->
   <div class="account-wrap">
-    <button class="account" id="account-toggle" type="button" aria-label="Sign in to your Microsoft account">
+    <button class="activity-toggle" id="activity-toggle" type="button" aria-label="Activity and release notes"
+            title="Activity and release notes" aria-expanded="false" aria-controls="activity-panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 3 1 5 2 6.5h-17c1-1.5 2-3.5 2-6.5Z"/>
+        <path d="M10 20a2.5 2.5 0 0 0 4 0M12 2v1.5"/>
+      </svg>
+      <span class="activity-dot" id="activity-dot" hidden></span>
+    </button>
+    <button class="account" id="account-toggle" aria-controls="account-panel" aria-expanded="false" type="button" aria-label="Sign in to your Microsoft account">
       <span class="account__label" id="account-label">Sign in</span>
       <span class="skin" aria-hidden="true">
         <svg viewBox="0 0 8 8" shape-rendering="crispEdges">
@@ -123,7 +129,7 @@
        hovering to find out which icon does what is how this rail earned the
        complaint that it was undiscoverable. -->
   <nav class="rail" aria-label="Sections">
-    <button class="rail__item" id="content-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="content-panel">
+    <button class="rail__item" id="content-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="content-panel">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polyline points="12 2 2 7 12 12 22 7 12 2"></polyline>
@@ -132,7 +138,7 @@
       </svg>
       <span class="rail__item-label">Content</span>
     </button>
-    <button class="rail__item" id="settings-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="settings-panel">
+    <button class="rail__item" id="settings-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-panel">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="4" y1="7" x2="20" y2="7"></line>
@@ -144,7 +150,7 @@
       </svg>
       <span class="rail__item-label">Settings</span>
     </button>
-    <button class="rail__item" id="about-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="about-panel">
+    <button class="rail__item" id="about-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="about-panel">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="9.2"></circle>
@@ -169,6 +175,7 @@
     <button class="settings-panel__mini-button about-panel__check" id="about-check-update" type="button">
       Check for updates
     </button>
+    <button class="settings-panel__mini-button about-panel__check" id="about-notes" type="button">Release notes</button>
     <button class="settings-panel__mini-button about-panel__check" id="about-copy-logs" type="button" data-action="copy-logs">
       Copy logs for help
     </button>
@@ -194,6 +201,7 @@
 
     <div class="content-panel__search-row">
       <input type="text" id="content-search-input" class="content-panel__search"
+             aria-label="Search Modrinth"
              placeholder="Search Modrinth&hellip;" autocomplete="off" spellcheck="false">
       <button class="content-panel__search-button" id="content-search-button" type="button">Search</button>
     </div>
@@ -223,16 +231,37 @@
        Open instance folder are real OS actions. The memory value reaches the
        launch; the game folder is where every job runs -- versions, installs,
        content, the saved login and Play. -->
-  <div class="settings-panel" id="settings-panel" role="menu" aria-label="Settings" hidden>
+  <div class="settings-panel" id="settings-panel" role="dialog" aria-label="Settings" hidden>
+    <div class="settings-nav" role="group" aria-label="Settings sections">
+      <button type="button" data-section="appearance" aria-pressed="true">Appearance</button>
+      <button type="button" data-section="game" aria-pressed="false">Game</button>
+      <button type="button" data-section="support" aria-pressed="false">Support</button>
+    </div>
     <div class="settings-panel__scroll">
-      <div class="settings-panel__section">
+      <div class="settings-panel__section" data-page="appearance">
         <div class="settings-panel__section-label">Background</div>
-        <button class="settings-panel__item" type="button" role="menuitem" data-action="choose-background">Change background image&hellip;</button>
-        <button class="settings-panel__item settings-panel__item--reset" type="button" role="menuitem" data-action="reset-background">Reset to default</button>
+        <div class="theme-options" role="group" aria-label="Background theme">
+          <button type="button" data-theme-option="original" aria-pressed="true">Original</button>
+          <button type="button" data-theme-option="dusk" aria-pressed="false">Dusk</button>
+          <button type="button" data-theme-option="slate" aria-pressed="false">Slate</button>
+          <button type="button" data-theme-option="black" aria-pressed="false">Black</button>
+        </div>
+        <div class="settings-panel__row background-actions">
+          <button class="settings-panel__mini-button" type="button" data-action="choose-background">Choose image&hellip;</button>
+          <button class="settings-panel__mini-button" type="button" data-action="reset-background">Restore default</button>
+        </div>
+        <div class="settings-panel__row dim-row">
+          <label for="background-dim">Dim image</label>
+          <input type="range" class="settings-panel__slider" id="background-dim" min="0" max="70" step="5" value="0">
+          <output id="dim-value" for="background-dim">0%</output>
+        </div>
+        <button class="settings-panel__toggle-row" id="motion-toggle" type="button" role="switch" aria-checked="false">
+          <span>Reduce motion</span><span class="settings-panel__switch" aria-hidden="true"></span>
+        </button>
       </div>
 
-      <div class="settings-panel__section">
-        <div class="settings-panel__section-label">Memory allocated</div>
+      <div class="settings-panel__section" data-page="game" hidden>
+        <div class="settings-panel__section-label">Default memory</div>
         <div class="settings-panel__row">
           <input type="range" id="ram-slider" class="settings-panel__slider"
                  min="512" max="16384" step="512" value="2048"
@@ -241,7 +270,7 @@
         </div>
       </div>
 
-      <div class="settings-panel__section">
+      <div class="settings-panel__section" data-page="game" hidden>
         <div class="settings-panel__section-label">Game folder</div>
         <div class="settings-panel__row">
           <span class="settings-panel__path" id="game-folder-path" title="">Loading&hellip;</span>
@@ -249,21 +278,23 @@
         </div>
       </div>
 
-      <div class="settings-panel__section">
+      <div class="settings-panel__section" data-page="game" hidden>
         <button class="settings-panel__toggle-row" id="keep-open-toggle" type="button" role="switch" aria-checked="false">
           <span>Keep launcher open after launching</span>
           <span class="settings-panel__switch" aria-hidden="true"></span>
         </button>
       </div>
 
-      <div class="settings-panel__section">
-        <button class="settings-panel__item" id="open-instance-folder" type="button" role="menuitem" data-action="open-instance-folder">Open instance folder</button>
+      <div class="settings-panel__section" data-page="game" hidden>
+        <button class="settings-panel__item" id="open-instance-folder" type="button" data-action="open-instance-folder">Open mods folder</button>
       </div>
 
-      <div class="settings-panel__section">
+      <div class="settings-panel__section" data-page="support" hidden>
         <div class="settings-panel__section-label">Troubleshooting</div>
-        <button class="settings-panel__item" id="repair-game" type="button" role="menuitem" data-action="repair">Repair game files</button>
-        <button class="settings-panel__item" id="settings-copy-logs" type="button" role="menuitem" data-action="copy-logs">Copy logs for help</button>
+        <button class="settings-panel__item" id="repair-game" type="button" data-action="repair">Repair game files</button>
+        <p>Check Minecraft, the loader and mods for the selected version. Worlds and settings stay in place.</p>
+        <button class="settings-panel__item" id="settings-copy-logs" type="button" data-action="copy-logs">Copy logs for help</button>
+        <p>Save a redacted diagnostic report and copy it to the clipboard.</p>
       </div>
     </div>
   </div>
@@ -292,6 +323,7 @@
       <div class="report__actions">
         <button class="settings-panel__mini-button" id="preflight-ram" type="button" hidden>Auto-fix RAM</button>
         <button class="settings-panel__mini-button" id="preflight-repair" type="button" hidden>Repair now</button>
+        <button class="settings-panel__mini-button" id="preflight-mods" type="button" hidden>Open Mods</button>
         <span class="report__spacer"></span>
         <button class="settings-panel__mini-button" id="preflight-cancel" type="button">Cancel</button>
         <button class="report__close" id="preflight-launch" type="button">Launch anyway</button>
@@ -352,12 +384,12 @@
              Group markup lives in a <template> and is stamped out per
              version by app.js -- there can be 100+ releases, so nothing
              here is written out by hand. -->
-        <div class="version-menu" id="version-menu" role="listbox" aria-label="Version and profile" hidden>
+        <div class="version-menu" id="version-menu" hidden>
           <div class="version-menu__search-row">
-            <input type="text" id="version-search" class="version-menu__search"
-                   placeholder="Search versions&hellip;" autocomplete="off" spellcheck="false">
+            <input type="search" id="version-search" class="version-menu__search" aria-controls="version-list"
+                   aria-label="Search versions and instances" placeholder="Search versions and instances" autocomplete="off" spellcheck="false">
           </div>
-          <div class="version-menu__list" id="version-list">
+          <div class="version-menu__list" id="version-list" role="listbox" aria-label="Version and profile">
             <div class="version-menu__empty" id="version-empty">Loading versions&hellip;</div>
           </div>
         </div>
@@ -371,6 +403,8 @@
         <button class="variant-switch__option" type="button" role="radio" data-variant="fabric" aria-checked="false" disabled>Fabric</button>
         <button class="variant-switch__option" type="button" role="radio" data-variant="optimized" aria-checked="false" disabled>Optimized</button>
       </div>
+      <button class="version private-profile" type="button" id="private-profile" hidden
+              aria-controls="instances-panel" title="Manage this instance"></button>
 
       <template id="version-group-template">
         <div class="version-menu__group" data-version="">
@@ -436,7 +470,7 @@
          own readout. Both sit in one flex child so they stay tight together
          under Play instead of taking the bottom group's full gap. -->
     <div class="foot">
-      <div class="job" id="job" hidden>
+      <div class="job" id="job" role="progressbar" aria-label="Current job" aria-valuemin="0" aria-valuemax="100" hidden>
         <span class="job__fill" id="job-fill"></span>
       </div>
       <div class="job-status-row">
@@ -466,5 +500,7 @@
 
 <script src="app.js"></script>
 <script src="extra.js"></script>
+<script src="instances.js"></script>
+<script src="activity.js"></script>
 </body>
 </html>

@@ -53,12 +53,30 @@ import webview
 from PIL import Image, UnidentifiedImageError
 
 from core import __version__ as APP_VERSION
-from core import auth, imports, installer, launch, migration, mods, singleton, update, worlds
+from core import (
+    accounts,
+    auth,
+    imports,
+    installer,
+    launch,
+    logbundle,
+    migration,
+    mods,
+    mrpack,
+    preflight,
+    repair,
+    singleton,
+    skins,
+    update,
+    worlds,
+)
+from core.accounts import AccountNeedsSignIn
 from core.auth import Account, AuthError, LoginCancelled, LoginRequired
 from core.installer import InstallError, Progress
 from core.launch import LaunchError
 from core.mods import ModError
 from gui_web import dialogs
+from gui_web.api_extra import ExtraApi
 
 
 def _web_root() -> Path:
@@ -372,6 +390,148 @@ def _open_path(path: Path) -> None:
     os.startfile(str(path))  # noqa: S606 -- Windows-only build
 
 
+def support_dir() -> Path:
+    """Where "Copy logs for help" saves its bundles."""
+    return data_dir() / "support"
+
+
+def skins_cache_dir() -> Path:
+    """Skin PNGs per account, so the viewer still has something offline."""
+    return data_dir() / "skins"
+
+
+def _reveal_in_explorer(path: Path) -> None:
+    """Open Explorer with ``path`` selected. A seam the tests replace.
+
+    explorer.exe returns 1 even when it worked, so its exit code says nothing.
+    """
+    import subprocess
+
+    subprocess.Popen(["explorer", f"/select,{path}"])  # noqa: S603,S607 -- fixed program, our own path
+
+
+# Variants beyond the three built-in ones: an imported modpack, named by its
+# instance folder under <game>/maestro-instances.
+PACK_VARIANT_PREFIX = "pack:"
+
+
+def _is_pack(variant: object) -> bool:
+    return (
+        isinstance(variant, str)
+        and variant.startswith(PACK_VARIANT_PREFIX)
+        and len(variant) > len(PACK_VARIANT_PREFIX)
+    )
+
+
+def _known_variant(variant: object) -> bool:
+    return variant in VARIANTS or _is_pack(variant)
+
+
+def _png_data_url(data: Optional[bytes]) -> Optional[str]:
+    if not data:
+        return None
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+def _same_path(first: Path, second: Path) -> bool:
+    try:
+        return os.path.normcase(str(Path(first).resolve())) == os.path.normcase(str(Path(second).resolve()))
+    except OSError:
+        return os.path.normcase(str(first)) == os.path.normcase(str(second))
+
+
+# -- clipboard -----------------------------------------------------------------
+#
+# A support bundle is put on the clipboard as a *file* (CF_HDROP, what Explorer
+# puts there on Ctrl+C), so pasting into Discord attaches it rather than
+# pasting a path nobody can open. Own WinDLL handles, so the argtypes set here
+# cannot leak into the shared ctypes.windll objects other code uses.
+
+CF_UNICODETEXT = 13
+CF_HDROP = 15
+_GMEM_MOVEABLE = 0x0002
+_DROPEFFECT_COPY = 1
+
+
+def _clipboard_set(items: list[tuple[int, bytes]]) -> bool:
+    """Replace the clipboard with ``items`` ((format, bytes) pairs). True if
+    every item was placed. A seam the tests replace."""
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+
+    # Another program can hold the clipboard for a moment; that is normal.
+    for _attempt in range(20):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        LOG.warning("Could not open the clipboard (error %s)", ctypes.get_last_error())
+        return False
+    try:
+        if not user32.EmptyClipboard():
+            return False
+        for fmt, data in items:
+            handle = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(data))
+            if not handle:
+                return False
+            pointer = kernel32.GlobalLock(handle)
+            if not pointer:
+                kernel32.GlobalFree(handle)
+                return False
+            ctypes.memmove(pointer, data, len(data))
+            kernel32.GlobalUnlock(handle)
+            if not user32.SetClipboardData(fmt, handle):
+                # Still ours to free: the clipboard only owns it on success.
+                kernel32.GlobalFree(handle)
+                LOG.warning("SetClipboardData(%s) failed (error %s)", fmt, ctypes.get_last_error())
+                return False
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def copy_file_to_clipboard(path: Path) -> bool:
+    """Put one file on the clipboard the way Explorer's Copy does."""
+    import struct
+
+    # DROPFILES: offset of the file list, a POINT, fNC, fWide -- 20 bytes,
+    # then the wide path list ending in an empty string.
+    header = struct.pack("<IiiII", 20, 0, 0, 0, 1)
+    files = (str(path) + "\0\0").encode("utf-16-le")
+    effect_format = ctypes.WinDLL("user32").RegisterClipboardFormatW("Preferred DropEffect")
+    items = [(CF_HDROP, header + files)]
+    if effect_format:
+        items.append((effect_format, struct.pack("<I", _DROPEFFECT_COPY)))
+    try:
+        return _clipboard_set(items)
+    except Exception:  # noqa: BLE001 -- a clipboard failure has a fallback
+        LOG.exception("Putting %s on the clipboard failed", path)
+        return False
+
+
+def copy_text_to_clipboard(text: str) -> bool:
+    try:
+        return _clipboard_set([(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"))])
+    except Exception:  # noqa: BLE001 -- reported to the user by the caller
+        LOG.exception("Putting text on the clipboard failed")
+        return False
+
+
 def _read_log(path: Path) -> str:
     """The game's log so far. Empty if it has not been created yet -- a race
     at the very start of a launch, not a reason to blow up watching it."""
@@ -492,7 +652,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     return versions, warning
 
 
-class Api:
+class Api(ExtraApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled
@@ -540,6 +700,26 @@ class Api:
         # re-check that finishes after they moved on does not ambush them.
         self._selected_version: Optional[str] = None
         self._selected_variant: Optional[str] = None
+        # The game_directory of the game that is running, set at launch and
+        # cleared when it exits. Repair (and the mod manager) refuse to touch
+        # an instance while its game is open.
+        self._running_instance: Optional[Path] = None
+        # What the last launch used, for "Copy logs for help" on its crash.
+        self._last_launch: Optional[dict] = None
+        # The crash report of the last game that died, for "Open crash report".
+        self._crash_report: Optional[Path] = None
+        # Set by Cancel while a repair runs.
+        self._repair_cancel: Optional[threading.Event] = None
+        # A support bundle is being written; one at a time.
+        self._copying = False
+        # The last bundle written: the only file "Open folder" will show.
+        self._last_bundle: Optional[Path] = None
+        # A skin picked and validated but not uploaded yet. The page only
+        # ever sees a preview of it, never a path it could swap.
+        self._pending_skin: Optional[bytes] = None
+        # Access tokens games were launched with this session (never sent to
+        # the page): redacted from support bundles even after a switch.
+        self._launch_tokens: set[str] = set()
 
     def bind(self, window: "webview.Window") -> None:
         self._window = window
@@ -745,6 +925,7 @@ class Api:
         migrated = self._run_migration(directory)
         try:
             versions, warning = _ordered_versions(directory)
+            packs = self._pack_entries(directory)
         except InstallError as exc:
             send(failed(str(exc), f"Could not load versions: {exc}"))
             return
@@ -759,7 +940,12 @@ class Api:
             self._push(
                 "versions",
                 "onLoaded",
-                {"versions": versions, "warning": warning, "directory": str(directory)},
+                {
+                    "versions": versions,
+                    "packs": packs,
+                    "warning": warning,
+                    "directory": str(directory),
+                },
             )
             # Nothing to report: the version menu is the result.
             self._status(warning or "")
@@ -888,16 +1074,50 @@ class Api:
         self._result(f"{version} {VARIANT_LABELS[variant]} is ready -- press Play.")
         self._release()
 
-    # -- account -------------------------------------------------------------
+    # -- accounts --------------------------------------------------------------
+    #
+    # Several Microsoft accounts, one active, stored by core.accounts beside
+    # the game folder (it migrates the old single maestro_account.json the
+    # first time it is read). self._account is the active one's live session:
+    # its access token, or an empty one while offline. Tokens never reach the
+    # page -- it gets uuids, names, flags and cached skin images only.
+
+    def _accounts_payload(self, directory: Path) -> list[dict]:
+        try:
+            stored = accounts.list_accounts(directory)
+        except AuthError:
+            LOG.exception("Could not read the saved accounts in %s", directory)
+            return []
+        payload = []
+        for entry in stored:
+            try:
+                head = skins.load_cached_skin(skins_cache_dir(), entry.uuid)
+            except skins.SkinError:
+                head = None
+            payload.append(
+                {
+                    "uuid": entry.uuid,
+                    "username": entry.username or "Player",
+                    "active": entry.is_active,
+                    "needsSignIn": entry.needs_sign_in,
+                    "skin": _png_data_url(head),
+                }
+            )
+        return payload
+
+    def _push_accounts(self, directory: Path) -> None:
+        self._push("account", "onAccounts", {"accounts": self._accounts_payload(directory)})
+
+    def get_accounts(self) -> dict:
+        """The saved accounts, for the account panel. No tokens."""
+        return {"ok": True, "accounts": self._accounts_payload(self._directory)}
 
     def restore_account(self) -> dict:
-        """Bring back a saved login on startup, without opening a browser.
+        """Bring back the active saved account on startup, without a browser.
 
-        Deliberately ``auth.refresh`` rather than ``auth.login_or_refresh``,
-        because the latter falls through to an interactive login when the
-        saved token is dead, and a browser opening by itself because the
-        launcher started is not something anyone asked for. A token that will not renew just leaves
-        the panel signed out, with Sign in right there.
+        ``accounts.ensure_fresh`` renews the saved token and never falls
+        through to an interactive login, so a dead one just leaves the panel
+        saying "Sign in again" rather than opening a browser nobody asked for.
         """
         self._restoring = True
         threading.Thread(
@@ -915,7 +1135,7 @@ class Api:
             self._restoring = False
 
     def _restore_account(self) -> None:
-        # The saved login lives inside the game folder, alongside versions
+        # The saved accounts live inside the game folder, alongside versions
         # and mods, so a login restored for a folder that is no longer the
         # current one is dropped rather than signing the new folder in.
         directory, generation = self._folder_snapshot()
@@ -923,9 +1143,29 @@ class Api:
         def push(event: str, payload: dict) -> bool:
             return self._while_current(generation, lambda: self._push("account", event, payload))
 
-        saved = auth.load_account(directory)
-        if saved is None or not saved.refresh_token:
+        try:
+            active = accounts.get_active(directory)
+        except AuthError as exc:
+            push(
+                "onSignedOut",
+                {"message": f"Could not read your saved accounts: {exc} Click Sign in to add your account again."},
+            )
+            return
+        self._while_current(generation, lambda: self._push_accounts(directory))
+        if active is None:
             push("onSignedOut", {"message": None})
+            return
+        if active.needs_sign_in:
+            push(
+                "onSignedOut",
+                {
+                    "username": active.username,
+                    "message": (
+                        f"The saved login for {active.username} has expired. Click Sign in at "
+                        "the top right, then Sign in again next to your name."
+                    ),
+                },
+            )
             return
 
         client_id = _client_id()
@@ -933,42 +1173,47 @@ class Api:
             push(
                 "onSignedOut",
                 {
-                    "username": saved.username,
+                    "username": active.username,
                     "message": (
-                        f"Signed in as {saved.username} last time, but there is no Azure "
+                        f"Signed in as {active.username} last time, but there is no Azure "
                         "client ID to renew it with. See PLAN.md M0."
                     ),
                 },
             )
             return
 
-        if not push("onRestoring", {"username": saved.username}):
+        if not push("onRestoring", {"username": active.username}):
             return
         try:
-            account = auth.refresh(client_id, saved.refresh_token)
-            auth.save_account(account, directory)
-        except LoginRequired:
+            account = accounts.ensure_fresh(client_id, directory, active.uuid)
+        except AccountNeedsSignIn as exc:
             # The normal end of a token's life, not an error worth shouting
-            # about. Say it once and leave the panel signed out.
+            # about. The account stays listed, marked "Sign in again".
             push(
                 "onSignedOut",
                 {
-                    "username": saved.username,
-                    "message": "Your saved login expired. Sign in again to play.",
+                    "username": exc.username or active.username,
+                    "message": f"{exc} Click Sign in at the top right, then Sign in again next to your name.",
                 },
             )
+            self._while_current(generation, lambda: self._push_accounts(directory))
             return
         except AuthError as exc:
             if _is_network_failure(exc):
-                # Offline. Keep the saved login so single-player still works;
+                # Offline. Keep the account so single-player still works;
                 # Play tries to renew it again, and goes online if it can.
                 def offline() -> None:
-                    self._account = saved
+                    self._account = Account(
+                        username=active.username or "Player",
+                        uuid=active.uuid,
+                        access_token="",
+                        refresh_token="",
+                    )
                     self._account_obtained = None
                     self._push(
                         "account",
                         "onSignedIn",
-                        {"username": saved.username or "Player", "uuid": saved.uuid, "offline": True},
+                        {"username": active.username or "Player", "uuid": active.uuid, "offline": True},
                     )
                     self._notice(
                         "Could not reach Microsoft to check your login, so you are signed in "
@@ -981,7 +1226,7 @@ class Api:
             push(
                 "onSignedOut",
                 {
-                    "username": saved.username,
+                    "username": active.username,
                     "message": f"Could not restore your login: {exc} Click Sign in to try again.",
                 },
             )
@@ -991,12 +1236,14 @@ class Api:
             self._account = account
             self._account_obtained = time.monotonic()
             self._push("account", "onSignedIn", {"username": account.username, "uuid": account.uuid})
+            self._push_accounts(directory)
 
         if not self._while_current(generation, signed_in):
             LOG.info("Dropping the login restored for %s: the game folder changed.", directory)
 
     def sign_in(self) -> dict:
-        """Interactive Microsoft login, browser and all, off the UI thread."""
+        """Add an account (or sign one in again): Microsoft's account picker
+        in the browser, off the UI thread. The new login becomes active."""
         client_id = _client_id()
         if client_id is None:
             return {
@@ -1021,47 +1268,128 @@ class Api:
         directory = self._directory
         self._status("Opening your browser to sign in with Microsoft...")
         try:
-            # login_or_refresh here, unlike restore: this one was asked for, so
-            # falling through to a browser is exactly what was wanted.
-            account = auth.login_or_refresh(client_id, directory, on_status=self._status)
+            # select_account so "Add account" can pick a different Microsoft
+            # account rather than silently reusing the one already signed in.
+            account = accounts.sign_in(
+                client_id, directory, select_account=True, on_status=self._status
+            )
         except LoginCancelled:
+            # Whoever was signed in before stays signed in.
             self._failed("Sign in was cancelled.")
-            self._push("account", "onSignedOut", {"message": None})
+            self._push_accounts(directory)
             self._release()
             return
         except Exception as exc:  # noqa: BLE001 -- AuthError, or anything that would keep the lock
             if not isinstance(exc, AuthError):
                 LOG.exception("Sign in failed unexpectedly")
             self._failed(f"Sign in failed: {exc} Click Sign in to try again.")
-            self._push("account", "onSignedOut", {"message": None})
+            self._push_accounts(directory)
             self._release()
             return
 
         self._account = account
         self._account_obtained = time.monotonic()
         self._push("account", "onSignedIn", {"username": account.username, "uuid": account.uuid})
+        self._push_accounts(directory)
         self._result(f"Signed in as {account.username}.")
         self._release()
 
-    def sign_out(self) -> dict:
-        """Forget the saved login. A game already running is left alone."""
+    def switch_account(self, uuid: str) -> dict:
+        """Make another saved account the active one and renew its login."""
+        if not isinstance(uuid, str) or not uuid:
+            return {"ok": False, "error": "No account given."}
+        if self._restoring:
+            return {"ok": False, "error": "Still checking your saved login -- give it a moment."}
+        # Held through the switch, like set_game_folder(): a Play claiming the
+        # flag between a bare check and the switch would start with one
+        # account and have it swapped (or emptied) under its worker.
+        with self._busy_lock:
+            if self._busy:
+                return {"ok": False, "error": "Wait for the current job to finish, then switch accounts."}
+            directory = self._directory
+            try:
+                chosen = accounts.set_active(directory, uuid)
+            except AuthError as exc:
+                self._push_accounts(directory)
+                return {"ok": False, "error": str(exc)}
+            with self._folder_lock:
+                self._account = None
+                self._account_obtained = None
+                # A skin picked for the old account must not be uploaded to
+                # the new one.
+                self._pending_skin = None
+        LOG.info("Switched the active account to %s", chosen.username)
+        return self.restore_account()
+
+    def remove_account(self, uuid: str) -> dict:
+        """Forget a saved account, after asking. A running game is left alone.
+
+        If it was the active one, the most recently used account left takes
+        over; with none left the panel goes back to "Sign in".
+        """
+        if not isinstance(uuid, str) or not uuid:
+            return {"ok": False, "error": "No account given."}
+        if self._restoring:
+            # A restore still in flight for the account being removed would
+            # sign it back in after the removal (and race the takeover's own
+            # restore below).
+            return {"ok": False, "error": "Still checking your saved login -- give it a moment."}
+        with self._busy_lock:
+            if self._busy:
+                return {"ok": False, "error": "Wait for the current job to finish, then remove the account."}
+        directory = self._directory
         try:
-            auth.clear_account(self._directory)
+            known = {entry.uuid: entry for entry in accounts.list_accounts(directory)}
         except AuthError as exc:
             return {"ok": False, "error": str(exc)}
-        self._account = None
-        self._account_obtained = None
-        self._push("account", "onSignedOut", {"message": None})
-        self._result("Signed out.")
+        entry = known.get(uuid)
+        if entry is None:
+            self._push_accounts(directory)
+            return {"ok": False, "error": "That account is no longer saved."}
+        if not self._confirm(
+            "Remove account",
+            f"Remove {entry.username or 'this account'} from MaestroLauncher?\n\n"
+            "Its saved login is deleted from this PC. Your worlds, mods and the "
+            "Minecraft account itself are not touched, and you can add it again "
+            "any time with Add account.",
+        ):
+            return {"ok": False, "cancelled": True}
+        # Asked again under the flag: a Play (or a restore) may have started
+        # while the box was open, and its worker holds the account.
+        with self._busy_lock:
+            if self._busy or self._restoring:
+                return {"ok": False, "error": "Wait for the current job to finish, then remove the account."}
+            try:
+                new_active = accounts.remove(directory, uuid)
+            except AuthError as exc:
+                return {"ok": False, "error": f"Could not remove the account: {exc}"}
+            was_active = self._account is not None and self._account.uuid == uuid
+            if was_active or (self._account is None and entry.is_active):
+                with self._folder_lock:
+                    self._account = None
+                    self._account_obtained = None
+                    self._pending_skin = None
+
+        if was_active or (self._account is None and entry.is_active):
+            if new_active is not None:
+                self._result(f"Removed {entry.username}. Switching to {new_active.username}...")
+                self.restore_account()
+            else:
+                self._push("account", "onSignedOut", {"message": None})
+                self._push_accounts(directory)
+                self._result(f"Removed {entry.username}.")
+        else:
+            self._push_accounts(directory)
+            self._result(f"Removed {entry.username}.")
         return {"ok": True}
 
     # -- play ----------------------------------------------------------------
 
     def _signed_in(self) -> bool:
-        """An account Play can use: a live session, or a saved login kept
-        while offline (see _restore_account) that Play renews first."""
-        account = self._account
-        return account is not None and bool(account.access_token or account.refresh_token)
+        """An account Play can use: a live session, or the active saved
+        account kept while offline (see _restore_account) that Play renews
+        first."""
+        return self._account is not None
 
     def _session_for_play(self, account: Account, directory: Path) -> Optional[Account]:
         """The account to launch with, renewed first if its token is old.
@@ -1075,18 +1403,19 @@ class Api:
         if account.access_token and not stale:
             return account
         client_id = _client_id()
-        if client_id is None or not account.refresh_token:
+        if client_id is None:
             return account if account.access_token else self._offline(account)
 
         self._status("Checking your Minecraft login...")
         try:
-            renewed = auth.refresh(client_id, account.refresh_token)
-        except LoginRequired:
+            renewed = accounts.ensure_fresh(client_id, directory, account.uuid)
+        except (AccountNeedsSignIn, accounts.AccountNotFound):
             with self._folder_lock:
                 if self._account is account:
                     self._account = None
                     self._account_obtained = None
             self._push("account", "onSignedOut", {"message": None})
+            self._push_accounts(directory)
             self._failed(
                 "Your Minecraft login has expired. Click Sign in at the top, then press Play again."
             )
@@ -1101,38 +1430,71 @@ class Api:
             return None
 
         with self._folder_lock:
-            # Not if they signed out (or changed folder) meanwhile: that would
-            # sign them back in behind their back.
+            # Not if they switched account (or changed folder) meanwhile:
+            # that would swap the account back behind their back.
             if self._account is account:
                 self._account = renewed
                 self._account_obtained = time.monotonic()
-                try:
-                    auth.save_account(renewed, directory)
-                except AuthError:
-                    LOG.exception("Could not save the renewed login")
         return renewed
 
     def _offline(self, account: Account) -> Account:
         self._status("Microsoft cannot be reached -- starting offline. Multiplayer needs the internet.")
         return dataclasses.replace(account, access_token=OFFLINE_ACCESS_TOKEN)
 
-    def play(self, version: str, variant: str, memory_mb: int) -> dict:
-        """Install the chosen version if it is missing, then launch it.
+    @staticmethod
+    def _parse_join(join: object) -> tuple[Optional[tuple[str, int]], Optional[str]]:
+        """``{"host": str, "port": int}`` -> ``(host, port)``, or an error."""
+        if join is None:
+            return None, None
+        if not isinstance(join, dict):
+            return None, "That server address could not be read. Check it and click Join again."
+        host = join.get("host")
+        port = join.get("port")
+        if isinstance(port, str) and port.strip().isdigit():
+            port = int(port.strip())
+        if not isinstance(host, str) or not host.strip():
+            return None, "The server has no address. Edit it and add one, then click Join again."
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            return None, "The server's port must be a number from 1 to 65535. Edit it and click Join again."
+        return (host.strip(), port), None
+
+    def play(
+        self,
+        version: str,
+        variant: str,
+        memory_mb: int,
+        join: Optional[dict] = None,
+        accept_warnings: bool = False,
+    ) -> dict:
+        """Install the chosen version if it is missing, check it, then launch it.
 
         One press for the whole thing: whether the files happen to be on
         disk already is not a decision worth making anyone take.
+
+        ``variant`` is "fabric", "optimized", "vanilla" or "pack:<instance
+        folder>" for an imported modpack. ``join`` is None or ``{"host": str,
+        "port": int}`` to join that server once the game has loaded. The
+        pre-flight check runs first; warnings stop the launch unless
+        ``accept_warnings`` (the checklist's "Launch anyway"), blockers always.
         """
         # This entry is logged unconditionally, before any of the checks
         # below, so a press that produces no visible result at all still
         # proves the call reached Python and shows exactly which check (if
         # any) turned it away.
-        LOG.info("play() called: version=%r variant=%r memory_mb=%r", version, variant, memory_mb)
-        if not version:
-            LOG.warning("play() refused: no version selected.")
-            return {"ok": False, "error": "Pick a version first."}
-        if variant not in VARIANTS:
+        LOG.info(
+            "play() called: version=%r variant=%r memory_mb=%r join=%r accept_warnings=%r",
+            version, variant, memory_mb, join, accept_warnings,
+        )
+        if not _known_variant(variant):
             LOG.warning("play() refused: unknown variant %r.", variant)
             return {"ok": False, "error": f"unknown variant: {variant}"}
+        if not version and not _is_pack(variant):
+            LOG.warning("play() refused: no version selected.")
+            return {"ok": False, "error": "Pick a version first."}
+        join_target, join_error = self._parse_join(join)
+        if join_error:
+            LOG.warning("play() refused: %s", join_error)
+            return {"ok": False, "error": join_error}
         if not self._signed_in():
             LOG.warning("play() refused: not signed in (account=%r).", self._account)
             return {
@@ -1169,28 +1531,174 @@ class Api:
             }
         threading.Thread(
             target=self._play_worker,
-            args=(version, variant, memory),
+            args=(version, variant, memory, join_target, bool(accept_warnings)),
             daemon=True,
             name="maestro-play",
         ).start()
         return {"ok": True}
 
-    def _play_worker(self, version: str, variant: str, memory_mb: int) -> None:
+    # -- modpacks as versions ------------------------------------------------
+
+    def _find_pack(self, variant: str, directory: Path) -> mrpack.PackInstance:
+        """The installed pack a "pack:<folder>" variant names."""
+        folder = variant[len(PACK_VARIANT_PREFIX):]
+        for pack in mrpack.list_packs(directory):
+            if pack.directory.name == folder:
+                return pack
+        raise LaunchError(
+            "That modpack is not installed in this game folder any more. Pick another "
+            "version, or import the pack again."
+        )
+
+    def _pack_entries(self, directory: Path) -> list[dict]:
+        """Installed packs for the version selector."""
+        try:
+            packs = mrpack.list_packs(directory)
+        except Exception:  # noqa: BLE001 -- a broken pack must not hide the version list
+            LOG.exception("Listing modpacks in %s failed", directory)
+            return []
+        return [
+            {
+                "variant": PACK_VARIANT_PREFIX + pack.directory.name,
+                "label": f"{pack.name} · {pack.minecraft_version}",
+                "name": pack.name,
+                "version": pack.minecraft_version,
+                "loader": "fabric" if pack.loader_version else "vanilla",
+            }
+            for pack in packs
+        ]
+
+    def _ensure_pack_profile(
+        self, pack: mrpack.PackInstance, directory: Path, report: Callable[[Progress], None]
+    ) -> str:
+        """The profile a pack launches, installed again if the game folder
+        lost it (or never finished downloading it)."""
+        minecraft = pack.minecraft_version
+        if installer.is_installed(minecraft, directory) and not installer.version_files_complete(
+            minecraft, directory
+        ):
+            self._status(f"Minecraft {minecraft} did not finish downloading last time -- repairing it...")
+            installer.install_version(minecraft, directory, on_progress=report)
+        if installer.is_installed(pack.version_id_to_launch, directory):
+            self._status(f"{pack.name} is ready.")
+            return pack.version_id_to_launch
+        self._status(f"Installing Minecraft {minecraft} for {pack.name}...")
+        installer.install_version(minecraft, directory, on_progress=report)
+        if pack.loader_version:
+            return installer.install_fabric_loader(
+                minecraft, directory, loader_version=pack.loader_version, on_progress=report
+            )
+        return minecraft
+
+    def _instance_running(self, path: Path) -> bool:
+        """True while the running game was launched in ``path``."""
+        running = self._running_instance
+        game = self._game
+        if running is None or game is None:
+            return False
+        try:
+            alive = game.is_running()
+        except Exception:  # noqa: BLE001 -- an unreadable process counts as gone
+            alive = False
+        return alive and _same_path(running, path)
+
+    # -- pre-flight -----------------------------------------------------------
+
+    def _preflight_passes(
+        self,
+        request: dict,
+        directory: Path,
+        profile_id: str,
+        variant: str,
+        memory_mb: int,
+        instance: Path,
+        accept_warnings: bool,
+    ) -> bool:
+        """Run the pre-flight checks. True to go on launching.
+
+        Anything to show goes to the page as a checklist, and the launch
+        stops there: the page offers the fixes, "Launch anyway" for warnings
+        only, and calls play() again. All-ok shows nothing at all.
+        """
+        self._status("Checking everything is ready to play...")
+        try:
+            result = preflight.run_preflight(directory, profile_id, variant, memory_mb, instance)
+        except Exception:  # noqa: BLE001 -- the checks failing must not be what stops a launch
+            LOG.exception("Pre-flight checks failed to run for %s", profile_id)
+            return True
+        LOG.info("Pre-flight for %s: %s", profile_id, preflight.summarize(result.checks))
+        if result.status == preflight.OK:
+            return True
+        if result.status == preflight.WARN and accept_warnings:
+            LOG.info("Launching %s despite pre-flight warnings, as asked.", profile_id)
+            return True
+        self._push("preflight", "onResult", {**result.to_dict(), "request": request})
+        return False
+
+    def _play_worker(
+        self,
+        version: str,
+        variant: str,
+        memory_mb: int,
+        join: Optional[tuple[str, int]] = None,
+        accept_warnings: bool = False,
+    ) -> None:
         LOG.info(
-            "Play worker started: version=%s variant=%s memory_mb=%s", version, variant, memory_mb
+            "Play worker started: version=%s variant=%s memory_mb=%s join=%s",
+            version, variant, memory_mb, join,
         )
         account = self._account
         directory = self._directory
+        if account is None:
+            # play() checked under the busy flag, but never trust it blindly:
+            # a None here used to surface as "'NoneType' has no attribute".
+            self._failed("Sign in first -- Minecraft will not start without an account.")
+            self._release()
+            return
         report = self._reporter()
+        request = {
+            "version": version,
+            "variant": variant,
+            "memoryMb": memory_mb,
+            "join": {"host": join[0], "port": join[1]} if join else None,
+        }
 
         try:
-            profile_id = self._ensure_profile(version, variant, directory, report)
+            pack: Optional[mrpack.PackInstance] = None
+            if _is_pack(variant):
+                pack = self._find_pack(variant, directory)
+                profile_id = self._ensure_pack_profile(pack, directory, report)
+                # A pack is its own world: its saves, options and screenshots
+                # stay inside its folder. Linking the shared ones in would set
+                # aside what the pack shipped (its options.txt, its own
+                # resource packs), which is exactly what not to lose.
+                game_directory = pack.directory
+                check_variant = "fabric" if pack.loader_version else "vanilla"
+            else:
+                profile_id = self._ensure_profile(version, variant, directory, report)
+                # Every version launches in its own directory. Mods belong to
+                # a game version, and two versions sharing one mods folder is
+                # what makes Fabric refuse to start. Vanilla uses the same
+                # one: it ignores mods/, and the shared worlds come along.
+                game_directory = installer.instance_directory(profile_id, directory)
+                check_variant = variant
+
+            # After the install, so the checks that read the installed version
+            # (Java, integrity) see what is actually about to run.
+            if not self._preflight_passes(
+                request, directory, profile_id, check_variant, memory_mb, game_directory, accept_warnings
+            ):
+                LOG.info("Play stopped at the pre-flight checklist for %s.", profile_id)
+                self._status("")
+                self._release()
+                return
 
             # After the install rather than before it: the world format
             # comes from the client jar, so a
             # version being installed by this very press would otherwise
             # never get its warning.
-            if not self._confirm_world_state(profile_id, directory):
+            saves = game_directory / "saves" if pack is not None else None
+            if not self._confirm_world_state(profile_id, directory, saves):
                 LOG.info("Play cancelled at the world warning for %s.", profile_id)
                 self._result("Launch cancelled.")
                 self._release()
@@ -1201,32 +1709,31 @@ class Api:
                 self._release()
                 return
 
-            self._status(f"Starting Minecraft {profile_id}...")
+            self._status(f"Starting {pack.name if pack else 'Minecraft ' + profile_id}...")
 
-            # Every version launches in its own directory. Mods belong to a
-            # game version, and two versions sharing one mods folder is what
-            # makes Fabric refuse to start. Vanilla uses the same one: it
-            # ignores mods/, and the shared worlds and settings come along.
-            game_directory = installer.instance_directory(profile_id, directory)
-
-            # Worlds, settings and packs are shared across versions; only mods
-            # are not. Relinking before every launch keeps an instance made
-            # before this existed in step with one made after. It also creates
-            # the instance folder, repairing whatever is in the way first -- a
-            # plain mkdir here would fail on a stray file before it could.
-            for note in installer.link_shared_data(game_directory, directory):
-                self._status(note)
+            if pack is not None:
+                game_directory.mkdir(parents=True, exist_ok=True)
+            else:
+                # Worlds, settings and packs are shared across versions; only
+                # mods are not. Relinking before every launch keeps an
+                # instance made before this existed in step with one made
+                # after. It also creates the instance folder, repairing
+                # whatever is in the way first -- a plain mkdir here would
+                # fail on a stray file before it could.
+                for note in installer.link_shared_data(game_directory, directory):
+                    self._status(note)
 
             # Logged (not shown as status) because this is the exact call that
             # either produces a game log or doesn't -- the detail a bare
             # exception message below would otherwise lose.
             LOG.info(
                 "Constructing launch command: profile=%s directory=%s game_directory=%s "
-                "memory_mb=%s",
+                "memory_mb=%s join=%s",
                 profile_id,
                 directory,
                 game_directory,
                 memory_mb,
+                join,
             )
             game = launch.launch(
                 profile_id,
@@ -1236,6 +1743,7 @@ class Api:
                 account.access_token,
                 memory_mb=memory_mb,
                 game_directory=game_directory,
+                join=join,
             )
         except (InstallError, ModError, LaunchError) as exc:
             LOG.exception("Play failed for %s/%s", version, variant)
@@ -1249,6 +1757,18 @@ class Api:
             return
 
         self._game = game
+        self._running_instance = game_directory
+        if account.access_token and account.access_token != OFFLINE_ACCESS_TOKEN:
+            # Kept for the support bundle's redaction: the game launched with
+            # this token may still be writing logs after an account switch.
+            self._launch_tokens.add(account.access_token)
+        self._crash_report = None
+        self._last_launch = {
+            "version": profile_id,
+            "variant": check_variant,
+            "gameDirectory": game_directory,
+            "memoryMb": memory_mb,
+        }
         self._push("play", "onLaunching", {"profile": profile_id, "pid": game.pid})
         self._status(f"Waiting for {profile_id} to reach the main menu...")
         try:
@@ -1267,15 +1787,13 @@ class Api:
             self._push("play", "onPlaying", {"profile": profile_id, "pid": game.pid})
             self._watch_until_exit(game, profile_id, game_directory)
         elif outcome in ("crashed", "exited"):
-            report = self._report_game_death(
+            crash = self._report_game_death(
                 game, profile_id, game_directory, outcome, detail, started=False
             )
             _close_game_log(game)
-            self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
-            # Released before the dialog, which blocks this thread until
-            # answered: the launcher is usable again whatever they pick.
+            self._game_exited(game, profile_id)
             self._release()
-            self._offer_crash_report(report)
+            self._offer_help(crash)
             return
         else:  # "timeout" -- still running, genuinely unknown either way
             self._status(
@@ -1289,6 +1807,12 @@ class Api:
             self._watch_after_timeout(game, profile_id, game_directory)
         self._release()
 
+    def _game_exited(self, game: launch.RunningGame, profile_id: str) -> None:
+        """Tell the Play button, and stop calling the instance busy."""
+        if self._game is game:
+            self._running_instance = None
+        self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
+
     def _watch_after_timeout(
         self, game: launch.RunningGame, profile_id: str, game_directory: Path
     ) -> None:
@@ -1297,7 +1821,7 @@ class Api:
         instead of reaching the menu, to still say so."""
 
         def run() -> None:
-            report: Optional[Path] = None
+            crash: Optional[dict] = None
             try:
                 outcome, detail = self._await_game_start(game, timeout_s=None)
                 if outcome == "menu":
@@ -1305,7 +1829,7 @@ class Api:
                     self._watch_until_exit(game, profile_id, game_directory)
                     return
                 # "crashed" or "exited" -- either way, not running any more
-                report = self._report_game_death(
+                crash = self._report_game_death(
                     game, profile_id, game_directory, outcome, detail, started=False
                 )
             except Exception:  # noqa: BLE001 -- the Play button must still hear back
@@ -1313,8 +1837,8 @@ class Api:
                 while game.is_running():
                     time.sleep(2.0)
             _close_game_log(game)
-            self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
-            self._offer_crash_report(report)
+            self._game_exited(game, profile_id)
+            self._offer_help(crash)
 
         threading.Thread(target=run, daemon=True, name="maestro-play-watch").start()
 
@@ -1328,19 +1852,19 @@ class Api:
         def run() -> None:
             while game.is_running():
                 time.sleep(2.0)
-            report = None
+            crash: Optional[dict] = None
             try:
                 code = game.process.poll()
                 if code != 0 or launch.find_crash_report(game_directory, game.started_at):
-                    report = self._report_game_death(
+                    crash = self._report_game_death(
                         game, profile_id, game_directory, "exited", str(code), started=True
                     )
             except Exception:  # noqa: BLE001 -- the Play button must still hear back
                 LOG.exception("Reporting how %s exited failed", profile_id)
             # The launcher's copy of the log handle; the game had its own.
             _close_game_log(game)
-            self._push("play", "onExited", {"profile": profile_id, "pid": game.pid})
-            self._offer_crash_report(report)
+            self._game_exited(game, profile_id)
+            self._offer_help(crash)
 
         threading.Thread(target=run, daemon=True, name="maestro-play-watch").start()
 
@@ -1352,9 +1876,9 @@ class Api:
         outcome: str,
         detail: Optional[str],
         started: bool,
-    ) -> Optional[Path]:
-        """Put why the game died in the status line, as an error. Returns the
-        crash report it found, if any.
+    ) -> dict:
+        """Put why the game died in the status line, as an error. Returns
+        ``{"message": str, "report": Optional[Path]}`` for the help card.
 
         ``detail`` is the report path the log named (``outcome="crashed"``)
         or the exit code (``"exited"``). A game that exits without logging
@@ -1367,8 +1891,9 @@ class Api:
             )
         except Exception:  # noqa: BLE001 -- saying something beats saying nothing
             LOG.exception("Describing how %s stopped failed", profile_id)
-            self._failed(f"Minecraft {profile_id} stopped. Log: {game.log_path}")
-            return None
+            message = f"Minecraft {profile_id} stopped. Log: {game.log_path}"
+            self._failed(message)
+            return {"message": message, "report": None}
 
     def _describe_game_death(
         self,
@@ -1378,7 +1903,7 @@ class Api:
         outcome: str,
         detail: Optional[str],
         started: bool,
-    ) -> Optional[Path]:
+    ) -> dict:
         report: Optional[Path] = None
         if outcome == "crashed" and detail and Path(detail).is_file():
             report = Path(detail)
@@ -1390,41 +1915,46 @@ class Api:
             reason = launch.summarize_crash_report(report)
             because = f": {reason}" if reason else ""
             because += "" if because.endswith(".") else "."
-            self._failed(f"Minecraft {profile_id} crashed{when}{because} Crash report: {report}")
+            message = f"Minecraft {profile_id} crashed{when}{because} Crash report: {report}"
         elif outcome == "crashed":
-            self._failed(f"Minecraft {profile_id} crashed{when}. Log: {game.log_path}")
+            message = f"Minecraft {profile_id} crashed{when}. Log: {game.log_path}"
         elif started:
-            self._failed(
+            message = (
                 f"Minecraft {profile_id} closed unexpectedly (exit code {detail}). "
                 f"Log: {game.log_path}"
             )
         else:
-            self._failed(
+            message = (
                 f"Minecraft {profile_id} exited before reaching the main menu "
                 f"(exit code {detail}). Log: {game.log_path}"
             )
-        return report
+        self._failed(message)
+        return {"message": message, "report": report}
 
-    def _offer_crash_report(self, report: Optional[Path]) -> None:
-        """Ask whether to open the crash report, and open it if so. Blocks
-        until answered, so never call it while holding the busy flag."""
-        if report is None or self._window is None:
+    def _offer_help(self, crash: Optional[dict]) -> None:
+        """Show the crash card: what happened, "Copy logs for help" and, when
+        there is one, "Open crash report". Nothing when the game was quit."""
+        if crash is None:
             return
+        report = crash.get("report")
+        self._crash_report = report
+        self._push(
+            "play",
+            "onCrashed",
+            {"message": crash.get("message") or "Minecraft stopped unexpectedly.", "hasReport": report is not None},
+        )
+
+    def open_crash_report(self) -> dict:
+        """Open the last crash report the launcher found, and only that."""
+        report = self._crash_report
+        if report is None or not report.is_file():
+            return {"ok": False, "error": "That crash report is not there any more."}
         try:
-            wanted = bool(
-                dialogs.confirm(
-                    self._window, "Minecraft crashed", f"Open the crash report?\n\n{report}"
-                )
-            )
-        except Exception:  # noqa: BLE001 -- the path is already in the status line
-            LOG.exception("Crash report dialog failed")
-            return
-        if wanted:
-            try:
-                _open_path(report)
-            except OSError:
-                LOG.exception("Could not open %s", report)
-                self._failed(f"Could not open the crash report: {report}")
+            _open_path(report)
+        except OSError as exc:
+            LOG.exception("Could not open %s", report)
+            return {"ok": False, "error": f"Could not open the crash report ({exc}). It is at {report}"}
+        return {"ok": True}
 
     def focus_game(self) -> dict:
         """Bring the running game's window to the front, best-effort.
@@ -1517,7 +2047,9 @@ class Api:
             shown += f"\n  ... and {len(affected) - 8} more"
         return shown
 
-    def _confirm_world_state(self, profile_id: str, directory: Path) -> bool:
+    def _confirm_world_state(
+        self, profile_id: str, directory: Path, saves: Optional[Path] = None
+    ) -> bool:
         """Warn once about what this version will do to the shared worlds.
 
         Sharing saves across versions means a launch reaches worlds a
@@ -1530,13 +2062,14 @@ class Api:
         have said OK to everything: a Cancel means the warning was heeded,
         and the next Play for that version warns again.
         """
-        key = (str(directory), profile_id)
+        key = (str(saves or directory), profile_id)
         if key in self._world_warned:
             return True
 
         try:
             base = installer.base_game_version(profile_id, directory)
-            saves = installer.shared_data_directory(directory) / "saves"
+            if saves is None:
+                saves = installer.shared_data_directory(directory) / "saves"
             upgrading = worlds.worlds_needing_upgrade(saves, base, directory)
             hidden = worlds.worlds_too_new(saves, base, directory)
         except Exception:  # noqa: BLE001 -- a warning must never stop a launch
@@ -1816,9 +2349,11 @@ class Api:
         Vanilla loads no mods, so selecting it offers none -- and clears the
         selection here, so a re-check already in flight does not ask either.
         """
-        self._selected_version = version if version and variant != "vanilla" else None
+        # Packs bring their own mods: nothing of ours was skipped in them.
+        no_offer = not version or variant == "vanilla" or _is_pack(variant)
+        self._selected_version = None if no_offer else version
         self._selected_variant = variant
-        if not version or variant == "vanilla":
+        if no_offer:
             return {"ok": True}
         if variant not in VARIANTS:
             return {"ok": False, "error": f"unknown variant: {variant}"}
@@ -1926,13 +2461,19 @@ class Api:
         would just fail, and an empty mods/ is exactly what installing
         something into this version would create anyway.
         """
-        if not version:
+        if not version and not _is_pack(variant):
             return {"ok": False, "error": "no version selected"}
-        if variant not in VARIANTS:
+        if not _known_variant(variant):
             return {"ok": False, "error": f"unknown variant: {variant}"}
         directory = self._directory
-        self._run_migration(directory, version)
-        instance = installer.variant_instance(version, variant, directory)
+        if _is_pack(variant):
+            try:
+                instance = self._find_pack(variant, directory).directory
+            except LaunchError as exc:
+                return {"ok": False, "error": str(exc)}
+        else:
+            self._run_migration(directory, version)
+            instance = installer.variant_instance(version, variant, directory)
         if variant == "optimized":
             try:
                 installer.mark_optimized_instance(instance, version, "install")
@@ -2007,7 +2548,7 @@ class Api:
     ) -> dict:
         if not version:
             return {"ok": False, "error": "no version selected"}
-        if variant not in VARIANTS:
+        if not _known_variant(variant):
             return {"ok": False, "error": f"unknown variant: {variant}"}
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
@@ -2021,6 +2562,8 @@ class Api:
 
     def _content_instance(self, version: str, variant: str, directory: Path) -> Path:
         """Where Content installs for the selected variant, migrated first."""
+        if _is_pack(variant):
+            return self._find_pack(variant, directory).directory
         self._migrate_for(version, directory)
         instance = installer.variant_instance(version, variant, directory)
         if variant == "optimized":
@@ -2097,7 +2640,7 @@ class Api:
             return {"ok": False, "error": "no version selected"}
         if not paths:
             return {"ok": False, "error": "no files given"}
-        if variant not in VARIANTS:
+        if not _known_variant(variant):
             return {"ok": False, "error": f"unknown variant: {variant}"}
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
@@ -2164,6 +2707,427 @@ class Api:
         paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
         if paths:
             self._push("content", "onFilesDropped", {"paths": paths})
+
+    # -- repair ---------------------------------------------------------------
+
+    def _repair_target(self, version: str, variant: str, directory: Path) -> tuple[str, str, Path]:
+        """(version id, plain variant, instance folder) for a selection."""
+        if _is_pack(variant):
+            pack = self._find_pack(variant, directory)
+            return (
+                pack.version_id_to_launch,
+                "fabric" if pack.loader_version else "vanilla",
+                pack.directory,
+            )
+        return version, variant, installer.variant_instance(version, variant, directory)
+
+    def repair_game(self, version: str, variant: str) -> dict:
+        """Re-check and re-download one version + variant's game files, Java
+        and mods. Worlds, settings and screenshots are never touched."""
+        if not _known_variant(variant):
+            return {"ok": False, "error": f"unknown variant: {variant}"}
+        if not version and not _is_pack(variant):
+            return {"ok": False, "error": "Pick a version first, then click Repair again."}
+        directory = self._directory
+        try:
+            if not _is_pack(variant):
+                line = self._run_migration(directory, version)
+                if line:
+                    self._notice(line)
+            version_id, plain_variant, instance = self._repair_target(version, variant, directory)
+        except LaunchError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 -- e.g. a folder that cannot be read
+            LOG.exception("Could not work out what to repair for %s/%s", version, variant)
+            return {"ok": False, "error": f"Could not find that version's files: {exc}"}
+        if self._instance_running(instance):
+            return {"ok": False, "error": "Close Minecraft first, then click Repair again."}
+        if not self._claim():
+            return {
+                "ok": False,
+                "error": "Something else is still running. Wait for it to finish, then click Repair again.",
+            }
+        cancel = threading.Event()
+        self._repair_cancel = cancel
+        self._push("repair", "onStarted", {"version": version, "variant": variant})
+        threading.Thread(
+            target=self._repair_worker,
+            args=(version_id, plain_variant, instance, directory, cancel),
+            daemon=True,
+            name="maestro-repair",
+        ).start()
+        return {"ok": True}
+
+    def cancel_repair(self) -> dict:
+        cancel = self._repair_cancel
+        if cancel is None:
+            return {"ok": False, "error": "No repair is running."}
+        cancel.set()
+        self._status("Cancelling the repair after the current file...")
+        return {"ok": True}
+
+    def _repair_worker(
+        self,
+        version_id: str,
+        variant: str,
+        instance: Path,
+        directory: Path,
+        cancel: threading.Event,
+    ) -> None:
+        self._status(f"Checking the files of {version_id}...")
+        try:
+            summary = repair.repair_instance(
+                directory,
+                version_id,
+                variant,
+                instance,
+                on_progress=self._reporter(),
+                cancel_event=cancel,
+            )
+        except repair.RepairCancelled:
+            self._result("Repair cancelled. Anything already fixed stays fixed.")
+        except repair.RepairError as exc:
+            self._failed(str(exc))
+        except Exception as exc:  # noqa: BLE001 -- the launcher must not stay locked
+            LOG.exception("Repairing %s failed unexpectedly", version_id)
+            self._failed(
+                f"The repair stopped unexpectedly ({exc}). Click Repair again; if it keeps "
+                "happening, click Copy logs for help in Settings and send the file to whoever helps you."
+            )
+        else:
+            sections = []
+            if summary.mods_repaired:
+                sections.append({"heading": "Mods downloaded again", "items": list(summary.mods_repaired)})
+            if summary.mods_unrepairable:
+                sections.append(
+                    {"heading": "Damaged mods that need you", "items": list(summary.mods_unrepairable)}
+                )
+            if summary.notes:
+                sections.append({"heading": "Notes", "items": list(summary.notes)})
+            self._show_report("Repair finished", summary.text, sections)
+            if summary.ready:
+                self._result(summary.text)
+            else:
+                self._notice(summary.text)
+        finally:
+            self._repair_cancel = None
+            self._push("repair", "onFinished", {})
+            self._release()
+
+    # -- copy logs for help ---------------------------------------------------
+
+    def _known_tokens(self, directory: Path) -> list[str]:
+        """Every login secret this launcher knows of, for the bundle's redaction."""
+        found: list[str] = list(getattr(self, "_launch_tokens", ()))
+        account = self._account
+        if account is not None:
+            found += [account.access_token, account.refresh_token]
+        try:
+            for entry in accounts.list_accounts(directory):
+                try:
+                    found.append(accounts.load_token(directory, entry.uuid))
+                except AuthError:
+                    continue
+        except AuthError:
+            LOG.warning("Could not read the saved accounts for redaction; the patterns still apply.")
+        return [token for token in dict.fromkeys(found) if token and token != OFFLINE_ACCESS_TOKEN]
+
+    def copy_logs(
+        self,
+        version: Optional[str] = None,
+        variant: Optional[str] = None,
+        memory_mb: Optional[int] = None,
+    ) -> dict:
+        """Save a redacted support bundle and put the file on the clipboard.
+
+        With no version, describes the last launch (the crash card's case);
+        Settings and About pass the current selection. Not a job: it must work
+        while the game runs, and right after it crashed.
+        """
+        if self._copying:
+            return {"ok": False, "error": "Still saving the last one -- give it a moment."}
+        context: dict
+        if version or _is_pack(variant):
+            if not _known_variant(variant):
+                return {"ok": False, "error": f"unknown variant: {variant}"}
+            context = {"selection": (version or "", variant)}
+        elif self._last_launch is not None:
+            context = dict(self._last_launch)
+        else:
+            return {"ok": False, "error": "Pick a version first, then click Copy logs again."}
+        try:
+            memory = int(memory_mb) if memory_mb else int(context.get("memoryMb") or launch.DEFAULT_MEMORY_MB)
+        except (TypeError, ValueError):
+            memory = launch.DEFAULT_MEMORY_MB
+        self._copying = True
+        threading.Thread(
+            target=self._copy_logs_worker, args=(context, memory), daemon=True, name="maestro-logs"
+        ).start()
+        return {"ok": True}
+
+    def _copy_logs_worker(self, context: dict, memory_mb: int) -> None:
+        directory = self._directory
+        try:
+            self._push("support", "onSaving", {})
+            if "selection" in context:
+                version, variant = context["selection"]
+                if _is_pack(variant):
+                    version_id, plain_variant, instance = self._repair_target(version, variant, directory)
+                else:
+                    plain_variant = variant
+                    version_id = preflight.find_profile_id(version, variant, directory) or version
+                    instance = installer.variant_instance(version, variant, directory)
+            else:
+                version_id = context["version"]
+                plain_variant = context["variant"]
+                instance = Path(context["gameDirectory"])
+            try:
+                java_path = installer.find_java_executable(directory, version_id)
+            except Exception:  # noqa: BLE001 -- the bundle says "not found" instead
+                LOG.exception("Looking for Java for the support bundle failed")
+                java_path = None
+            path = logbundle.write_bundle(
+                support_dir(),
+                directory,
+                instance,
+                version_id,
+                plain_variant,
+                memory_mb,
+                data_dir() / "launcher.log",
+                java_path,
+                account_tokens=self._known_tokens(directory),
+            )
+        except logbundle.LogBundleError as exc:
+            self._push("support", "onFailed", {"message": str(exc)})
+            self._failed(str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001 -- the page must never see a traceback
+            LOG.exception("Writing the support bundle failed")
+            message = f"Could not save the support file ({exc}). Try again in a moment."
+            self._push("support", "onFailed", {"message": message})
+            self._failed(message)
+            return
+        finally:
+            self._copying = False
+
+        self._last_bundle = path
+        tail = "Login tokens were removed automatically."
+        if copy_file_to_clipboard(path):
+            copied = "file"
+            message = f"Saved and copied -- paste it into Discord. {tail}"
+        elif copy_text_to_clipboard(str(path)):
+            copied = "path"
+            message = (
+                "Saved, but Windows would not take the file itself, so its location was "
+                "copied instead. Click Open folder and drag the file into Discord. " + tail
+            )
+        else:
+            copied = None
+            message = (
+                f"Saved as {path.name}, but nothing could be copied to the clipboard. "
+                "Click Open folder and drag the file into Discord. " + tail
+            )
+        LOG.info("Support bundle saved to %s (clipboard: %s)", path, copied)
+        self._push("support", "onSaved", {"message": message, "copied": copied, "fileName": path.name})
+
+    def open_support_folder(self) -> dict:
+        """Show the last support bundle in Explorer, selected."""
+        path = self._last_bundle
+        if path is None or not path.is_file():
+            return {"ok": False, "error": "The support file is not there any more. Click Copy logs again."}
+        try:
+            _reveal_in_explorer(path)
+        except OSError as exc:
+            return {"ok": False, "error": f"Could not open Explorer ({exc}). The file is {path}"}
+        return {"ok": True}
+
+    # -- skins ----------------------------------------------------------------
+
+    def _renew_for(self, uuid: str) -> Account:
+        """A fresh login for ``uuid``, kept as the live session if it still is."""
+        client_id = _client_id()
+        if client_id is None:
+            raise AuthError("There is no Azure client ID to renew the login with. See PLAN.md M0.")
+        fresh = accounts.ensure_fresh(client_id, self._directory, uuid)
+        with self._folder_lock:
+            if self._account is not None and self._account.uuid == uuid:
+                self._account = fresh
+                self._account_obtained = time.monotonic()
+        return fresh
+
+    def _live_token(self, uuid: str) -> str:
+        account = self._account
+        if (
+            account is not None
+            and account.uuid == uuid
+            and account.access_token
+            and account.access_token != OFFLINE_ACCESS_TOKEN
+        ):
+            obtained = self._account_obtained
+            if obtained is None or time.monotonic() - obtained <= ACCESS_TOKEN_MAX_AGE_S:
+                return account.access_token
+        return self._renew_for(uuid).access_token
+
+    def get_skin(self) -> dict:
+        """Load the active account's skin and cape for the Skin panel."""
+        account = self._account
+        if account is None:
+            return {"ok": False, "error": "Sign in first to see your skin."}
+        threading.Thread(
+            target=self._skin_worker, args=(account.uuid, account.username), daemon=True, name="maestro-skin"
+        ).start()
+        return {"ok": True}
+
+    def _skin_worker(self, uuid: str, username: str) -> None:
+        try:
+            self._push("skins", "onProfile", self._load_skin(uuid, username))
+        except Exception as exc:  # noqa: BLE001 -- the page must never see a traceback
+            LOG.exception("Loading the skin failed unexpectedly")
+            self._push("skins", "onError", f"Could not load your skin ({exc}). Close the panel and try again.")
+        self._push_accounts(self._directory)
+
+    def _load_skin(self, uuid: str, username: str) -> dict:
+        cache = skins_cache_dir()
+
+        def cached(note: str) -> dict:
+            png = skins.load_cached_skin(cache, uuid)
+            cape = skins.load_cached_skin(cache / "capes", uuid)
+            if png is None:
+                note += " There is no copy of your skin saved on this PC yet."
+            return {
+                "uuid": uuid,
+                "username": username,
+                "variant": None,
+                "skin": _png_data_url(png),
+                "cape": _png_data_url(cape),
+                "offline": True,
+                "note": note,
+            }
+
+        offline_note = "You're offline, so this is the copy saved on this PC."
+        try:
+            token = self._live_token(uuid)
+            try:
+                profile = skins.get_profile(token)
+            except skins.SkinAuthExpired:
+                profile = skins.get_profile(self._renew_for(uuid).access_token)
+        except AccountNeedsSignIn as exc:
+            return {**cached(f"{exc} Click your name at the top right to sign in again."), "offline": False}
+        except skins.SkinOffline:
+            return cached(offline_note)
+        except AuthError as exc:
+            if _is_network_failure(exc):
+                return cached(offline_note)
+            raise_message = str(exc)
+            return {**cached(raise_message), "offline": False}
+
+        skin_png: Optional[bytes] = None
+        note: Optional[str] = None
+        if profile.active_skin_url:
+            try:
+                skin_png = skins.fetch_skin_png(profile.active_skin_url, cache, uuid)
+            except skins.SkinError as exc:
+                note = f"Could not download your skin image: {exc}"
+        else:
+            note = "You are using Minecraft's default skin."
+        cape_png: Optional[bytes] = None
+        if profile.active_cape_url:
+            try:
+                cape_png = skins.fetch_skin_png(profile.active_cape_url, cache / "capes", uuid)
+            except skins.SkinError:
+                LOG.warning("Could not download the cape for %s", profile.name)
+        return {
+            "uuid": uuid,
+            "username": profile.name or username,
+            "variant": (profile.active_variant or "CLASSIC").lower(),
+            "skin": _png_data_url(skin_png),
+            "cape": _png_data_url(cape_png),
+            "offline": False,
+            "note": note,
+        }
+
+    def pick_skin_file(self) -> dict:
+        """Choose a skin PNG, check it, and hand back a preview. Nothing is
+        uploaded until Upload; the picked bytes stay here, not in the page."""
+        if self._window is None:
+            return {"ok": False, "error": "window not ready"}
+        try:
+            selection = self._window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=False,
+                file_types=("Minecraft skins (*.png)",),
+            )
+        except Exception as exc:  # noqa: BLE001 -- native dialog can fail for reasons outside our control
+            return {"ok": False, "error": f"Could not open the file picker: {exc}"}
+        if not selection:
+            return {"ok": False, "cancelled": True}
+        path = Path(selection[0])
+        try:
+            width, height = skins.validate_skin_png(path)
+            data = path.read_bytes()
+            skins.validate_skin_png(data)
+        except skins.InvalidSkin as exc:
+            return {"ok": False, "error": f"{exc} Pick another file."}
+        except OSError as exc:
+            return {"ok": False, "error": f"Could not read {path.name} ({exc.strerror or exc}). Pick another file."}
+        self._pending_skin = data
+        return {"ok": True, "name": path.name, "width": width, "height": height, "dataUrl": _png_data_url(data)}
+
+    def upload_skin(self, variant: str) -> dict:
+        """Upload the picked skin to the active account as Classic or Slim."""
+        if variant not in skins.VARIANTS:
+            return {"ok": False, "error": 'Pick a model first: "Classic" or "Slim".'}
+        png = self._pending_skin
+        if png is None:
+            return {"ok": False, "error": "Choose a skin file first."}
+        account = self._account
+        if account is None:
+            return {"ok": False, "error": "Sign in first, then upload the skin."}
+        if not self._claim():
+            return {"ok": False, "error": "Something else is still running. Wait for it, then click Upload again."}
+        threading.Thread(
+            target=self._upload_skin_worker,
+            args=(account.uuid, account.username, png, variant),
+            daemon=True,
+            name="maestro-skin-upload",
+        ).start()
+        return {"ok": True}
+
+    def _upload_skin_worker(self, uuid: str, username: str, png: bytes, variant: str) -> None:
+        self._status("Uploading your skin to Minecraft...")
+        try:
+            skins.upload_skin_with_refresh(
+                lambda: self._live_token(uuid),
+                lambda: self._renew_for(uuid).access_token,
+                png,
+                variant,
+            )
+        except Exception as exc:  # noqa: BLE001 -- sorted into plain words below
+            message = self._skin_error(exc)
+            self._push("skins", "onUploadFailed", message)
+            self._failed(message)
+            self._release()
+            return
+        self._pending_skin = None
+        self._result("Skin changed. It can take a minute to show up in game and for other players.")
+        self._release()
+        self._push("skins", "onUploaded", {})
+        self._skin_worker(uuid, username)
+
+    @staticmethod
+    def _skin_error(exc: BaseException) -> str:
+        if isinstance(exc, skins.SkinRateLimited):
+            return "Minecraft says too many skin changes. Wait a minute, then click Upload again."
+        if isinstance(exc, skins.InvalidSkin):
+            return f"{exc} Choose another file."
+        if isinstance(exc, skins.SkinOffline) or (isinstance(exc, AuthError) and _is_network_failure(exc)):
+            return "You're offline, so the skin could not be uploaded. Connect to the internet and click Upload again."
+        if isinstance(exc, AccountNeedsSignIn):
+            return f"{exc} Click your name at the top right to sign in again, then upload."
+        if isinstance(exc, AuthError):
+            return f"The skin could not be uploaded: {exc}"
+        LOG.error("Uploading the skin failed unexpectedly: %r", exc)
+        return f"The skin could not be uploaded ({exc}). Try again in a moment."
 
     # -- about ----------------------------------------------------------------
 

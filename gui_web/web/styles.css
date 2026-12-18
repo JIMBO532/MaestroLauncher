@@ -1512,3 +1512,436 @@ html, body {
   .account:active, .rail__item:active { transform: none; }
   .version:active { transform: translateY(-50%); }
 }
+
+/* ======================================================= M9: accounts, skins,
+   pre-flight, repair, copy logs. Same treatments as the panels above: the
+   near-black card, the hairline border, 8-14px radii, white/grey text, blue
+   only for the one primary action, green only for state. */
+
+/* --------------------------------------------------------- account faces */
+
+/* The active account's face, cropped from its own skin. Texels stay square. */
+.skin__face {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.skin__face[hidden] { display: none; }
+
+.account-panel { min-width: 250px; }
+
+.account-panel__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-panel__empty {
+  padding: 6px 12px 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.account-panel__rule {
+  height: 1px;
+  margin: 6px 4px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.account-panel__item[hidden] { display: none; }
+
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+  transition: background-color var(--base) var(--ease);
+}
+
+.account-row:hover { background-color: rgba(255, 255, 255, 0.06); }
+
+.account-row__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-row__main:active { transform: scale(0.99); }
+
+.account-row__head {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #6b4b34;   /* the generic head's hair, until a face is drawn */
+}
+
+.account-row__head canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.account-row__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-row__name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-row__state {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.account-row__state:empty { display: none; }
+
+.account-row[data-needs-sign-in="true"] .account-row__state { color: #ff9c8f; }
+
+/* The tick is state (this is the account Play uses), so it is green. */
+.account-row__tick {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--green);
+  opacity: 0;
+}
+
+.account-row[data-active="true"] .account-row__tick { opacity: 1; }
+
+.account-row__remove {
+  flex: none;
+  margin-right: 6px;
+  padding: 6px 8px;
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--base) var(--ease), color var(--base) var(--ease),
+    background-color var(--base) var(--ease);
+}
+
+.account-row:hover .account-row__remove,
+.account-row__remove:focus-visible { opacity: 1; }
+.account-row__remove:hover { color: var(--fg); background-color: rgba(255, 255, 255, 0.08); }
+
+/* ------------------------------------------------------------ skin panel */
+
+/* Beside the rail like About and Settings, but starting below the account
+   button it opens from, so the name and face stay in view. */
+.skins-panel {
+  position: absolute;
+  top: clamp(84px, 11vh, 118px);
+  bottom: var(--dock-clearance, 220px);
+  margin: auto 0;
+  height: fit-content;
+  max-height: calc(100vh - var(--dock-clearance, 220px) - 24px);
+  overflow-y: auto;
+  right: calc(var(--edge) + 64px + 14px);
+  width: 340px;
+  padding: 20px 20px 16px;
+  background: rgba(10, 10, 10, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5);
+}
+
+.skins-panel[hidden] { display: none; }
+
+.skins-panel__title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--fg);
+}
+
+.skins-panel__who {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.skins-panel__stage {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  margin: 14px 0 6px;
+  padding: 14px 0 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.skins-panel__view {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.skins-panel__canvas {
+  width: 96px;
+  height: 192px;
+  image-rendering: pixelated;
+}
+
+.skins-panel__view figcaption {
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.skins-panel__meta {
+  min-height: 15px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.skins-panel__note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #ff9c8f;
+}
+
+.skins-panel__note[hidden] { display: none; }
+
+.skins-panel__change {
+  margin-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.skins-panel__change .settings-panel__section-label { padding-left: 0; padding-right: 0; }
+
+.skins-panel__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.skins-panel__file {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.skins-panel__pending { margin-top: 12px; }
+.skins-panel__pending[hidden] { display: none; }
+
+.skins-panel__models {
+  display: flex;
+  gap: 4px;
+}
+
+/* The same segmented picker as Content's type tabs. */
+.skins-panel__model {
+  flex: 1 1 0;
+  padding: 8px 6px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color var(--base) var(--ease), color var(--base) var(--ease);
+}
+
+.skins-panel__model:hover { color: var(--fg); }
+
+.skins-panel__model[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--fg);
+}
+
+.skins-panel__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* Uploading is this panel's install: the one blue button. */
+.skins-panel__upload {
+  padding: 9px 18px;
+  background: var(--blue);
+  border: 0;
+  border-radius: 9px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color var(--base) var(--ease), transform var(--fast) var(--ease);
+}
+
+.skins-panel__upload:hover { background: var(--blue-lift); transform: translateY(-1px); }
+.skins-panel__upload:active { transform: scale(0.97); }
+
+/* ------------------------------------------- dialogs: actions + checklist */
+
+.report__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.report__actions .report__close { margin-top: 0; align-self: auto; }
+
+.report__spacer { flex: 1 1 auto; }
+
+.report__hint {
+  flex: none;
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.report__actions [hidden] { display: none; }
+
+#crash .report__summary { overflow-wrap: anywhere; user-select: text; }
+
+.checklist {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.checklist__item {
+  display: flex;
+  gap: 12px;
+  padding: 10px 4px;
+}
+
+.checklist__item + .checklist__item { border-top: 1px solid rgba(255, 255, 255, 0.08); }
+
+.checklist__icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--bg);
+  background: var(--muted);
+}
+
+/* Passing is state, so it is green; the two problem tones match the error
+   text used everywhere else, with amber for "worth fixing". */
+.checklist__item[data-status="ok"] .checklist__icon { background: var(--green); }
+.checklist__item[data-status="warn"] .checklist__icon { background: #f0b45a; }
+.checklist__item[data-status="block"] .checklist__icon { background: #ff9c8f; }
+
+.checklist__text { min-width: 0; }
+
+.checklist__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.checklist__verdict {
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.checklist__item[data-status="warn"] .checklist__verdict { color: #f0b45a; }
+.checklist__item[data-status="block"] .checklist__verdict { color: #ff9c8f; }
+
+.checklist__detail {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------- job: cancel (repair) */
+
+.job-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.job-cancel {
+  flex: none;
+  padding: 5px 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color var(--base) var(--ease), border-color var(--base) var(--ease);
+}
+
+.job-cancel:hover { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.3); }
+.job-cancel[hidden] { display: none; }
+.version-menu__option[hidden] { display: none; }

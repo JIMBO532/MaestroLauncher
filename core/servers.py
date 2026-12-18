@@ -30,6 +30,7 @@ import re
 import socket
 import struct
 import tempfile
+import functools
 import threading
 import time
 import uuid as uuid_module
@@ -37,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence, Union
+from typing import Callable, Any, Iterable, Optional, Sequence, Union
 
 DEFAULT_PORT = 25565
 SERVERS_FILENAME = "servers.json"
@@ -349,6 +350,14 @@ def _set_aside(path: Path, label: str) -> Path:
 
 
 def _copy_aside(path: Path, data: bytes, label: str) -> None:
+    # load_servers() runs on every list, ping and import scan; without this a
+    # damaged entry left a fresh identical backup behind every single time.
+    for existing in path.parent.glob(f"{path.name}.{label}-*"):
+        try:
+            if existing.is_file() and existing.read_bytes() == data:
+                return
+        except OSError:
+            continue
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     for attempt in range(100):
         suffix = f".{label}-{stamp}" + (f"-{attempt}" if attempt else "")
@@ -476,6 +485,20 @@ def save_servers(data_directory: Path | str, servers: Sequence[ServerEntry]) -> 
         ) from exc
 
 
+# add/update/remove/move read the file, change it and write it back. Two of them
+# at once (a quick double click) would otherwise lose one change.
+_STORE_LOCK = threading.RLock()
+
+
+def _locked(function: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with _STORE_LOCK:
+            return function(*args, **kwargs)
+
+    return wrapper
+
+
 def _index_of(servers: Sequence[ServerEntry], server_id: str) -> int:
     for index, entry in enumerate(servers):
         if entry.id == server_id:
@@ -489,6 +512,7 @@ def get_server(data_directory: Path | str, server_id: str) -> ServerEntry:
     return servers[_index_of(servers, server_id)]
 
 
+@_locked
 def add_server(
     data_directory: Path | str,
     name: str,
@@ -508,6 +532,7 @@ def add_server(
 _UPDATABLE = ("name", "host", "port", "version", "variant")
 
 
+@_locked
 def update_server(data_directory: Path | str, server_id: str, **changes: Any) -> ServerEntry:
     """Change some of a saved server's fields (name, host, port, version,
     variant). Returns the updated entry."""
@@ -530,6 +555,7 @@ def update_server(data_directory: Path | str, server_id: str, **changes: Any) ->
     return updated
 
 
+@_locked
 def remove_server(data_directory: Path | str, server_id: str) -> None:
     """Delete a saved server from the list."""
     servers = load_servers(data_directory)
@@ -537,6 +563,7 @@ def remove_server(data_directory: Path | str, server_id: str) -> None:
     save_servers(data_directory, servers)
 
 
+@_locked
 def move_server(data_directory: Path | str, server_id: str, new_index: int) -> list[ServerEntry]:
     """Move a saved server to position ``new_index`` (clamped to the list).
     Returns the reordered list."""

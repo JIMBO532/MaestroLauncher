@@ -10,6 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@200;300;400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="extra.css">
 </head>
 <body>
 
@@ -44,14 +45,77 @@
           <rect x="2" y="4" width="1" height="1" fill="#3b5a9b"></rect>
           <rect x="5" y="4" width="1" height="1" fill="#3b5a9b"></rect>
         </svg>
+        <!-- The active account's own face, cropped from its cached skin by
+             app.js. Hidden until there is one; the generic head stands in. -->
+        <canvas class="skin__face" id="account-face" width="8" height="8" hidden></canvas>
       </span>
     </button>
 
-    <!-- Only shown once signed in: signed out, the button itself is the
-         sign-in action and a menu holding one item would be in the way. -->
-    <div class="account-panel" id="account-panel" role="menu" aria-label="Account" hidden>
-      <div class="account-panel__name" id="account-panel-name"></div>
-      <button class="account-panel__item" id="account-sign-out" type="button" role="menuitem">Sign out</button>
+    <!-- Every saved account, the active one ticked. Signed out with no
+         saved accounts, the button itself is the sign-in action instead. -->
+    <div class="account-panel" id="account-panel" role="menu" aria-label="Accounts" hidden>
+      <div class="account-panel__name">Accounts</div>
+      <div class="account-panel__list" id="account-list"></div>
+      <div class="account-panel__rule" aria-hidden="true"></div>
+      <button class="account-panel__item" id="account-skin" type="button" role="menuitem">Skin&hellip;</button>
+      <button class="account-panel__item" id="account-add" type="button" role="menuitem">Add account</button>
+    </div>
+
+    <template id="account-row-template">
+      <div class="account-row">
+        <button class="account-row__main" type="button" role="menuitemradio" aria-checked="false">
+          <span class="account-row__head">
+            <canvas width="8" height="8"></canvas>
+          </span>
+          <span class="account-row__text">
+            <span class="account-row__name"></span>
+            <span class="account-row__state"></span>
+          </span>
+          <svg class="account-row__tick" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="5 13 10 18 19 7"></polyline>
+          </svg>
+        </button>
+        <button class="account-row__remove" type="button">Remove</button>
+      </div>
+    </template>
+  </div>
+
+  <!-- The active account's skin, front and back, drawn pixel for pixel from
+       the PNG by app.js; and the way to change it. Opened from the account
+       panel, since a skin belongs to an account rather than to the launcher. -->
+  <div class="skins-panel" id="skins-panel" role="dialog" aria-label="Skin" hidden>
+    <div class="skins-panel__title">Skin</div>
+    <div class="skins-panel__who" id="skins-who"></div>
+    <div class="skins-panel__stage">
+      <figure class="skins-panel__view">
+        <canvas class="skins-panel__canvas" id="skin-front" width="160" height="320"></canvas>
+        <figcaption>Front</figcaption>
+      </figure>
+      <figure class="skins-panel__view">
+        <canvas class="skins-panel__canvas" id="skin-back" width="160" height="320"></canvas>
+        <figcaption>Back</figcaption>
+      </figure>
+    </div>
+    <div class="skins-panel__meta" id="skins-meta"></div>
+    <p class="skins-panel__note" id="skins-note" hidden></p>
+
+    <div class="skins-panel__change">
+      <div class="settings-panel__section-label">Change skin</div>
+      <div class="skins-panel__row">
+        <button class="settings-panel__mini-button" id="skin-choose" type="button">Choose file&hellip;</button>
+        <span class="skins-panel__file" id="skin-file"></span>
+      </div>
+      <div class="skins-panel__pending" id="skin-pending" hidden>
+        <div class="skins-panel__models" role="radiogroup" aria-label="Arm width">
+          <button class="skins-panel__model" type="button" role="radio" data-model="classic" aria-checked="true">Classic</button>
+          <button class="skins-panel__model" type="button" role="radio" data-model="slim" aria-checked="false">Slim</button>
+        </div>
+        <div class="skins-panel__actions">
+          <button class="settings-panel__mini-button" id="skin-discard" type="button">Cancel</button>
+          <button class="skins-panel__upload" id="skin-upload" type="button">Upload</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -104,6 +168,9 @@
     </div>
     <button class="settings-panel__mini-button about-panel__check" id="about-check-update" type="button">
       Check for updates
+    </button>
+    <button class="settings-panel__mini-button about-panel__check" id="about-copy-logs" type="button" data-action="copy-logs">
+      Copy logs for help
     </button>
     <p class="about-panel__notice">Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
     <p class="about-panel__notice">Minecraft is a trademark of Mojang Studios. Game files come from Mojang; mods and packs come from Modrinth.</p>
@@ -192,6 +259,12 @@
       <div class="settings-panel__section">
         <button class="settings-panel__item" id="open-instance-folder" type="button" role="menuitem" data-action="open-instance-folder">Open instance folder</button>
       </div>
+
+      <div class="settings-panel__section">
+        <div class="settings-panel__section-label">Troubleshooting</div>
+        <button class="settings-panel__item" id="repair-game" type="button" role="menuitem" data-action="repair">Repair game files</button>
+        <button class="settings-panel__item" id="settings-copy-logs" type="button" role="menuitem" data-action="copy-logs">Copy logs for help</button>
+      </div>
     </div>
   </div>
   <input type="file" id="background-file-input" accept="image/png,image/jpeg" hidden>
@@ -205,6 +278,53 @@
       <p class="report__summary" id="report-summary"></p>
       <div class="report__body" id="report-body"></div>
       <button class="report__close" id="report-close" type="button">Close</button>
+    </div>
+  </div>
+
+  <!-- Pre-flight: shown only when Play found something. Each check with its
+       verdict; the fix buttons appear for the checks that have one. A
+       blocker leaves Launch off; warnings allow "Launch anyway". -->
+  <div class="report" id="preflight" role="dialog" aria-modal="true" aria-labelledby="preflight-title" hidden>
+    <div class="report__card">
+      <div class="report__title" id="preflight-title">Before you play</div>
+      <p class="report__summary" id="preflight-summary"></p>
+      <ul class="checklist" id="preflight-list"></ul>
+      <div class="report__actions">
+        <button class="settings-panel__mini-button" id="preflight-ram" type="button" hidden>Auto-fix RAM</button>
+        <button class="settings-panel__mini-button" id="preflight-repair" type="button" hidden>Repair now</button>
+        <span class="report__spacer"></span>
+        <button class="settings-panel__mini-button" id="preflight-cancel" type="button">Cancel</button>
+        <button class="report__close" id="preflight-launch" type="button">Launch anyway</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- The game exited with an error: what happened, and the one thing that
+       gets someone help fastest. -->
+  <div class="report" id="crash" role="dialog" aria-modal="true" aria-labelledby="crash-title" hidden>
+    <div class="report__card">
+      <div class="report__title" id="crash-title">Minecraft stopped unexpectedly</div>
+      <p class="report__summary" id="crash-message"></p>
+      <p class="report__hint">Click Copy logs for help, then paste into Discord (Ctrl+V) for whoever helps you. Login details are removed from the file automatically.</p>
+      <div class="report__actions">
+        <button class="settings-panel__mini-button" id="crash-open-report" type="button" hidden>Open crash report</button>
+        <span class="report__spacer"></span>
+        <button class="settings-panel__mini-button" id="crash-close" type="button">Close</button>
+        <button class="report__close" id="crash-copy-logs" type="button" data-action="copy-logs">Copy logs for help</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Copy logs finished: where the file went, and how to find it. -->
+  <div class="report" id="support" role="dialog" aria-modal="true" aria-labelledby="support-title" hidden>
+    <div class="report__card">
+      <div class="report__title" id="support-title">Logs saved</div>
+      <p class="report__summary" id="support-message"></p>
+      <div class="report__actions">
+        <button class="settings-panel__mini-button" id="support-open-folder" type="button">Open folder</button>
+        <span class="report__spacer"></span>
+        <button class="report__close" id="support-close" type="button">Done</button>
+      </div>
     </div>
   </div>
 
@@ -319,7 +439,10 @@
       <div class="job" id="job" hidden>
         <span class="job__fill" id="job-fill"></span>
       </div>
-      <div class="job-status" id="job-status" role="status" aria-live="polite"></div>
+      <div class="job-status-row">
+        <div class="job-status" id="job-status" role="status" aria-live="polite"></div>
+        <button class="job-cancel" id="job-cancel" type="button" hidden>Cancel</button>
+      </div>
 
       <!-- Centred under Play as a group. Green is state and only ever state,
            so the dot and the bar above are the only places it appears. -->
@@ -342,5 +465,6 @@
 </main>
 
 <script src="app.js"></script>
+<script src="extra.js"></script>
 </body>
 </html>

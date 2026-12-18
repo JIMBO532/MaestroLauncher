@@ -126,7 +126,7 @@
       var canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
-      var ctx = canvas.getContext("2d");
+      var ctx = canvas.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(image, 0, 0, w, h);
 
       var logo = regionBrightness(ctx, w, h, REGIONS.logo);
@@ -421,6 +421,7 @@
 
   settingsToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeSkinsPanel();
     closeVersionMenu();
     closeContentPanel();
     closeAboutPanel();
@@ -439,6 +440,12 @@
       resetBackground();
     } else if (action === "open-instance-folder") {
       openInstanceFolder();
+    } else if (action === "repair") {
+      closeSettingsPanel();
+      repairSelected();
+    } else if (action === "copy-logs") {
+      closeSettingsPanel();
+      copyLogsForSelection();
     }
   });
 
@@ -495,6 +502,8 @@
   var VARIANTS = ["fabric", "optimized", "vanilla"];
 
   var versionsData = null;     // [{version, fabricInstalled, optimizedInstalled, vanillaInstalled}], null until loaded
+  var packsData = [];          // [{variant: "pack:<folder>", label, name, version, loader}] -- imported modpacks
+  var PACKS_GROUP = "__packs"; // groupElements key for the modpacks group
   var currentSelection = null; // {version, variant}
   var groupElements = {};      // version -> its rendered .version-menu__group
   var jobBusy = false;         // a job holds app.py's busy flag -- see setBusy
@@ -514,6 +523,7 @@
   // from whatever the new folder has installed.
   function reloadVersions() {
     versionsData = null;
+    packsData = [];
     currentSelection = null;
     versionList.innerHTML = "";
     groupElements = {};
@@ -552,9 +562,29 @@
     });
   }
 
+  function isPackVariant(variant) {
+    return typeof variant === "string" && variant.indexOf("pack:") === 0;
+  }
+
+  function findPack(variant) {
+    for (var i = 0; i < packsData.length; i += 1) {
+      if (packsData[i].variant === variant) return packsData[i];
+    }
+    return null;
+  }
+
   function updateClosedLabel() {
     updateVariantSwitch();
     if (!currentSelection) return;
+    if (isPackVariant(currentSelection.variant)) {
+      var pack = findPack(currentSelection.variant);
+      var name = pack ? pack.name : "Modpack";
+      versionLabel.textContent = name;
+      versionToggle.setAttribute("aria-label", "Choose version. Currently the modpack " + (pack ? pack.label : name));
+      statusInstalled.textContent = pack ? pack.label : name;
+      updateContentNote();
+      return;
+    }
     var label = currentSelection.version + " " + VARIANT_LABEL[currentSelection.variant];
     versionLabel.textContent = currentSelection.version;
     versionToggle.setAttribute("aria-label", "Choose version. Currently " + label);
@@ -596,14 +626,57 @@
     return group;
   }
 
+  // Imported modpacks, as one group above the releases. Each is played as a
+  // whole -- its own Minecraft version, loader and mods -- so it is a single
+  // row rather than a Fabric / Optimized / Vanilla trio.
+  function buildPacksGroup() {
+    var group = document.createElement("div");
+    group.className = "version-menu__group";
+    group.setAttribute("data-version", PACKS_GROUP);
+    var heading = document.createElement("div");
+    heading.className = "version-menu__group-label";
+    heading.textContent = "Modpacks";
+    group.appendChild(heading);
+    var check = versionGroupTemplate.content.querySelector(".version-menu__check");
+    packsData.forEach(function (pack) {
+      var option = document.createElement("button");
+      option.className = "version-menu__option";
+      option.type = "button";
+      option.setAttribute("role", "option");
+      option.setAttribute("data-variant", pack.variant);
+      option.setAttribute("data-pack-version", pack.version);
+      option.setAttribute("data-state", "installed");
+      option.setAttribute("aria-selected", "false");
+      option.disabled = jobBusy;
+      var main = document.createElement("span");
+      main.className = "version-menu__option-main";
+      main.appendChild(check.cloneNode(true));
+      var text = document.createElement("span");
+      text.className = "version-menu__option-text";
+      var label = document.createElement("span");
+      label.className = "version-menu__option-label";
+      label.textContent = pack.label;
+      text.appendChild(label);
+      main.appendChild(text);
+      option.appendChild(main);
+      group.appendChild(option);
+    });
+    return group;
+  }
+
   function renderVersions() {
     versionList.innerHTML = "";
     groupElements = {};
 
-    if (!versionsData || !versionsData.length) return;
+    if ((!versionsData || !versionsData.length) && !packsData.length) return;
 
     var fragment = document.createDocumentFragment();
-    versionsData.forEach(function (entry) {
+    if (packsData.length) {
+      var packsGroup = buildPacksGroup();
+      groupElements[PACKS_GROUP] = packsGroup;
+      fragment.appendChild(packsGroup);
+    }
+    (versionsData || []).forEach(function (entry) {
       var group = buildGroup(entry);
       groupElements[entry.version] = group;
       fragment.appendChild(group);
@@ -612,11 +685,14 @@
 
     // A selection for a version this list does not have is left over from
     // another folder's list; the default for this one replaces it.
-    var stillListed = !!currentSelection && versionsData.some(function (entry) {
-      return entry.version === currentSelection.version;
-    });
+    var stillListed = !!currentSelection && (isPackVariant(currentSelection.variant)
+      ? !!findPack(currentSelection.variant)
+      : versionsData.some(function (entry) {
+        return entry.version === currentSelection.version;
+      }));
     if (!stillListed) {
-      currentSelection = defaultSelection(versionsData);
+      currentSelection = defaultSelection(versionsData || []) ||
+        (packsData.length ? { version: packsData[0].version, variant: packsData[0].variant } : null);
       updateClosedLabel();
       offerSkippedMods();
     }
@@ -637,7 +713,7 @@
       var options = groupElements[version].querySelectorAll(".version-menu__option");
       Array.prototype.forEach.call(options, function (option) {
         var isSelected = !!currentSelection
-          && currentSelection.version === version
+          && (version === PACKS_GROUP || currentSelection.version === version)
           && currentSelection.variant === option.getAttribute("data-variant");
         option.setAttribute("aria-selected", isSelected ? "true" : "false");
       });
@@ -655,6 +731,17 @@
     var query = versionSearch.value.trim().toLowerCase();
     var visibleCount = 0;
     Object.keys(groupElements).forEach(function (version) {
+      if (version === PACKS_GROUP) {
+        var anyPack = false;
+        Array.prototype.forEach.call(groupElements[version].querySelectorAll(".version-menu__option"), function (option) {
+          var hit = option.textContent.toLowerCase().indexOf(query) !== -1;
+          option.hidden = !hit;
+          if (hit) anyPack = true;
+        });
+        groupElements[version].hidden = !anyPack;
+        if (anyPack) visibleCount += 1;
+        return;
+      }
       var matches = version.toLowerCase().indexOf(query) !== -1;
       groupElements[version].hidden = !matches;
       if (matches) visibleCount += 1;
@@ -693,6 +780,7 @@
 
   versionToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeSkinsPanel();
     closeSettingsPanel();
     closeContentPanel();
     closeAboutPanel();
@@ -738,6 +826,11 @@
     var state = option.getAttribute("data-state");
 
     if (state === "installing") return;
+    if (isPackVariant(variant)) {
+      selectVariant(option.getAttribute("data-pack-version"), variant);
+      closeVersionMenu();
+      return;
+    }
     if (state === "not-installed") {
       beginInstall(version, variant);
       return;
@@ -765,12 +858,13 @@
         return;
       }
       versionsData = payload.versions || [];
+      packsData = payload.packs || [];
       renderVersions();
       applyFilter();
       if (payload.warning) {
         console.log("[versions] " + payload.warning);
       }
-      if (!versionsData.length) {
+      if (!versionsData.length && !packsData.length) {
         versionEmpty.textContent = "No versions found.";
         versionEmpty.hidden = false;
       }
@@ -870,7 +964,8 @@
   // actually open instead.
   function anyOverlayPanelOpen() {
     return !settingsPanel.hidden || !versionMenu.hidden || !contentPanel.hidden || !aboutPanel.hidden ||
-      !reportDialog.hidden;
+      !reportDialog.hidden || !skinsPanel.hidden || !preflightDialog.hidden || !crashDialog.hidden ||
+      !supportDialog.hidden;
   }
 
   ["dragenter", "dragover"].forEach(function (type) {
@@ -995,7 +1090,14 @@
       searchInput,
       addFilesButton,
       aboutUpdateLink,
-      browseFolderButton
+      browseFolderButton,
+      repairButton,
+      accountAddButton,
+      skinChooseButton,
+      skinUploadButton,
+      preflightRamButton,
+      preflightRepairButton,
+      preflightLaunchButton
     ];
     Array.prototype.forEach.call(
       contentPanel.querySelectorAll(".content-panel__type, .content-panel__result-install"),
@@ -1006,6 +1108,9 @@
     Array.prototype.forEach.call(versionList.querySelectorAll(".version-menu__option"), function (element) {
       locked.push(element);
     });
+    Array.prototype.forEach.call(accountList.querySelectorAll("button"), function (element) {
+      locked.push(element);
+    });
     locked.forEach(function (element) {
       if (element) element.disabled = busy;
     });
@@ -1013,40 +1118,158 @@
     contentDropzone.classList.toggle("is-locked", busy);
     if (busy) {
       closeAccountPanel();
+    } else {
+      // The preflight's own rule (a blocker keeps Launch off) outlives the job.
+      updatePreflightLaunch();
     }
   }
 
   /* ----------------------------------------------------------- account -- */
 
+  // Several saved Microsoft accounts, one active. app.py sends names, uuids,
+  // flags and each account's cached skin image -- never a token. A face is
+  // cropped from the skin (the 8x8 face plus its hat layer) onto a canvas;
+  // no third-party head service is ever asked.
+
   var accountToggle = document.getElementById("account-toggle");
   var accountPanel = document.getElementById("account-panel");
   var accountLabel = document.getElementById("account-label");
-  var accountPanelName = document.getElementById("account-panel-name");
-  var signOutButton = document.getElementById("account-sign-out");
+  var accountList = document.getElementById("account-list");
+  var accountRowTemplate = document.getElementById("account-row-template");
+  var accountAddButton = document.getElementById("account-add");
+  var accountSkinButton = document.getElementById("account-skin");
+  var accountFace = document.getElementById("account-face");
+  var accountGenericHead = accountToggle.querySelector(".skin svg");
 
   var accountUsername = null;
+  var accountUuid = null;
+  var savedAccounts = [];
 
   function closeAccountPanel() {
     accountPanel.hidden = true;
   }
 
-  function setAccount(username) {
+  // Draws the face (and the hat layer over it) of a skin onto an 8x8 canvas.
+  // Calls done(true) once drawn, done(false) if the image cannot be read.
+  function drawFace(canvas, dataUrl, done) {
+    var image = new Image();
+    image.onload = function () {
+      var ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, 8, 8);
+      ctx.drawImage(image, 8, 8, 8, 8, 0, 0, 8, 8);
+      ctx.drawImage(image, 40, 8, 8, 8, 0, 0, 8, 8);
+      if (done) done(true);
+    };
+    image.onerror = function () {
+      if (done) done(false);
+    };
+    image.src = dataUrl;
+  }
+
+  function activeSavedAccount() {
+    for (var i = 0; i < savedAccounts.length; i += 1) {
+      if (savedAccounts[i].active) return savedAccounts[i];
+    }
+    return null;
+  }
+
+  function showFace(skinUrl) {
+    if (!skinUrl || !accountUsername) {
+      accountFace.hidden = true;
+      accountGenericHead.style.display = "";
+      return;
+    }
+    drawFace(accountFace, skinUrl, function (drawn) {
+      accountFace.hidden = !drawn;
+      accountGenericHead.style.display = drawn ? "none" : "";
+    });
+  }
+
+  function setAccount(username, uuid) {
+    var previousUuid = accountUuid;
     accountUsername = username || null;
+    accountUuid = accountUsername ? uuid || null : null;
     if (accountUsername) {
       accountToggle.setAttribute("data-signed-in", "true");
-      accountToggle.setAttribute("aria-label", "Account: " + accountUsername);
+      accountToggle.setAttribute("aria-label", "Account: " + accountUsername + ". Open the account list.");
       accountLabel.textContent = accountUsername;
-      accountPanelName.textContent = accountUsername;
       statusDot.setAttribute("data-state", "on");
       statusAccountText.textContent = accountUsername;
     } else {
       accountToggle.setAttribute("data-signed-in", "false");
-      accountToggle.setAttribute("aria-label", "Sign in to your Microsoft account");
+      accountToggle.setAttribute("aria-label", savedAccounts.length
+        ? "Signed out. Open the account list."
+        : "Sign in to your Microsoft account");
       accountLabel.textContent = "Sign in";
       statusDot.setAttribute("data-state", "off");
       statusAccountText.textContent = "Signed out";
-      closeAccountPanel();
+      closeSkinsPanel();
     }
+    var active = activeSavedAccount();
+    showFace(active && accountUuid && active.uuid === accountUuid ? active.skin : null);
+    accountSkinButton.hidden = !accountUsername;
+    // Switched to another account with the Skin panel open: it was showing
+    // (and could have uploaded a picked file to) the old one. Load the new
+    // account's skin instead, dropping anything picked for the old one.
+    if (accountUuid && previousUuid && accountUuid !== previousUuid && skinsPanel && !skinsPanel.hidden) {
+      openSkinsPanel();
+    }
+  }
+
+  function renderAccounts() {
+    accountList.innerHTML = "";
+    if (!savedAccounts.length) {
+      var empty = document.createElement("div");
+      empty.className = "account-panel__empty";
+      empty.textContent = "No accounts yet.";
+      accountList.appendChild(empty);
+    }
+    savedAccounts.forEach(function (entry) {
+      var fragment = accountRowTemplate.content.cloneNode(true);
+      var row = fragment.querySelector(".account-row");
+      var main = row.querySelector(".account-row__main");
+      var remove = row.querySelector(".account-row__remove");
+      var signedInHere = entry.active && accountUuid === entry.uuid;
+      row.setAttribute("data-uuid", entry.uuid);
+      row.setAttribute("data-active", entry.active ? "true" : "false");
+      main.setAttribute("aria-checked", entry.active ? "true" : "false");
+      row.querySelector(".account-row__name").textContent = entry.username;
+      var state = row.querySelector(".account-row__state");
+      if (entry.needsSignIn) {
+        state.textContent = "Sign in again";
+        row.setAttribute("data-needs-sign-in", "true");
+        main.title = "This login expired. Click to sign in again.";
+      } else if (entry.active && !signedInHere) {
+        state.textContent = "Not signed in";
+      } else {
+        state.textContent = entry.active ? "Playing as" : "";
+      }
+      remove.setAttribute("aria-label", "Remove " + entry.username);
+      if (entry.skin) {
+        drawFace(row.querySelector("canvas"), entry.skin, function (drawn) {
+          if (drawn) row.querySelector(".account-row__head").setAttribute("data-has-face", "true");
+        });
+      }
+      main.disabled = jobBusy;
+      remove.disabled = jobBusy;
+      accountList.appendChild(fragment);
+    });
+    // A list arriving after sign-in may carry the face the label lacked.
+    var active = activeSavedAccount();
+    showFace(active && accountUuid && active.uuid === accountUuid ? active.skin : null);
+    if (!accountUsername) setAccount(null);
+  }
+
+  function startSignIn() {
+    if (!hasBridge()) {
+      holdStatus("Signing in needs the app window, not a plain browser preview.", "error");
+      return;
+    }
+    closeAccountPanel();
+    window.pywebview.api.sign_in().then(function (result) {
+      if (result && !result.ok && result.error) holdStatus(result.error, "error");
+    });
   }
 
   accountToggle.addEventListener("click", function (event) {
@@ -1055,29 +1278,63 @@
     closeVersionMenu();
     closeContentPanel();
     closeAboutPanel();
+    closeSkinsPanel();
 
-    // Signed out, the button is the sign-in action. Signed in, it opens the
-    // one menu that has anywhere to go from here.
-    if (!accountUsername) {
-      if (!hasBridge()) {
-        holdStatus("Signing in needs the app window, not a plain browser preview.", "error");
-        return;
-      }
-      window.pywebview.api.sign_in().then(function (result) {
+    // Signed out with nothing saved, the button is the sign-in action.
+    // Otherwise it opens the account list: switch, add, remove.
+    if (!accountUsername && !savedAccounts.length) {
+      startSignIn();
+      return;
+    }
+    accountPanel.hidden = !accountPanel.hidden;
+    if (!accountPanel.hidden && hasBridge()) {
+      // Fresh from the store: a login that expired since the last push
+      // shows "Sign in again" rather than a tick.
+      window.pywebview.api.get_accounts().then(function (result) {
+        if (!result || !result.ok) return;
+        savedAccounts = result.accounts || [];
+        renderAccounts();
+      });
+    }
+  });
+
+  accountAddButton.addEventListener("click", function (event) {
+    event.stopPropagation();
+    startSignIn();
+  });
+
+  accountList.addEventListener("click", function (event) {
+    event.stopPropagation();
+    if (!hasBridge()) return;
+    var row = event.target.closest(".account-row");
+    if (!row) return;
+    var uuid = row.getAttribute("data-uuid");
+    if (event.target.closest(".account-row__remove")) {
+      // app.py asks for confirmation in a dialog owned by the window.
+      window.pywebview.api.remove_account(uuid).then(function (result) {
         if (result && !result.ok && result.error) holdStatus(result.error, "error");
       });
       return;
     }
-    accountPanel.hidden = !accountPanel.hidden;
-  });
-
-  signOutButton.addEventListener("click", function (event) {
-    event.stopPropagation();
+    if (row.getAttribute("data-needs-sign-in") === "true") {
+      // Microsoft's account picker: choosing the same account renews it.
+      startSignIn();
+      return;
+    }
+    if (row.getAttribute("data-active") === "true" && accountUuid === uuid) {
+      closeAccountPanel();
+      return;
+    }
     closeAccountPanel();
-    if (!hasBridge()) return;
-    window.pywebview.api.sign_out().then(function (result) {
+    window.pywebview.api.switch_account(uuid).then(function (result) {
       if (result && !result.ok && result.error) holdStatus(result.error, "error");
     });
+  });
+
+  accountSkinButton.addEventListener("click", function (event) {
+    event.stopPropagation();
+    closeAccountPanel();
+    openSkinsPanel();
   });
 
   /* -------------------------------------------------------------- play -- */
@@ -1090,6 +1347,26 @@
     playState = state;
     playButton.textContent =
       state === "launching" ? "LAUNCHING..." : state === "playing" ? "PLAYING NOW" : "PLAY";
+  }
+
+  function currentMemoryMb() {
+    return Number(readLocal("maestro.memoryMb", "")) || Number(ramSlider.value) || 2048;
+  }
+
+  // The one way a launch starts: Play, the preflight checklist's buttons,
+  // and window.Maestro.play (Join from the Servers tab) all come through
+  // here, so every one of them gets the same pre-flight check in app.py.
+  function startPlay(version, variant, join, acceptWarnings) {
+    if (!hasBridge()) {
+      holdStatus("Launching needs the app window, not a plain browser preview.", "error");
+      return Promise.resolve({ ok: false });
+    }
+    return window.pywebview.api
+      .play(version, variant, currentMemoryMb(), join || null, !!acceptWarnings)
+      .then(function (result) {
+        if (result && !result.ok && result.error) holdStatus(result.error, "error");
+        return result;
+      });
   }
 
   playButton.addEventListener("click", function () {
@@ -1110,12 +1387,7 @@
     // Play stays pressable while signed out on purpose: a button that
     // quietly does nothing teaches nothing,
     // whereas pressing it says what is missing.
-    var memoryMb = Number(readLocal("maestro.memoryMb", "")) || 2048;
-    window.pywebview.api
-      .play(currentSelection.version, currentSelection.variant, memoryMb)
-      .then(function (result) {
-        if (result && !result.ok && result.error) holdStatus(result.error, "error");
-      });
+    startPlay(currentSelection.version, currentSelection.variant, null, false);
   });
 
   window.__maestro = window.__maestro || {};
@@ -1179,6 +1451,9 @@
     onExited: function (payload) {
       if (payload.pid !== trackedGamePid) return;
       setPlayState("idle");
+    },
+    onCrashed: function (payload) {
+      showCrash(payload);
     }
   };
 
@@ -1187,11 +1462,565 @@
       accountLabel.textContent = payload.username + "…";
     },
     onSignedIn: function (payload) {
-      setAccount(payload.username);
+      setAccount(payload.username, payload.uuid);
+      renderAccounts();
     },
     onSignedOut: function (payload) {
       setAccount(null);
+      renderAccounts();
       if (payload && payload.message) holdStatus(payload.message);
+    },
+    onAccounts: function (payload) {
+      savedAccounts = (payload && payload.accounts) || [];
+      renderAccounts();
+    }
+  };
+
+  /* --------------------------------------------------------- pre-flight -- */
+
+  // Only ever shown when Play found something: every check with its verdict,
+  // and a button for each fix that has one. "Auto-fix RAM" and "Launch
+  // anyway" go straight back through startPlay, so the checks run again.
+
+  var preflightDialog = document.getElementById("preflight");
+  var preflightSummary = document.getElementById("preflight-summary");
+  var preflightList = document.getElementById("preflight-list");
+  var preflightRamButton = document.getElementById("preflight-ram");
+  var preflightRepairButton = document.getElementById("preflight-repair");
+  var preflightCancelButton = document.getElementById("preflight-cancel");
+  var preflightLaunchButton = document.getElementById("preflight-launch");
+  var preflightResult = null;
+
+  var CHECK_ICONS = { ok: "✓", warn: "!", block: "✕" };
+  var CHECK_WORDS = { ok: "OK", warn: "Worth fixing", block: "Must fix" };
+
+  function updatePreflightLaunch() {
+    if (!preflightResult) return;
+    preflightLaunchButton.disabled = jobBusy || !!preflightResult.blocked;
+  }
+
+  function showPreflight(result) {
+    preflightResult = result;
+    var problems = (result.checks || []).filter(function (check) { return check.status !== "ok"; });
+    preflightSummary.textContent = result.blocked
+      ? "Minecraft can't start until the problem marked Must fix is fixed."
+      : "Minecraft will probably start, but " + (problems.length === 1 ? "this is" : "these are") + " worth fixing first.";
+    preflightList.innerHTML = "";
+    var fixes = {};
+    (result.checks || []).forEach(function (check) {
+      var item = document.createElement("li");
+      item.className = "checklist__item";
+      item.setAttribute("data-status", check.status);
+      var icon = document.createElement("span");
+      icon.className = "checklist__icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = CHECK_ICONS[check.status] || "?";
+      var text = document.createElement("div");
+      text.className = "checklist__text";
+      var title = document.createElement("div");
+      title.className = "checklist__title";
+      title.textContent = check.title;
+      var verdict = document.createElement("span");
+      verdict.className = "checklist__verdict";
+      verdict.textContent = CHECK_WORDS[check.status] || check.status;
+      title.appendChild(verdict);
+      var detail = document.createElement("div");
+      detail.className = "checklist__detail";
+      detail.textContent = check.detail;
+      text.appendChild(title);
+      text.appendChild(detail);
+      item.appendChild(icon);
+      item.appendChild(text);
+      preflightList.appendChild(item);
+      if (check.status !== "ok" && check.fix) fixes[check.fix] = true;
+    });
+    preflightRamButton.hidden = !fixes.auto_fix_ram;
+    preflightRamButton.textContent = "Auto-fix RAM (" + formatGb(result.recommendedMemoryMb) + ")";
+    preflightRepairButton.hidden = !fixes.repair;
+    preflightLaunchButton.textContent = result.blocked ? "Launch" : "Launch anyway";
+    preflightLaunchButton.title = result.blocked ? "Fix the problem marked Must fix first." : "";
+    updatePreflightLaunch();
+    preflightDialog.hidden = false;
+    var first = !preflightRamButton.hidden ? preflightRamButton
+      : !preflightRepairButton.hidden ? preflightRepairButton : preflightCancelButton;
+    first.focus();
+  }
+
+  function closePreflight() {
+    preflightDialog.hidden = true;
+    preflightResult = null;
+  }
+
+  preflightDialog.addEventListener("click", function (event) {
+    event.stopPropagation();
+  });
+  preflightCancelButton.addEventListener("click", closePreflight);
+  preflightRamButton.addEventListener("click", function () {
+    var result = preflightResult;
+    if (!result || !result.request) return;
+    setRamValue(result.recommendedMemoryMb);
+    writeLocal("maestro.memoryMb", String(result.recommendedMemoryMb));
+    closePreflight();
+    flashStatus("Memory set to " + formatGb(result.recommendedMemoryMb) + ". Checking again...");
+    startPlay(result.request.version, result.request.variant, result.request.join, false);
+  });
+  preflightRepairButton.addEventListener("click", function () {
+    var request = preflightResult && preflightResult.request;
+    if (!request) return;
+    closePreflight();
+    startRepair(request.version, request.variant);
+  });
+  preflightLaunchButton.addEventListener("click", function () {
+    var result = preflightResult;
+    if (!result || !result.request || result.blocked) return;
+    closePreflight();
+    startPlay(result.request.version, result.request.variant, result.request.join, true);
+  });
+
+  window.__maestro.preflight = {
+    onResult: showPreflight
+  };
+
+  /* ------------------------------------------------------------- repair -- */
+
+  var repairButton = document.getElementById("repair-game");
+  var jobCancelButton = document.getElementById("job-cancel");
+
+  function startRepair(version, variant) {
+    if (!hasBridge()) {
+      holdStatus("Repair needs the app window, not a plain browser preview.", "error");
+      return;
+    }
+    window.pywebview.api.repair_game(version, variant).then(function (result) {
+      if (result && !result.ok && result.error) holdStatus(result.error, "error");
+    });
+  }
+
+  function repairSelected() {
+    if (!currentSelection) {
+      holdStatus("Pick a version first, then click Repair again.", "error");
+      return;
+    }
+    startRepair(currentSelection.version, currentSelection.variant);
+  }
+
+  jobCancelButton.addEventListener("click", function (event) {
+    event.stopPropagation();
+    jobCancelButton.disabled = true;
+    window.pywebview.api.cancel_repair();
+  });
+
+  window.__maestro.repair = {
+    onStarted: function () {
+      jobCancelButton.disabled = false;
+      jobCancelButton.hidden = false;
+    },
+    onFinished: function () {
+      jobCancelButton.hidden = true;
+    }
+  };
+
+  /* ------------------------------------------------ crash + copy logs -- */
+
+  var crashDialog = document.getElementById("crash");
+  var crashMessage = document.getElementById("crash-message");
+  var crashOpenReport = document.getElementById("crash-open-report");
+  var crashClose = document.getElementById("crash-close");
+  var crashCopyLogs = document.getElementById("crash-copy-logs");
+  var supportDialog = document.getElementById("support");
+  var supportMessage = document.getElementById("support-message");
+  var supportOpenFolder = document.getElementById("support-open-folder");
+  var supportClose = document.getElementById("support-close");
+  var copyLogButtons = document.querySelectorAll('[data-action="copy-logs"]');
+  var COPY_LOGS_LABEL = "Copy logs for help";
+
+  function showCrash(payload) {
+    crashMessage.textContent = payload.message;
+    crashOpenReport.hidden = !payload.hasReport;
+    crashDialog.hidden = false;
+    crashCopyLogs.focus();
+  }
+
+  function setCopyLogsSaving(saving) {
+    Array.prototype.forEach.call(copyLogButtons, function (button) {
+      button.disabled = saving;
+      button.textContent = saving ? "Saving logs…" : COPY_LOGS_LABEL;
+    });
+  }
+
+  // Settings and About describe whatever is selected now; the crash card
+  // describes the game that just stopped (app.py remembers that one).
+  function copyLogs(version, variant) {
+    if (!hasBridge()) {
+      holdStatus("Copying logs needs the app window, not a plain browser preview.", "error");
+      return;
+    }
+    window.pywebview.api.copy_logs(version || null, variant || null, currentMemoryMb()).then(function (result) {
+      if (result && !result.ok && result.error) holdStatus(result.error, "error");
+    });
+  }
+
+  function copyLogsForSelection() {
+    if (!currentSelection) {
+      holdStatus("Pick a version first, then click Copy logs again.", "error");
+      return;
+    }
+    copyLogs(currentSelection.version, currentSelection.variant);
+  }
+
+  crashDialog.addEventListener("click", function (event) {
+    event.stopPropagation();
+  });
+  supportDialog.addEventListener("click", function (event) {
+    event.stopPropagation();
+  });
+  crashClose.addEventListener("click", function () {
+    crashDialog.hidden = true;
+  });
+  crashCopyLogs.addEventListener("click", function () {
+    copyLogs(null, null);
+  });
+  crashOpenReport.addEventListener("click", function () {
+    window.pywebview.api.open_crash_report().then(function (result) {
+      if (result && !result.ok && result.error) holdStatus(result.error, "error");
+    });
+  });
+  document.getElementById("about-copy-logs").addEventListener("click", function (event) {
+    event.stopPropagation();
+    closeAboutPanel();
+    copyLogsForSelection();
+  });
+  supportClose.addEventListener("click", function () {
+    supportDialog.hidden = true;
+  });
+  supportOpenFolder.addEventListener("click", function () {
+    window.pywebview.api.open_support_folder().then(function (result) {
+      if (result && !result.ok && result.error) holdStatus(result.error, "error");
+    });
+  });
+
+  window.__maestro.support = {
+    onSaving: function () {
+      setCopyLogsSaving(true);
+    },
+    onSaved: function (payload) {
+      setCopyLogsSaving(false);
+      crashDialog.hidden = true;
+      supportMessage.textContent = payload.message;
+      supportDialog.setAttribute("data-copied", payload.copied || "none");
+      supportDialog.hidden = false;
+      supportClose.focus();
+    },
+    onFailed: function () {
+      // The reason is already in the status line, held, as an error.
+      setCopyLogsSaving(false);
+    }
+  };
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    if (!preflightDialog.hidden) closePreflight();
+    if (!crashDialog.hidden) crashDialog.hidden = true;
+    if (!supportDialog.hidden) supportDialog.hidden = true;
+  });
+
+  /* -------------------------------------------------------------- skins -- */
+
+  // A flat front and back view, drawn from the skin PNG one texel at a time
+  // and scaled up without smoothing. Layout of a 64x64 skin (and the old
+  // 64x32, which has no separate left limbs or outer layers -- the right
+  // ones are mirrored, as the game does).
+
+  var skinsPanel = document.getElementById("skins-panel");
+  var skinsWho = document.getElementById("skins-who");
+  var skinsMeta = document.getElementById("skins-meta");
+  var skinsNote = document.getElementById("skins-note");
+  var skinFront = document.getElementById("skin-front");
+  var skinBack = document.getElementById("skin-back");
+  var skinChooseButton = document.getElementById("skin-choose");
+  var skinFileLabel = document.getElementById("skin-file");
+  var skinPending = document.getElementById("skin-pending");
+  var skinDiscardButton = document.getElementById("skin-discard");
+  var skinUploadButton = document.getElementById("skin-upload");
+  var skinModelButtons = skinsPanel.querySelectorAll(".skins-panel__model");
+
+  var SKIN_SCALE = 10;           // canvas pixels per texel: 16x32 texels -> 160x320
+  var currentSkin = null;        // {skin, cape, variant, offline} as app.py sent it
+  var pendingSkinUrl = null;     // a picked file's preview, not uploaded yet
+  var pendingModel = "classic";
+
+  function loadImage(url) {
+    return new Promise(function (resolve, reject) {
+      if (!url) {
+        resolve(null);
+        return;
+      }
+      var image = new Image();
+      image.onload = function () { resolve(image); };
+      image.onerror = function () { reject(new Error("unreadable image")); };
+      image.src = url;
+    });
+  }
+
+  // Slim skins leave the outer column of each arm empty: a 64x64 skin with a
+  // transparent texel at (55, 20) has 3-pixel arms.
+  function looksSlim(image) {
+    if (!image || image.naturalHeight !== 64) return false;
+    var probe = document.createElement("canvas");
+    probe.width = 64;
+    probe.height = 64;
+    var ctx = probe.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(image, 0, 0);
+    return ctx.getImageData(55, 20, 1, 1).data[3] === 0;
+  }
+
+  // The game draws a skin's inner layer fully opaque (only the outer layer
+  // -- hat, jacket, sleeves, trousers -- may be see-through), so a gap in
+  // the inner layer shows as its colour, usually black. Same here, so the
+  // preview matches what other players see.
+  function opaqueInnerLayer(image) {
+    var canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(image, 0, 0);
+    var regions = [[0, 0, 32, 16], [0, 16, 64, 16]];
+    if (canvas.height === 64) regions.push([16, 48, 32, 16]);
+    regions.forEach(function (r) {
+      var data = ctx.getImageData(r[0], r[1], r[2], r[3]);
+      for (var i = 3; i < data.data.length; i += 4) data.data[i] = 255;
+      ctx.putImageData(data, r[0], r[1]);
+    });
+    return canvas;
+  }
+
+  function part(ctx, image, sx, sy, w, h, dx, dy, mirror) {
+    var S = SKIN_SCALE;
+    if (!mirror) {
+      ctx.drawImage(image, sx, sy, w, h, dx * S, dy * S, w * S, h * S);
+      return;
+    }
+    ctx.save();
+    ctx.translate((dx + w) * S, dy * S);
+    ctx.scale(-1, 1);
+    ctx.drawImage(image, sx, sy, w, h, 0, 0, w * S, h * S);
+    ctx.restore();
+  }
+
+  function clearCanvas(canvas) {
+    var ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    return ctx;
+  }
+
+  // dx/dy below are in texels on a 16x32 figure, centred horizontally.
+  function drawSkinViews(image, slim, cape) {
+    var front = clearCanvas(skinFront);
+    var back = clearCanvas(skinBack);
+    if (!image) return;
+    var legacy = image.naturalHeight === 32;
+    image = opaqueInnerLayer(image);
+    var a = slim && !legacy ? 3 : 4;   // arm width
+    var ox = (16 - (8 + 2 * a)) / 2;   // left edge of the figure
+    var bx = ox + a;                   // body/head x
+
+    // -- front: the player's right side is on the viewer's left --
+    part(front, image, 8, 8, 8, 8, bx, 0);                         // head
+    part(front, image, 20, 20, 8, 12, bx, 8);                      // body
+    part(front, image, 44, 20, a, 12, ox, 8);                      // right arm
+    part(front, image, 4, 20, 4, 12, bx, 20);                      // right leg
+    if (legacy) {
+      part(front, image, 44, 20, a, 12, bx + 8, 8, true);          // left arm (mirrored)
+      part(front, image, 4, 20, 4, 12, bx + 4, 20, true);          // left leg (mirrored)
+    } else {
+      part(front, image, 36, 52, a, 12, bx + 8, 8);                // left arm
+      part(front, image, 20, 52, 4, 12, bx + 4, 20);               // left leg
+      part(front, image, 20, 36, 8, 12, bx, 8);                    // jacket
+      part(front, image, 44, 36, a, 12, ox, 8);                    // right sleeve
+      part(front, image, 52, 52, a, 12, bx + 8, 8);                // left sleeve
+      part(front, image, 4, 36, 4, 12, bx, 20);                    // right trouser
+      part(front, image, 4, 52, 4, 12, bx + 4, 20);                // left trouser
+    }
+    part(front, image, 40, 8, 8, 8, bx, 0);                        // hat
+
+    // -- back: the player's right side is on the viewer's right --
+    part(back, image, 24, 8, 8, 8, bx, 0);                         // head
+    part(back, image, 32, 20, 8, 12, bx, 8);                       // body
+    part(back, image, 48 + a, 20, a, 12, bx + 8, 8);               // right arm
+    part(back, image, 12, 20, 4, 12, bx + 4, 20);                  // right leg
+    if (legacy) {
+      part(back, image, 48 + a, 20, a, 12, ox, 8, true);           // left arm (mirrored)
+      part(back, image, 12, 20, 4, 12, bx, 20, true);              // left leg (mirrored)
+    } else {
+      part(back, image, 40 + a, 52, a, 12, ox, 8);                 // left arm
+      part(back, image, 28, 52, 4, 12, bx, 20);                    // left leg
+      part(back, image, 32, 36, 8, 12, bx, 8);                     // jacket
+      part(back, image, 48 + a, 36, a, 12, bx + 8, 8);             // right sleeve
+      part(back, image, 56 + a, 52, a, 12, ox, 8);                 // left sleeve
+      part(back, image, 12, 36, 4, 12, bx + 4, 20);                // right trouser
+      part(back, image, 12, 52, 4, 12, bx, 20);                    // left trouser
+    }
+    part(back, image, 56, 8, 8, 8, bx, 0);                         // hat
+    if (cape) {
+      part(back, cape, 12, 1, 10, 16, bx - 1, 8);                  // cape, outside face
+    }
+  }
+
+  function renderSkin(skinUrl, capeUrl, variant) {
+    return Promise.all([loadImage(skinUrl), loadImage(capeUrl)]).then(function (images) {
+      var image = images[0];
+      var slim = variant ? variant === "slim" : looksSlim(image);
+      drawSkinViews(image, slim, images[1]);
+      return { slim: slim, hasSkin: !!image, hasCape: !!images[1] };
+    });
+  }
+
+  function describeSkin(info, offline) {
+    var parts = [];
+    if (info.hasSkin) parts.push(info.slim ? "Slim model" : "Classic model");
+    if (info.hasCape) parts.push("Cape");
+    if (offline) parts.push("Offline copy");
+    skinsMeta.textContent = parts.join(" · ");
+  }
+
+  function setSkinNote(text) {
+    skinsNote.textContent = text || "";
+    skinsNote.hidden = !text;
+  }
+
+  function showCurrentSkin() {
+    if (!currentSkin || !currentSkin.skin) {
+      clearCanvas(skinFront);
+      clearCanvas(skinBack);
+      skinsMeta.textContent = currentSkin && currentSkin.offline ? "Offline" : "Default skin";
+      return;
+    }
+    renderSkin(currentSkin.skin, currentSkin.cape, currentSkin.variant).then(function (info) {
+      describeSkin(info, currentSkin.offline);
+    }, function () {
+      setSkinNote("That skin image could not be read.");
+    });
+  }
+
+  function showPendingSkin() {
+    renderSkin(pendingSkinUrl, currentSkin && currentSkin.cape, pendingModel).then(function (info) {
+      skinsMeta.textContent = "Preview · " + (info.slim ? "Slim model" : "Classic model") + " · not uploaded yet";
+    }, function () {
+      setSkinNote("That file could not be shown. Choose another one.");
+    });
+  }
+
+  function setPendingModel(model) {
+    pendingModel = model;
+    Array.prototype.forEach.call(skinModelButtons, function (button) {
+      button.setAttribute("aria-checked", button.getAttribute("data-model") === model ? "true" : "false");
+    });
+  }
+
+  function clearPending() {
+    pendingSkinUrl = null;
+    skinPending.hidden = true;
+    skinFileLabel.textContent = "";
+  }
+
+  function openSkinsPanel() {
+    if (!accountUsername) {
+      holdStatus("Sign in first to see your skin.", "error");
+      return;
+    }
+    measureDockClearance();
+    closeSettingsPanel();
+    closeVersionMenu();
+    closeContentPanel();
+    closeAboutPanel();
+    skinsPanel.hidden = false;
+    skinsWho.textContent = accountUsername;
+    clearPending();
+    setSkinNote("");
+    skinsMeta.textContent = "Loading your skin…";
+    clearCanvas(skinFront);
+    clearCanvas(skinBack);
+    currentSkin = null;
+    if (!hasBridge()) return;
+    window.pywebview.api.get_skin().then(function (result) {
+      if (result && !result.ok && result.error) {
+        skinsMeta.textContent = "";
+        setSkinNote(result.error);
+      }
+    });
+  }
+
+  function closeSkinsPanel() {
+    skinsPanel.hidden = true;
+  }
+
+  skinsPanel.addEventListener("click", function (event) {
+    event.stopPropagation();
+  });
+
+  document.addEventListener("click", function (event) {
+    if (!skinsPanel.hidden && !skinsPanel.contains(event.target) && !accountPanel.contains(event.target)) {
+      closeSkinsPanel();
+    }
+  });
+
+  skinChooseButton.addEventListener("click", function () {
+    if (!hasBridge()) return;
+    window.pywebview.api.pick_skin_file().then(function (result) {
+      if (!result || result.cancelled) return;
+      if (!result.ok) {
+        setSkinNote(result.error);
+        return;
+      }
+      setSkinNote("");
+      pendingSkinUrl = result.dataUrl;
+      skinFileLabel.textContent = result.name;
+      skinPending.hidden = false;
+      setPendingModel(currentSkin && currentSkin.variant === "slim" ? "slim" : "classic");
+      showPendingSkin();
+    });
+  });
+
+  Array.prototype.forEach.call(skinModelButtons, function (button) {
+    button.addEventListener("click", function () {
+      setPendingModel(button.getAttribute("data-model"));
+      if (pendingSkinUrl) showPendingSkin();
+    });
+  });
+
+  skinDiscardButton.addEventListener("click", function () {
+    clearPending();
+    showCurrentSkin();
+  });
+
+  skinUploadButton.addEventListener("click", function () {
+    if (!pendingSkinUrl) return;
+    setSkinNote("");
+    window.pywebview.api.upload_skin(pendingModel).then(function (result) {
+      if (result && !result.ok && result.error) setSkinNote(result.error);
+    });
+  });
+
+  window.__maestro.skins = {
+    onProfile: function (payload) {
+      if (!payload || payload.uuid !== accountUuid) return;
+      currentSkin = payload;
+      skinsWho.textContent = payload.username;
+      setSkinNote(payload.note || "");
+      if (pendingSkinUrl) return; // keep showing their preview
+      showCurrentSkin();
+    },
+    onError: function (text) {
+      skinsMeta.textContent = "";
+      setSkinNote(text);
+    },
+    onUploaded: function () {
+      clearPending();
+      skinsMeta.textContent = "Uploaded. Loading your new skin…";
+    },
+    onUploadFailed: function (text) {
+      setSkinNote(text);
     }
   };
 
@@ -1259,6 +2088,7 @@
 
   aboutToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeSkinsPanel();
     closeSettingsPanel();
     closeVersionMenu();
     closeContentPanel();
@@ -1447,6 +2277,7 @@
 
   contentToggle.addEventListener("click", function (event) {
     event.stopPropagation();
+    closeSkinsPanel();
     closeSettingsPanel();
     closeVersionMenu();
     closeAboutPanel();
@@ -1637,6 +2468,49 @@
     onImportComplete: function (payload) {
       contentDropzone.textContent = "Drop jars and pack zips here";
       console.log("[content] " + payload.summary);
+    }
+  };
+
+  /* ------------------------------------------- window.Maestro (extra.js) -- */
+
+  // What extra.js (mods, modpacks, servers -- loaded after this file) may
+  // use. play() is the very path the Play button takes, pre-flight included.
+  window.Maestro = {
+    play: function (options) {
+      var opts = options || {};
+      var version = opts.version || (currentSelection && currentSelection.version) || "";
+      var variant = opts.variant || (currentSelection && currentSelection.variant) || "";
+      if (!version && !isPackVariant(variant)) {
+        holdStatus("Pick a version first.", "error");
+        return Promise.resolve({ ok: false, error: "Pick a version first." });
+      }
+      return startPlay(version, variant, opts.join || null, false);
+    },
+    refreshVersions: function () {
+      if (!hasBridge()) return;
+      // Keeps the selection when it is still listed -- see renderVersions.
+      gameFolderReady.then(function () {
+        window.pywebview.api.list_versions();
+      });
+    },
+    selection: function () {
+      return currentSelection ? { version: currentSelection.version, variant: currentSelection.variant } : null;
+    },
+    memoryMb: function () {
+      return currentMemoryMb();
+    },
+    showError: function (text) {
+      clearProgress();
+      holdStatus(text, "error");
+    },
+    showNotice: function (text) {
+      window.__maestro.job.onNotice(text);
+    },
+    showResult: function (text) {
+      flashStatus(text);
+    },
+    isBusy: function () {
+      return jobBusy;
     }
   };
 

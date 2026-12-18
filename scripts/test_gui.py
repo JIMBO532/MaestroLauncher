@@ -45,7 +45,7 @@ _SETTINGS_DIR = tempfile.TemporaryDirectory(prefix="maestro-test-gui-settings-")
 web.settings_path = lambda: Path(_SETTINGS_DIR.name) / "settings.json"
 
 import core  # noqa: E402
-from core import auth, installer, launch, mods, worlds  # noqa: E402
+from core import accounts, auth, installer, launch, mods, preflight, worlds  # noqa: E402
 from core.auth import Account  # noqa: E402
 from core.installer import InstallError, Progress  # noqa: E402
 from core.mods import ModError  # noqa: E402
@@ -58,6 +58,29 @@ WEB = ROOT / "gui_web" / "web"
 # test_robustness exercises the repair, with the real check put back.
 _REAL_VERSION_FILES_COMPLETE = installer.version_files_complete
 installer.version_files_complete = lambda _version_id, _directory: True
+
+# Likewise the pre-flight checks: they probe Java and read the installed
+# version, which the fakes here do not have. Every Play below passes them,
+# except in test_preflight, which drives each outcome on purpose.
+_REAL_RUN_PREFLIGHT = preflight.run_preflight
+
+
+def _preflight_all_ok(*_args: Any, **_kwargs: Any) -> preflight.PreflightResult:
+    return preflight.PreflightResult(
+        checks=[preflight.PreflightCheck("disk", preflight.OK, "Disk space", "Plenty free.")]
+    )
+
+
+preflight.run_preflight = _preflight_all_ok
+
+# Nothing here may ever open a real browser: an interactive sign-in that a
+# test forgot to fake fails loudly instead.
+def _no_browser(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("a test reached a real interactive sign-in")
+
+
+auth.login = _no_browser
+auth.login_or_refresh = _no_browser
 
 # The M7 disclaimer, word for word as in README.md.
 DISCLAIMER = (
@@ -593,16 +616,15 @@ def test_folder_change() -> None:
                 release.wait(10)
                 return TEST_ACCOUNT
 
-            auth.load_account = lambda _directory: TEST_ACCOUNT
+            accounts.add_or_update(old, TEST_ACCOUNT)
             auth.refresh = slow_refresh
-            auth.save_account = lambda _account, directory: Path(directory)
             web._client_id = lambda: "test-client-id"
             window = FakeWindow()
             api = web.Api()
             api.bind(window)  # type: ignore[arg-type]
             api.set_game_folder(str(old))
             api.restore_account()
-            started.wait(10)
+            check("the old folder's saved account is being renewed", started.wait(10))
             api.set_game_folder(str(new))
             release.set()
             join_worker("maestro-restore")
@@ -1008,11 +1030,18 @@ def test_game_crash() -> None:
                 bool(errors) and "crash-reports" in errors[0],
                 repr(errors),
             )
-            check("[startup] the user is offered the crash report", window.dialogs == ["Minecraft crashed"], repr(window.dialogs))
+            crashed = window.pushed("play.onCrashed(")
             check(
-                "[startup] and it is opened when they say yes",
-                len(opened) == 1 and opened[0].parent == instance("26.3") / "crash-reports",
-                repr(opened),
+                "[startup] the page shows the crash card, with the report on offer",
+                len(crashed) == 1 and '"hasReport": true' in crashed[0] and not window.dialogs,
+                repr(crashed),
+            )
+            opened_now = api.open_crash_report()
+            check(
+                "[startup] and Open crash report opens it",
+                opened_now.get("ok") is True
+                and len(opened) == 1 and opened[0].parent == instance("26.3") / "crash-reports",
+                f"{opened_now!r} {opened!r}",
             )
 
             errors = play("26.3-silent", "silent")
@@ -1036,7 +1065,17 @@ def test_game_crash() -> None:
                 and "old" not in errors[0].split("Log:")[0],
                 repr(errors),
             )
-            check("[bare] no dialog for an older crash report", not window.dialogs and not opened, repr(window.dialogs))
+            bare_card = window.pushed("play.onCrashed(")
+            check(
+                "[bare] the crash card still offers Copy logs, but no older crash report",
+                len(bare_card) == 1 and '"hasReport": false' in bare_card[0] and not opened,
+                repr(bare_card),
+            )
+            check(
+                "[bare] and Open crash report has nothing to open",
+                api.open_crash_report().get("ok") is False and not opened,
+                repr(opened),
+            )
 
             window.answer = False
             errors = play("26.3-late", "late")
@@ -1046,10 +1085,16 @@ def test_game_crash() -> None:
                 repr(errors),
             )
             check("[late] it reached the menu first", bool(window.pushed("job.onPlayStarted(")))
-            check("[late] declining the dialog opens nothing", not opened, repr(opened))
+            check("[late] the crash card is shown", len(window.pushed("play.onCrashed(")) == 1, repr(window.scripts))
+            check("[late] nothing opens by itself", not opened, repr(opened))
 
             errors = play("26.3-quit", "quit")
-            check("[quit] a normal quit is not an error", not errors and not window.dialogs, repr(errors))
+            check(
+                "[quit] a normal quit is not an error",
+                not errors and not window.dialogs and not window.pushed("play.onCrashed("),
+                repr(errors),
+            )
+            check("[quit] and the instance is no longer running", api._running_instance is None)
         finally:
             for owner, name, value in reversed(patched):
                 setattr(owner, name, value)
@@ -1277,6 +1322,9 @@ def test_robustness() -> None:
         api = web.Api()
         api.bind(window)  # type: ignore[arg-type]
         api.set_game_folder(temp)
+        if account is not None:
+            # Saved, as a real sign-in would have: renewing reads the store.
+            accounts.add_or_update(temp, account)
         api._account = account
         return api, window
 
@@ -1308,7 +1356,7 @@ def test_robustness() -> None:
                 "a mod install (RuntimeError)", "maestro-content-install",
                 lambda api: api.install_content("sodium", "mod", "1.21.1"), temp, TEST_ACCOUNT,
             )
-            patch(auth, "login_or_refresh", raiser(RuntimeError("boom")))
+            patch(accounts, "sign_in", raiser(RuntimeError("boom")))
             run_case(
                 "a sign in (RuntimeError)", "maestro-login",
                 lambda api: api.sign_in(), temp, TEST_ACCOUNT,
@@ -1352,7 +1400,7 @@ def test_robustness() -> None:
             patch(web.Api, "_confirm_world_state", lambda _self, *_args: True)
             patch(installer, "link_shared_data", _make_instance_only)
             patch(launch, "launch", fake_launch)
-            patch(auth, "save_account", lambda *_args: None)
+            patch(web, "_client_id", lambda: "test-client-id")
             patch(auth, "refresh", lambda *_args: renewed)
             api, window = fresh_api(temp)
             api._account_obtained = time.monotonic() - web.ACCESS_TOKEN_MAX_AGE_S - 60
@@ -1360,6 +1408,10 @@ def test_robustness() -> None:
             join_worker("maestro-play")
             check("a day-old token is renewed before launching", launched == ["renewed-token"], repr(launched))
             check("the renewed login is kept", api._account is renewed)
+            check(
+                "and its rotated token is saved for that account",
+                accounts.load_token(temp, TEST_ACCOUNT.uuid) == "renewed-refresh",
+            )
 
             # A recent token is used as it is, without a round trip.
             launched.clear()
@@ -1379,6 +1431,11 @@ def test_robustness() -> None:
             join_worker("maestro-play")
             check("an expired login does not launch", not launched, repr(launched))
             check("an expired login signs out", api._account is None and bool(window.pushed("account.onSignedOut(")))
+            check(
+                "and the account stays listed, marked Sign in again",
+                [entry.needs_sign_in for entry in accounts.list_accounts(temp)] == [True],
+                repr(accounts.list_accounts(temp)),
+            )
             errors = window.pushed("job.onError(")
             check("and says to click Sign in", bool(errors) and "Sign in" in errors[-1], repr(errors))
             check("and releases the busy flag", api._busy is False)
@@ -1386,12 +1443,17 @@ def test_robustness() -> None:
             # -- offline start --
             saved = Account(username="Tester", uuid=TEST_ACCOUNT.uuid, access_token="",
                             refresh_token="saved-refresh")
-            patch(auth, "load_account", lambda _directory: saved)
+            accounts.add_or_update(temp, saved)
             patch(auth, "refresh", raiser(network_error()))
             api, window = fresh_api(temp, None)
             api.restore_account()
             join_worker("maestro-restore")
-            check("offline, the saved login is kept", api._account is saved)
+            check(
+                "offline, the saved login is kept",
+                api._account is not None and api._account.uuid == saved.uuid
+                and not api._account.access_token,
+                repr(api._account),
+            )
             check("offline, the page shows it signed in", bool(window.pushed("account.onSignedIn(")))
             check("offline, the restore flag clears", api._restoring is False)
             launched.clear()
@@ -1444,6 +1506,795 @@ def test_robustness() -> None:
         check("a version missing its client jar is repaired on Play", repaired == ["1.21.1"], repr(repaired))
 
 
+# -- M9: pre-flight, repair, copy logs, accounts, skins, joins and packs -------
+
+
+class _Patcher:
+    """Monkeypatches undone in reverse order."""
+
+    def __init__(self) -> None:
+        self.saved: list[tuple[Any, str, Any]] = []
+
+    def __call__(self, owner: Any, name: str, value: Any) -> None:
+        self.saved.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    def undo(self) -> None:
+        for owner, name, value in reversed(self.saved):
+            setattr(owner, name, value)
+        self.saved.clear()
+
+
+def _menu_launch(record: list[dict]) -> Callable[..., Any]:
+    """A launch.launch stand-in whose game reaches the menu and exits at once."""
+
+    def fake_launch(version_id: str, directory: Any, user: str, uuid: str, token: str, **kwargs: Any) -> Any:
+        game_directory = Path(kwargs["game_directory"])
+        game_directory.mkdir(parents=True, exist_ok=True)
+        log = game_directory / "fake.log"
+        log.write_text("[Render thread/INFO]: Sound engine started\n", encoding="utf-8")
+        record.append({"version_id": version_id, "token": token, **kwargs})
+        return launch.RunningGame(process=_FakeProcess(), log_path=log, command=[])  # type: ignore[arg-type]
+
+    return fake_launch
+
+
+def _play_api(temp: str) -> tuple[web.Api, FakeWindow]:
+    window = FakeWindow()
+    api = web.Api()
+    api.bind(window)  # type: ignore[arg-type]
+    api.set_game_folder(temp)
+    api._account = TEST_ACCOUNT
+    api._account_obtained = time.monotonic()
+    return api, window
+
+
+def _payload(script: str) -> Any:
+    """The JSON argument of one pushed call."""
+    import json
+
+    return json.loads(script[script.index("(") + 1: script.rindex(")")])
+
+
+def test_preflight() -> None:
+    """Play runs the pre-flight after installing: ok launches silently, warn
+    and block stop with a checklist, and Launch anyway passes warnings only."""
+    print("\nPre-flight before Play\n")
+    patch = _Patcher()
+    launches: list[dict] = []
+    calls: list[dict] = []
+    verdict = {"status": preflight.OK}
+
+    def fake_preflight(game: Any, version_id: str, variant: str, memory_mb: int, instance: Any, **_kw: Any) -> Any:
+        calls.append({"version_id": version_id, "variant": variant, "memory": memory_mb, "instance": Path(instance)})
+        checks = [preflight.PreflightCheck("disk", preflight.OK, "Disk space", "Plenty free.")]
+        if verdict["status"] == preflight.WARN:
+            checks.append(preflight.PreflightCheck(
+                "ram", preflight.WARN, "Memory", "2 GB is low for mods.", preflight.FIX_AUTO_RAM))
+        elif verdict["status"] == preflight.BLOCK:
+            checks.append(preflight.PreflightCheck(
+                "install", preflight.BLOCK, "Game files", "The client jar is damaged.", preflight.FIX_REPAIR))
+        return preflight.PreflightResult(checks=checks, recommended_memory_mb=4096, profile_id=version_id)
+
+    try:
+        patch(preflight, "run_preflight", fake_preflight)
+        patch(web.Api, "_ensure_profile", lambda _self, version, *_a: f"fabric-loader-0.16.10-{version}")
+        patch(web.Api, "_confirm_world_state", lambda _self, *_a: True)
+        patch(installer, "link_shared_data", _make_instance_only)
+        patch(launch, "launch", _menu_launch(launches))
+        with tempfile.TemporaryDirectory(prefix="maestro-test-preflight-") as temp:
+            api, window = _play_api(temp)
+
+            api.play("1.21.1", "fabric", 3072)
+            join_worker("maestro-play")
+            join_worker("maestro-play-watch")
+            check("all-ok launches without showing anything", len(launches) == 1 and not window.pushed("preflight.onResult("), repr(window.scripts))
+            check(
+                "the checks ran after the install, on the installed profile",
+                calls and calls[0]["version_id"] == "fabric-loader-0.16.10-1.21.1" and calls[0]["memory"] == 3072,
+                repr(calls),
+            )
+            check(
+                "and on the instance the game launches in",
+                calls and calls[0]["instance"] == Path(launches[0]["game_directory"]),
+                repr(calls),
+            )
+
+            verdict["status"] = preflight.WARN
+            launches.clear()
+            window.scripts.clear()
+            api.play("1.21.1", "fabric", 2048)
+            join_worker("maestro-play")
+            shown = window.pushed("preflight.onResult(")
+            check("a warning stops the launch", not launches, repr(launches))
+            check("and sends the checklist", len(shown) == 1, repr(window.scripts))
+            payload = _payload(shown[0]) if shown else {}
+            check(
+                "the checklist carries status, fix and the RAM to set",
+                payload.get("status") == "warn" and payload.get("blocked") is False
+                and payload.get("recommendedMemoryMb") == 4096
+                and any(c.get("fix") == "auto_fix_ram" for c in payload.get("checks", [])),
+                repr(payload),
+            )
+            check(
+                "and the request to replay, for Launch anyway / Auto-fix RAM",
+                payload.get("request") == {"version": "1.21.1", "variant": "fabric", "memoryMb": 2048, "join": None},
+                repr(payload.get("request")),
+            )
+            check("the busy flag is released at the checklist", api._busy is False)
+
+            api.play("1.21.1", "fabric", 2048, None, True)
+            join_worker("maestro-play")
+            join_worker("maestro-play-watch")
+            check("Launch anyway goes past warnings", len(launches) == 1, repr(launches))
+
+            verdict["status"] = preflight.BLOCK
+            launches.clear()
+            window.scripts.clear()
+            api.play("1.21.1", "fabric", 2048, None, True)
+            join_worker("maestro-play")
+            blocked = window.pushed("preflight.onResult(")
+            check("a blocker stops even Launch anyway", not launches and len(blocked) == 1, repr(window.scripts))
+            check(
+                "and offers Repair",
+                bool(blocked) and _payload(blocked[0]).get("blocked") is True
+                and any(c.get("fix") == "repair" for c in _payload(blocked[0]).get("checks", [])),
+                repr(blocked),
+            )
+
+            # Auto-fix RAM: the page saves recommendedMemoryMb and plays again.
+            def ram_rule(game: Any, version_id: str, variant: str, memory_mb: int, instance: Any, **_kw: Any) -> Any:
+                status = preflight.WARN if memory_mb < 4096 else preflight.OK
+                return preflight.PreflightResult(
+                    checks=[preflight.PreflightCheck("ram", status, "Memory", "detail", preflight.FIX_AUTO_RAM)],
+                    recommended_memory_mb=4096,
+                )
+
+            preflight.run_preflight = ram_rule
+            launches.clear()
+            api.play("1.21.1", "fabric", 2048)
+            join_worker("maestro-play")
+            check("too little RAM stops at the checklist", not launches)
+            api.play("1.21.1", "fabric", 4096)
+            join_worker("maestro-play")
+            join_worker("maestro-play-watch")
+            check(
+                "after Auto-fix RAM the same Play launches with the new memory",
+                len(launches) == 1 and launches[0]["memory_mb"] == 4096,
+                repr(launches),
+            )
+
+            # A check that crashes must not be what stops a launch.
+            preflight.run_preflight = lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
+            launches.clear()
+            api.play("1.21.1", "fabric", 4096)
+            join_worker("maestro-play")
+            join_worker("maestro-play-watch")
+            check("a pre-flight that crashes does not block Play", len(launches) == 1, repr(launches))
+    finally:
+        patch.undo()
+
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    check(
+        "the page's Auto-fix RAM saves the recommendation and plays again",
+        'writeLocal("maestro.memoryMb", String(result.recommendedMemoryMb))' in script
+        and "startPlay(result.request.version, result.request.variant, result.request.join, false)" in script,
+    )
+    check(
+        "Launch anyway is off for blockers",
+        "preflightLaunchButton.disabled = jobBusy || !!preflightResult.blocked" in script,
+    )
+
+
+def test_repair() -> None:
+    """Repair runs on a worker with progress, can be cancelled, and refuses
+    while that instance's game runs or another job does."""
+    print("\nRepair game files\n")
+    from core import repair
+
+    patch = _Patcher()
+    started = threading.Event()
+    seen: list[tuple] = []
+
+    def slow_repair(game: Any, version_id: str, variant: str, instance: Any,
+                    on_progress: Any = None, cancel_event: Any = None) -> Any:
+        seen.append((version_id, variant, Path(instance)))
+        if on_progress:
+            on_progress(Progress("Checking files", 1, 2))
+        started.set()
+        if cancel_event is not None and cancel_event.wait(10):
+            raise repair.RepairCancelled("Cancelled.")
+        raise AssertionError("cancel never arrived")
+
+    try:
+        patch(repair, "repair_instance", slow_repair)
+        patch(web.Api, "_run_migration", lambda _self, *_a, **_k: None)
+        with tempfile.TemporaryDirectory(prefix="maestro-test-repair-") as temp:
+            api, window = _play_api(temp)
+            result = api.repair_game("1.21.1", "fabric")
+            check("Repair starts", result.get("ok") is True, repr(result))
+            check("the worker reports progress", started.wait(10))
+            check("the page is told to show Cancel", bool(window.pushed("repair.onStarted(")))
+            second = api.repair_game("1.21.1", "fabric")
+            check("a second repair is refused while one runs", second.get("ok") is False, repr(second))
+            api.cancel_repair()
+            join_worker("maestro-repair")
+            check(
+                "Cancel stops it and says so",
+                any("Repair cancelled" in s for s in window.pushed("job.onResult(")),
+                repr(window.scripts),
+            )
+            check("Cancel is hidden again", bool(window.pushed("repair.onFinished(")))
+            check("the busy flag is released", api._busy is False)
+            check(
+                "it repaired the selected variant's instance",
+                seen and seen[0][:2] == ("1.21.1", "fabric")
+                and seen[0][2] == installer.variant_instance("1.21.1", "fabric", Path(temp).resolve()),
+                repr(seen),
+            )
+            check("progress reached the bar", bool(window.pushed("job.onProgress(")))
+
+            # Refused while that instance's game runs.
+            class Running:
+                pid = 99
+
+                def is_running(self) -> bool:
+                    return True
+
+            api._game = Running()  # type: ignore[assignment]
+            api._running_instance = installer.variant_instance("1.21.1", "fabric", Path(temp).resolve())
+            refused = api.repair_game("1.21.1", "fabric")
+            check(
+                "refused while that instance's game runs, in plain words",
+                refused.get("ok") is False and refused.get("error") == "Close Minecraft first, then click Repair again.",
+                repr(refused),
+            )
+            check("_instance_running sees it", api._instance_running(api._running_instance))
+            check("another instance is not running", not api._instance_running(Path(temp) / "elsewhere"))
+
+            # A finished repair shows its summary.
+            api._game = None
+            api._running_instance = None
+            patch(repair, "repair_instance", lambda *_a, **_k: repair.RepairSummary(checked_files=10, repaired_files=2))
+            window.scripts.clear()
+            api.repair_game("1.21.1", "vanilla")
+            join_worker("maestro-repair")
+            reports = window.pushed("report.onShow(")
+            check(
+                "a finished repair shows the summary",
+                len(reports) == 1 and "Checked 10 files, repaired 2. Ready to play." in reports[0],
+                repr(window.scripts),
+            )
+            patch(repair, "repair_instance", lambda *_a, **_k: (_ for _ in ()).throw(repair.RepairError("No internet. Click Repair again.")))
+            window.scripts.clear()
+            api.repair_game("1.21.1", "vanilla")
+            join_worker("maestro-repair")
+            check(
+                "a failed repair says why and unlocks",
+                any("No internet" in s for s in window.pushed("job.onError(")) and api._busy is False,
+                repr(window.scripts),
+            )
+    finally:
+        patch.undo()
+
+
+def test_copy_logs() -> None:
+    """Copy logs writes the bundle with every known token as a secret, puts
+    the file on the clipboard, and falls back to the path, then to nothing."""
+    print("\nCopy logs for help\n")
+    patch = _Patcher()
+    written: list[dict] = []
+    clipboard: list[list[tuple[int, bytes]]] = []
+    revealed: list[Path] = []
+    behaviour = {"file": True, "text": True}
+
+    def fake_write(output: Any, game: Any, instance: Any, version_id: str, variant: str,
+                   memory_mb: int, launcher_log: Any, java_path: Any, account_tokens: Any = ()) -> Path:
+        target = Path(output) / "maestro-support-test.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("bundle", encoding="utf-8")
+        written.append({"instance": Path(instance), "version_id": version_id, "variant": variant,
+                        "memory": memory_mb, "tokens": list(account_tokens)})
+        return target
+
+    def fake_clipboard(items: list[tuple[int, bytes]]) -> bool:
+        clipboard.append(items)
+        if items[0][0] == web.CF_HDROP:
+            return behaviour["file"]
+        return behaviour["text"]
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-logs-") as temp, \
+            tempfile.TemporaryDirectory(prefix="maestro-test-support-") as support:
+        try:
+            patch(web.logbundle, "write_bundle", fake_write)
+            patch(web, "_clipboard_set", fake_clipboard)
+            patch(web, "support_dir", lambda: Path(support))
+            patch(web, "_reveal_in_explorer", revealed.append)
+            patch(installer, "find_java_executable", lambda *_a, **_k: None)
+            api, window = _play_api(temp)
+            other = Account(username="Second", uuid="11111111111111111111111111111111",
+                            access_token="", refresh_token="second-refresh-secret")
+            accounts.add_or_update(temp, TEST_ACCOUNT)
+            accounts.add_or_update(temp, other, make_active=False)
+
+            started = api.copy_logs("1.21.1", "fabric", 3072)
+            check("Copy logs starts", started.get("ok") is True, repr(started))
+            join_worker("maestro-logs")
+            tokens = written[0]["tokens"] if written else []
+            check(
+                "every known token is passed as a secret",
+                {"fake-access-token", "fake-refresh-token", "second-refresh-secret"} <= set(tokens),
+                repr(tokens),
+            )
+            check(
+                "for the selected version and its instance",
+                written and written[0]["version_id"] == "1.21.1" and written[0]["memory"] == 3072
+                and written[0]["instance"] == installer.variant_instance("1.21.1", "fabric", Path(temp).resolve()),
+                repr(written),
+            )
+            hdrop = clipboard[0][0] if clipboard else (0, b"")
+            check("the file goes on the clipboard as CF_HDROP", hdrop[0] == web.CF_HDROP, repr(hdrop[0]))
+            check(
+                "naming the saved bundle, wide and double-null terminated",
+                hdrop[1][20:].decode("utf-16-le") == str(Path(support) / "maestro-support-test.txt") + "\0\0",
+                repr(hdrop[1][20:60]),
+            )
+            saved = window.pushed("support.onSaved(")
+            check(
+                "the page says it is saved, copied and token-free",
+                saved and "Saved and copied -- paste it into Discord. Login tokens were removed automatically."
+                in saved[0] and '"copied": "file"' in saved[0],
+                repr(saved),
+            )
+            check("no token ever reaches the page", not any(
+                secret in script for script in window.scripts
+                for secret in ("fake-access-token", "fake-refresh-token", "second-refresh-secret")))
+            opened = api.open_support_folder()
+            check(
+                "Open folder selects the bundle in Explorer",
+                opened.get("ok") is True and revealed == [Path(support) / "maestro-support-test.txt"],
+                repr(revealed),
+            )
+
+            behaviour["file"] = False
+            clipboard.clear()
+            window.scripts.clear()
+            api.copy_logs("1.21.1", "fabric", 3072)
+            join_worker("maestro-logs")
+            saved = window.pushed("support.onSaved(")
+            check(
+                "if CF_HDROP fails, the path is copied as text instead",
+                len(clipboard) == 2 and clipboard[1][0][0] == web.CF_UNICODETEXT
+                and clipboard[1][0][1].decode("utf-16-le").rstrip("\0") == str(Path(support) / "maestro-support-test.txt"),
+                repr(clipboard),
+            )
+            check("and the page says so", saved and '"copied": "path"' in saved[0] and "location was copied" in saved[0], repr(saved))
+
+            behaviour["text"] = False
+            window.scripts.clear()
+            api.copy_logs("1.21.1", "fabric", 3072)
+            join_worker("maestro-logs")
+            saved = window.pushed("support.onSaved(")
+            check(
+                "if nothing can be copied, it still says where the file is",
+                saved and '"copied": null' in saved[0] and "Open folder" in saved[0],
+                repr(saved),
+            )
+
+            # After a crash the card asks with no version: the last launch.
+            api._last_launch = {"version": "fabric-loader-0.16.10-1.21.1", "variant": "fabric",
+                                "gameDirectory": Path(temp) / "inst", "memoryMb": 6144}
+            written.clear()
+            api.copy_logs()
+            join_worker("maestro-logs")
+            check(
+                "the crash card's Copy logs describes the game that stopped",
+                written and written[0]["version_id"] == "fabric-loader-0.16.10-1.21.1"
+                and written[0]["memory"] == 6144 and written[0]["instance"] == Path(temp) / "inst",
+                repr(written),
+            )
+            api._last_launch = None
+            nothing = api.copy_logs()
+            check("with no launch and no version it asks for a version", nothing.get("ok") is False, repr(nothing))
+
+            patch(web.logbundle, "write_bundle", lambda *_a, **_k: (_ for _ in ()).throw(
+                web.logbundle.LogBundleError("The support file could not be saved. Check free disk space.")))
+            window.scripts.clear()
+            api.copy_logs("1.21.1", "fabric", 3072)
+            join_worker("maestro-logs")
+            check(
+                "a bundle that cannot be written says why",
+                bool(window.pushed("support.onFailed(")) and any("free disk space" in s for s in window.pushed("job.onError(")),
+                repr(window.scripts),
+            )
+            check("and a later Copy logs is not blocked", api._copying is False)
+        finally:
+            patch.undo()
+
+
+def test_accounts() -> None:
+    """Accounts through the Api: migration of the old single login, add,
+    switch, remove (asked first), Sign in again -- tokens never in the page."""
+    print("\nMultiple accounts\n")
+    patch = _Patcher()
+    first = Account(username="Alpha", uuid="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    access_token="alpha-access", refresh_token="alpha-refresh")
+    second = Account(username="Bravo", uuid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                     access_token="bravo-access", refresh_token="bravo-refresh")
+    by_token = {"alpha-refresh": first, "bravo-refresh": second}
+    logins: list[dict] = []
+
+    def fake_refresh(_client_id: str, token: str) -> Account:
+        if token not in by_token:
+            raise auth.LoginRequired("expired")
+        return by_token[token]
+
+    def fake_login(_client_id: str, **kwargs: Any) -> Account:
+        logins.append(kwargs)
+        return second
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-accounts-") as temp:
+        try:
+            patch(web, "_client_id", lambda: "test-client-id")
+            patch(auth, "refresh", fake_refresh)
+            patch(auth, "login", fake_login)
+
+            # The old single-account file, as an older version wrote it.
+            auth.save_account(first, temp)
+            window = FakeWindow()
+            api = web.Api()
+            api.bind(window)  # type: ignore[arg-type]
+            api.set_game_folder(temp)
+            api.restore_account()
+            join_worker("maestro-restore")
+            check("the old saved login is migrated and restored", api._account is not None and api._account.uuid == first.uuid)
+            check(
+                "the old file is kept aside, not deleted",
+                not auth.account_path(temp).exists()
+                and Path(str(auth.account_path(temp)) + ".migrated").exists(),
+            )
+            listed = window.pushed("account.onAccounts(")
+            check("the page gets the account list", bool(listed) and '"username": "Alpha"' in listed[-1], repr(listed))
+
+            # Add account: Microsoft's picker, then it is active.
+            result = api.sign_in()
+            join_worker("maestro-login")
+            check("Add account signs in with the account picker", result.get("ok") is True and logins and logins[0].get("select_account") is True, repr(logins))
+            check("the new account is active", api._account is second and accounts.get_active(temp).uuid == second.uuid)
+            names = [entry["username"] for entry in api.get_accounts()["accounts"]]
+            check("both accounts are listed", sorted(names) == ["Alpha", "Bravo"], repr(names))
+
+            # Switch back.
+            switched = api.switch_account(first.uuid)
+            join_worker("maestro-restore")
+            check("switching renews and activates the chosen account", switched.get("ok") is True and api._account is first, repr(switched))
+            check("the choice is persisted", accounts.get_active(temp).uuid == first.uuid)
+            check("the label follows", '"username": "Alpha"' in window.pushed("account.onSignedIn(")[-1])
+
+            # An expired one is kept, flagged Sign in again.
+            del by_token["bravo-refresh"]
+            api.switch_account(second.uuid)
+            join_worker("maestro-restore")
+            entry = next(e for e in api.get_accounts()["accounts"] if e["uuid"] == second.uuid)
+            check("an expired login stays listed as Sign in again", entry["needsSignIn"] is True and api._account is None, repr(entry))
+            by_token["bravo-refresh"] = second
+            api.sign_in()
+            join_worker("maestro-login")
+            entry = next(e for e in api.get_accounts()["accounts"] if e["uuid"] == second.uuid)
+            check("Sign in again clears the flag", entry["needsSignIn"] is False and api._account is second, repr(entry))
+
+            # Remove asks first; Cancel keeps it.
+            window.answer = False
+            kept = api.remove_account(first.uuid)
+            check("Remove asks first, and Cancel keeps the account", kept.get("cancelled") is True and len(accounts.list_accounts(temp)) == 2, repr(kept))
+            check("through the owned dialog helper", window.dialogs[-1:] == ["Remove account"], repr(window.dialogs))
+
+            # Removing the active one falls to the next account.
+            api.switch_account(first.uuid)
+            join_worker("maestro-restore")
+            window.answer = True
+            removed = api.remove_account(first.uuid)
+            join_worker("maestro-restore")
+            check("removing the active account switches to the next", removed.get("ok") is True and api._account is not None and api._account.uuid == second.uuid, repr(api._account))
+            check("it is gone from the store", [e.uuid for e in accounts.list_accounts(temp)] == [second.uuid])
+
+            removed = api.remove_account(second.uuid)
+            check("removing the last one signs out", removed.get("ok") is True and api._account is None)
+            check("and the page falls back to Sign in", window.pushed("account.onSignedOut(") != [])
+
+            # Busy: account changes wait for the job.
+            api._busy = True
+            check("no switching while a job runs", api.switch_account(first.uuid).get("ok") is False)
+            api._busy = False
+
+            # Integration: a skin picked for one account is dropped on switch.
+            api.sign_in()
+            join_worker("maestro-login")
+            accounts.add_or_update(temp, first, make_active=False)
+            api._pending_skin = b"picked-for-bravo"
+            api.switch_account(first.uuid)
+            join_worker("maestro-restore")
+            check("switching drops a skin picked for the old account", api._pending_skin is None)
+
+            # Remove is refused while a restore is still in flight.
+            api._restoring = True
+            refused = api.remove_account(second.uuid)
+            api._restoring = False
+            check("no removing while a login is being restored", refused.get("ok") is False
+                  and len(accounts.list_accounts(temp)) == 2, repr(refused))
+
+            # A play worker that finds no account says so and unlocks.
+            api._account = None
+            api._busy = True
+            api._play_worker("1.21.1", "vanilla", 2048)
+            check("a play worker with no account releases the busy flag", api._busy is False)
+            check("and says to sign in", "Sign in first" in (window.pushed("job.onError(") or [""])[-1])
+
+            # A token a game was launched with stays redacted after a switch.
+            api._launch_tokens.add("old-launch-access")
+            check("launch tokens are redacted from support bundles",
+                  "old-launch-access" in api._known_tokens(Path(temp)))
+
+            # The Skin panel follows a switch.
+            page = (WEB / "app.js").read_text(encoding="utf-8")
+            check("the Skin panel reloads when the account changes",
+                  "accountUuid !== previousUuid && skinsPanel && !skinsPanel.hidden" in page)
+
+            secrets = ("alpha-access", "alpha-refresh", "bravo-access", "bravo-refresh")
+            check(
+                "no token ever reaches the page",
+                not any(secret in script for script in window.scripts for secret in secrets),
+            )
+        finally:
+            patch.undo()
+
+
+def _skin_png(width: int = 64, height: int = 64) -> bytes:
+    import io as _io
+
+    from PIL import Image as _Image
+
+    buffer = _io.BytesIO()
+    _Image.new("RGBA", (width, height), (120, 80, 40, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class _PickingWindow(FakeWindow):
+    """A FakeWindow whose file dialog returns ``picked``."""
+
+    def __init__(self, picked: list[str]) -> None:
+        super().__init__()
+        self.picked = picked
+
+    def create_file_dialog(self, *_args: Any, **_kwargs: Any) -> list[str]:
+        return self.picked
+
+
+def test_skins() -> None:
+    """Skin profile, offline cache, picking (validated before preview) and
+    upload with one refresh after a 401."""
+    print("\nSkins\n")
+    from core import skins
+
+    patch = _Patcher()
+    png = _skin_png()
+    uploads: list[tuple[str, str]] = []
+
+    profile = skins.Profile(
+        name="Tester", uuid=TEST_ACCOUNT.uuid, skins=(), capes=(),
+        active_skin_url="https://textures.minecraft.net/texture/abc", active_variant="SLIM",
+        active_cape_url="https://textures.minecraft.net/texture/cape",
+    )
+
+    def fake_fetch(url: str, cache: Any, uuid: str) -> bytes:
+        data = _skin_png(64, 32) if url.endswith("cape") else png
+        folder = Path(cache)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{uuid}.png").write_bytes(data)
+        return data
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-skins-") as temp, \
+            tempfile.TemporaryDirectory(prefix="maestro-test-skincache-") as cache:
+        try:
+            patch(web, "skins_cache_dir", lambda: Path(cache))
+            patch(web, "_client_id", lambda: "test-client-id")
+            patch(skins, "get_profile", lambda token: profile)
+            patch(skins, "fetch_skin_png", fake_fetch)
+            api, window = _play_api(temp)
+            accounts.add_or_update(temp, TEST_ACCOUNT)
+
+            api.get_skin()
+            join_worker("maestro-skin")
+            shown = window.pushed("skins.onProfile(")
+            payload = _payload(shown[0]) if shown else {}
+            check(
+                "the profile arrives with skin, cape and model",
+                payload.get("variant") == "slim" and str(payload.get("skin", "")).startswith("data:image/png;base64,")
+                and str(payload.get("cape", "")).startswith("data:image/png") and payload.get("offline") is False,
+                repr({k: (v[:30] if isinstance(v, str) else v) for k, v in payload.items()}),
+            )
+            heads = [e for e in api.get_accounts()["accounts"] if e["uuid"] == TEST_ACCOUNT.uuid]
+            check("the account list now has a face to crop", heads and str(heads[0]["skin"]).startswith("data:image/png"), repr(heads))
+
+            patch(skins, "get_profile", lambda token: (_ for _ in ()).throw(skins.SkinOffline("offline")))
+            window.scripts.clear()
+            api.get_skin()
+            join_worker("maestro-skin")
+            offline = _payload(window.pushed("skins.onProfile(")[0])
+            check(
+                "offline shows the cached copy with a note",
+                offline.get("offline") is True and str(offline.get("skin", "")).startswith("data:image/png")
+                and "offline" in str(offline.get("note")).lower(),
+                repr(offline.get("note")),
+            )
+
+            # Picking: validated in Python before any preview.
+            bad = Path(temp) / "bad.png"
+            bad.write_bytes(_skin_png(100, 100))
+            picker = _PickingWindow([str(bad)])
+            api.bind(picker)  # type: ignore[arg-type]
+            refused = api.pick_skin_file()
+            check("a wrong-sized file is refused with the reason", refused.get("ok") is False and "64x64" in refused.get("error", ""), repr(refused))
+            good = Path(temp) / "good.png"
+            good.write_bytes(png)
+            picker.picked = [str(good)]
+            picked = api.pick_skin_file()
+            check("a good file comes back as a preview", picked.get("ok") is True and picked.get("dataUrl", "").startswith("data:image/png"), repr(picked.get("name")))
+            check("the bytes stay in Python for the upload", api._pending_skin == png)
+
+            # Upload: 401 once, renewed through accounts.ensure_fresh, retried.
+            renewed = Account(username="Tester", uuid=TEST_ACCOUNT.uuid, access_token="renewed-access", refresh_token="renewed-refresh")
+            patch(auth, "refresh", lambda *_a: renewed)
+
+            def fake_upload(token: str, data: bytes, variant: str = "classic") -> None:
+                uploads.append((token, variant))
+                if token == "fake-access-token":
+                    raise skins.SkinAuthExpired("expired")
+                return None
+
+            patch(skins, "upload_skin", fake_upload)
+            patch(skins, "get_profile", lambda token: profile)
+            started = api.upload_skin("classic")
+            join_worker("maestro-skin-upload")
+            join_worker("maestro-skin")
+            check("Upload starts", started.get("ok") is True, repr(started))
+            check(
+                "a 401 is renewed once and retried",
+                uploads == [("fake-access-token", "classic"), ("renewed-access", "classic")],
+                repr(uploads),
+            )
+            check("the renewed login is kept", api._account is not None and api._account.access_token == "renewed-access")
+            check("the preview is refreshed after upload", bool(picker.pushed("skins.onUploaded(")) and bool(picker.pushed("skins.onProfile(")))
+            check("the picked file is forgotten after upload", api._pending_skin is None)
+
+            for error, words in (
+                (skins.SkinRateLimited("429"), "too many skin changes"),
+                (skins.SkinOffline("offline"), "offline"),
+                (skins.InvalidSkin("Minecraft rejected that skin."), "rejected"),
+            ):
+                api._pending_skin = png
+                patch(skins, "upload_skin", lambda *_a, _e=error, **_k: (_ for _ in ()).throw(_e))
+                picker.scripts.clear()
+                api.upload_skin("slim")
+                join_worker("maestro-skin-upload")
+                failed = picker.pushed("skins.onUploadFailed(")
+                check(f"{type(error).__name__} gets a plain message", bool(failed) and words in failed[0].lower() and api._busy is False, repr(failed))
+            check("an unknown model is refused", api.upload_skin("wide").get("ok") is False)
+        finally:
+            patch.undo()
+
+
+def test_join_and_packs() -> None:
+    """play() with join=(host, port) and with a "pack:<folder>" variant;
+    packs are listed in the version selector."""
+    print("\nJoin and modpacks\n")
+    from core import mrpack
+
+    patch = _Patcher()
+    launches: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="maestro-test-packs-") as temp:
+        root = Path(temp).resolve()
+        pack_dir = root / "maestro-instances" / "pack-cozy"
+        pack_dir.mkdir(parents=True)
+        (pack_dir / "options.txt").write_text("pack's own options", encoding="utf-8")
+        pack = mrpack.PackInstance(
+            name="Cozy Pack", slug="cozy", directory=pack_dir, minecraft_version="1.20.1",
+            loader_version="0.15.11", version_id_to_launch="fabric-loader-0.15.11-1.20.1",
+        )
+        checked: list[tuple] = []
+
+        def record_preflight(game: Any, version_id: str, variant: str, memory_mb: int, instance: Any, **_k: Any) -> Any:
+            checked.append((version_id, variant, Path(instance)))
+            return _preflight_all_ok()
+
+        def forbid_link(*_a: Any, **_k: Any) -> list[str]:
+            raise AssertionError("a pack's folder must not be linked to the shared one")
+
+        try:
+            patch(mrpack, "list_packs", lambda _directory: [pack])
+            patch(installer, "is_installed", lambda _version_id, _directory: True)
+            patch(preflight, "run_preflight", record_preflight)
+            patch(web.Api, "_confirm_world_state", lambda _self, *_a: True)
+            patch(web.Api, "_ensure_profile", lambda _self, version, *_a: version)
+            patch(launch, "launch", _menu_launch(launches))
+            api, window = _play_api(temp)
+
+            # -- join --
+            patch(installer, "link_shared_data", _make_instance_only)
+            api.play("1.21.1", "vanilla", 2048, {"host": "play.example.net", "port": 25570})
+            join_worker("maestro-play")
+            join_worker("maestro-play-watch")
+            check("join=(host, port) reaches core.launch", launches and launches[0].get("join") == ("play.example.net", 25570), repr(launches))
+            check("the pre-flight ran for the join too", len(checked) == 1, repr(checked))
+            check(
+                "an invalid port is refused before anything starts",
+                api.play("1.21.1", "vanilla", 2048, {"host": "x", "port": 70000}).get("ok") is False,
+            )
+            check("a missing host is refused", api.play("1.21.1", "vanilla", 2048, {"host": " ", "port": 25565}).get("ok") is False)
+
+            # -- pack --
+            patch(installer, "link_shared_data", forbid_link)
+            launches.clear()
+            checked.clear()
+            result = api.play("", "pack:pack-cozy", 4096)
+            join_worker("maestro-play")
+            seen_running = api._running_instance
+            join_worker("maestro-play-watch")
+            check("a pack variant starts", result.get("ok") is True, repr(result))
+            check(
+                "it launches the pack's profile in the pack's own folder",
+                launches and launches[0]["version_id"] == "fabric-loader-0.15.11-1.20.1"
+                and Path(launches[0]["game_directory"]) == pack_dir,
+                repr(launches),
+            )
+            check("the pack's own files are untouched", (pack_dir / "options.txt").read_text(encoding="utf-8") == "pack's own options")
+            check("the pre-flight ran for the pack, as Fabric", checked == [("fabric-loader-0.15.11-1.20.1", "fabric", pack_dir)], repr(checked))
+            check("the running instance was the pack folder", seen_running == pack_dir or api._running_instance is None, repr(seen_running))
+            api.play("", "pack:pack-gone", 2048)
+            join_worker("maestro-play")
+            errors = window.pushed("job.onError(")
+            check("an unknown pack is refused with a reason", bool(errors) and "not installed" in errors[-1], repr(errors))
+
+            # -- the version list --
+            patch(web, "_ordered_versions", lambda _directory: ([{"version": "1.21.1", "fabricInstalled": True,
+                                                                  "optimizedInstalled": False, "vanillaInstalled": True}], None))
+            patch(installer, "mixed_version_mods", lambda _directory: {})
+            patch(web.Api, "_run_migration", lambda _self, *_a, **_k: None)
+            window.scripts.clear()
+            api.list_versions()
+            join_worker("maestro-versions")
+            loaded = window.pushed("versions.onLoaded(")
+            packs = _payload(loaded[0]).get("packs") if loaded else None
+            check(
+                "installed packs are in the version list",
+                packs == [{"variant": "pack:pack-cozy", "label": "Cozy Pack · 1.20.1", "name": "Cozy Pack",
+                           "version": "1.20.1", "loader": "fabric"}],
+                repr(packs),
+            )
+        finally:
+            patch.undo()
+
+
+def test_page_contract() -> None:
+    """window.Maestro for extra.js, and the new screens are in the page."""
+    print("\nPage contract\n")
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    for name in ("play", "refreshVersions", "selection", "memoryMb", "showError", "showNotice", "showResult", "isBusy"):
+        check(f"window.Maestro.{name} is defined", re.search(rf"window\.Maestro = \{{[\s\S]*?\b{name}: function", script) is not None)
+    check("Maestro.play goes through the Play path", "return startPlay(version, variant, opts.join || null, false);" in script)
+    check("app.js loads before extra.js", html.index('src="app.js"') < html.index('src="extra.js"'))
+    for element in ("preflight", "crash", "support", "skins-panel", "account-list", "account-add",
+                    "repair-game", "settings-copy-logs", "about-copy-logs", "job-cancel", "skin-front", "skin-back"):
+        check(f"#{element} is in the page", f'id="{element}"' in html)
+    check("the skin canvases are pixelated", "image-rendering: pixelated" in (WEB / "styles.css").read_text(encoding="utf-8"))
+    check("no third-party head service", "mc-heads" not in script and "crafatar" not in script)
+    check("Sign out is gone in favour of Remove", "account-sign-out" not in html)
+    for method in ("repair_game", "cancel_repair", "copy_logs", "open_support_folder", "open_crash_report",
+                   "get_accounts", "switch_account", "remove_account", "get_skin", "pick_skin_file", "upload_skin"):
+        check(f"Api.{method} exists and the page calls it", hasattr(web.Api, method) and f"api.{method}(" in script)
+
+
 def main() -> int:
     print("MaestroLauncher GUI test (gui_web, headless)\n")
 
@@ -1463,6 +2314,13 @@ def main() -> int:
         test_game_crash()
         test_variant_instances()
         test_robustness()
+        test_preflight()
+        test_repair()
+        test_copy_logs()
+        test_accounts()
+        test_skins()
+        test_join_and_packs()
+        test_page_contract()
     except Exception as exc:  # noqa: BLE001
         print(f"\nFAILED: the test itself blew up: {type(exc).__name__}: {exc}")
         raise

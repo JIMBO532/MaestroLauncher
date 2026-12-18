@@ -134,19 +134,23 @@ jobs:
           $hash = ((Get-Content 'dist/MaestroLauncherSetup.exe.sha256' -Raw) -split '\s+')[0]
           Install-LauncherBuild (Resolve-Path 'dist/MaestroLauncherSetup.exe').Path $hash $env:EXPECTED_VERSION $options
           if ((Get-FileHash $exe).Hash -ne $env:EXPECTED_HASH) { throw 'Installed executable differs from build' }
-          if ($env:SCENARIO -eq 'fresh') { Start-Process -FilePath $exe -WindowStyle Hidden }
+          # Simulate opening the installed app from Explorer on the runner.
+          if ($env:SCENARIO -eq 'fresh') { Invoke-Item -LiteralPath $exe }
           $deadline = (Get-Date).AddSeconds(90)
           do {
             Start-Sleep -Seconds 1
             $window = Get-Process -Name MaestroLauncher -ErrorAction SilentlyContinue |
-              Where-Object { $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 -and $_.Responding } |
+              Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'MaestroLauncher' -and $_.Responding } |
               Select-Object -First 1
           } until ($window -or (Get-Date) -ge $deadline)
           if (!$window) { throw 'No responsive launcher window' }
+          # Hold the child handle before it exits so Windows retains the exit code.
+          $app = [Diagnostics.Process]::GetProcessById($window.Id)
+          $null = $app.Handle
           Start-Sleep -Seconds 5
-          if (!$window.CloseMainWindow() -or !$window.WaitForExit(30000) -or $window.ExitCode -ne 0) {
-            throw 'Launcher did not exit cleanly'
-          }
+          if (!$app.CloseMainWindow()) { throw 'Launcher refused the close request' }
+          if (!$app.WaitForExit(30000)) { throw 'Launcher failed to close within 30 seconds' }
+          if ($app.ExitCode -ne 0) { throw "Launcher exit code $($app.ExitCode)" }
           foreach ($relative in $markers) {
             if ([IO.File]::ReadAllText((Join-Path $env:APPDATA $relative)) -ne 'preserve') {
               throw 'Fixture changed during installation'

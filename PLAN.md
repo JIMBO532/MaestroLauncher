@@ -179,7 +179,7 @@ Requested 2026-12-17. Code signing is out of scope.
 - [x] Exercise Mods, Servers, skins and modal behavior in an isolated WebView2
 - [x] v1.7.0 Step 2 — Vanilla, Fabric, Optimized, skins and multiplayer passed live testing. Optimized passed with VulkanMod disabled and C2ME enabled. Account switching had automated coverage only.
 - [x] v1.7.0 Step 3 — Protect installed and disabled mods during retries, check version compatibility and run isolated regression tests
-- [ ] Before release, verify a fresh installation and an upgrade from v1.5.0 on separate test systems
+- [x] Verify a fresh installation and an upgrade from v1.5.0 on separate Windows runners, including startup, exit and preservation of test data
 
 ## M10 — Instances and local backups
 

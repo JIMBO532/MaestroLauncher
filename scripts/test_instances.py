@@ -70,6 +70,49 @@ class Fixture(unittest.TestCase):
 
 
 class Folders(Fixture):
+    def _blocked_saves(self, foreign: bool = False) -> tuple[Path, Path]:
+        instance = installer.variant_instance("26.3", "optimized", self.game)
+        link = instance / "saves"
+        target = self.game / "maestro-shared" / "saves"
+        put(target / "World" / "level.dat", b"original")
+        self.link(link, self.root / "other" if foreign else target)
+        realpath = os.path.realpath
+        original = link.lstat()
+
+        def blocked(path, *args, **kwargs):
+            if Path(path) == link and link.lstat().st_ino == original.st_ino:
+                error = OSError("Untrusted mount point")
+                error.winerror = 448
+                raise error
+            return realpath(path, *args, **kwargs)
+
+        self.enterContext(patch.object(os.path, "realpath", blocked))
+        return link, target
+
+    def test_untrusted_shared_link_rebuilt_once(self) -> None:
+        link, target = self._blocked_saves()
+        notes = installer.link_shared_data(link.parent, self.game)
+        self.assertTrue(any("Repaired the saves link" in note for note in notes))
+        self.assertTrue(link.samefile(target))
+        self.assertEqual((link / "World" / "level.dat").read_bytes(), b"original")
+        installer.link_shared_data(link.parent, self.game)
+        self.assertEqual(len(list(link.parent.glob("saves.maestro-moved-*"))), 1)
+
+    def test_blocked_unrelated_link_stays_in_place(self) -> None:
+        link, target = self._blocked_saves(foreign=True)
+        with self.assertRaisesRegex(installer.InstallError, "448"):
+            installer.link_shared_data(link.parent, self.game)
+        self.assertTrue(link.samefile(self.root / "other"))
+        self.assertEqual((target / "World" / "level.dat").read_bytes(), b"original")
+
+    def test_blocked_link_repair_failure_preserves_original(self) -> None:
+        link, target = self._blocked_saves()
+        with patch.object(installer, "_make_directory_link", side_effect=PermissionError()):
+            with self.assertRaisesRegex(installer.InstallError, "448"):
+                installer.link_shared_data(link.parent, self.game)
+        self.assertTrue(link.samefile(target))
+        self.assertFalse(list(link.parent.glob("saves.maestro-moved-*")))
+
     def test_rename_keeps_identity_and_server(self) -> None:
         servers.add_server(app.data_dir(), "Local", "example.invalid", version=self.version, variant=self.variant)
         item = instances.rename(self.game, self.variant, "Greenhouse")

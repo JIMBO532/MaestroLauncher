@@ -1834,6 +1834,13 @@ class Api(ExtraApi, InstanceApi):
             return
         except Exception as exc:  # noqa: BLE001 -- the page must never see a traceback
             LOG.exception("Play failed unexpectedly for %s/%s", version, variant)
+            if getattr(exc, "winerror", None) == 448:
+                self._failed(
+                    "Windows blocked a folder link in this installation (error 448). "
+                    "Check the selected game folder and use the Windows account that created it. "
+                    "Keep your saves and backups in place."
+                )
+                return
             self._failed(f"Could not start the game: {exc}")
             return
 

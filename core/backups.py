@@ -23,7 +23,7 @@ def shared_saves(game: Path, instance: Path) -> list[Path]:
     """The sources that link_shared_data can merge on the next launch."""
     result = [installer.shared_data_directory(game) / "saves"]
     for folder in (instance / "saves", game / "saves"):
-        if folder.is_dir() and not installer._is_directory_link(folder):
+        if not installer._is_directory_link(folder) and folder.is_dir():
             result.append(folder)
     return result
 

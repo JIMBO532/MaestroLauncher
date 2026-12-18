@@ -924,6 +924,49 @@ def _ensure_usable_directory(path: Path, notes: list[str]) -> None:
     notes.append(note)
 
 
+def _repair_blocked_link(link: Path, target: Path) -> str:
+    """Rebuild only a verified launcher junction, without following its old target."""
+    message = (
+        f"Windows blocked the {link.name} folder link for {link.parent.name} (error 448). "
+        "Check that the game folder is on a local drive owned by your Windows user. "
+        "Do not delete your worlds or shared folders."
+    )
+    try:
+        game = target.parent.parent
+        if (link.parent.parent != game / INSTANCES_DIRNAME or link.name != target.name
+                or link.name not in SHARED_DIRECTORIES or target.parent != shared_data_directory(game)):
+            raise InstallError(message)
+        for folder in (game, link.parent.parent, link.parent, target.parent, target):
+            if _is_directory_link(folder) or not folder.is_dir():
+                raise InstallError(message)
+        if os.name == "nt" and not os.path.isjunction(link):
+            raise InstallError(message)
+        raw = os.readlink(link)
+        if os.name == "nt":
+            raw = raw.removeprefix("\\\\?\\").removeprefix("\\??\\")
+        if Path(raw) != target.absolute():
+            raise InstallError(message)
+        # Test a new junction before moving the unusable one. Never replace
+        # the link with an empty folder that would hide the player's saves.
+        with tempfile.TemporaryDirectory(dir=link.parent, prefix=".link-repair-") as tmp:
+            candidate = Path(tmp) / link.name
+            _make_directory_link(candidate, target)
+            if not candidate.samefile(target):
+                raise InstallError(message)
+            saved = _set_aside(link)
+            try:
+                candidate.rename(link)
+            except OSError:
+                if not os.path.lexists(link):
+                    saved.rename(link)
+                raise
+        if not link.samefile(target):
+            raise InstallError(message)
+        return f"Repaired the {link.name} link. The previous link was kept as {saved.name}."
+    except OSError as exc:
+        raise InstallError(message) from exc
+
+
 def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
     """Point an instance's shared folders at the one copy everyone uses.
 
@@ -966,6 +1009,14 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
             target = shared / name
             link = instance_path / name
 
+            if _is_directory_link(link):
+                try:
+                    link.stat()
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) == 448:
+                        notes.append(_repair_blocked_link(link, target))
+                        continue
+                    # The normal dangling-link checks below handle missing targets.
             if _is_link_to(link, target):
                 continue
 
@@ -974,7 +1025,13 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                 # left dangling is exactly what crashed the game on start
                 # ("FileAlreadyExistsException ... saves"). Removing a link
                 # never touches what it points at.
-                previous = os.path.realpath(str(link))
+                try:
+                    previous = os.path.realpath(str(link))
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 448:
+                        raise
+                    notes.append(_repair_blocked_link(link, target))
+                    continue
                 try:
                     os.unlink(str(link))
                 except OSError as exc:

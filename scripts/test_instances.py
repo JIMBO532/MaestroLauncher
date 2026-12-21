@@ -70,12 +70,16 @@ class Fixture(unittest.TestCase):
 
 
 class Folders(Fixture):
-    def _blocked_saves(self, foreign: bool = False) -> tuple[Path, Path]:
+    def _linked_saves(self, foreign: bool = False) -> tuple[Path, Path]:
         instance = installer.variant_instance("26.3", "optimized", self.game)
         link = instance / "saves"
         target = self.game / "maestro-shared" / "saves"
         put(target / "World" / "level.dat", b"original")
         self.link(link, self.root / "other" if foreign else target)
+        return link, target
+
+    def _blocked_saves(self, foreign: bool = False) -> tuple[Path, Path]:
+        link, target = self._linked_saves(foreign)
         realpath = os.path.realpath
         original = link.lstat()
 
@@ -112,6 +116,72 @@ class Folders(Fixture):
                 installer.link_shared_data(link.parent, self.game)
         self.assertTrue(link.samefile(target))
         self.assertFalse(list(link.parent.glob("saves.maestro-moved-*")))
+
+    @staticmethod
+    def _stat_blocked(link: Path, every_link: bool = False):
+        """Raise 448 when following ``link``, or any junction, while active."""
+        stat, original = Path.stat, link.lstat().st_ino
+
+        def blocked(path: Path, *, follow_symlinks: bool = True):
+            if follow_symlinks and installer._is_directory_link(path):
+                if every_link or path.lstat().st_ino == original:
+                    error = OSError("Untrusted mount point")
+                    error.winerror = 448
+                    raise error
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        return patch.object(Path, "stat", blocked)
+
+    def _assert_original_kept(self, link: Path, target: Path, original: int) -> None:
+        self.assertEqual(link.lstat().st_ino, original)
+        self.assertTrue(link.samefile(target))
+        self.assertEqual((target / "World" / "level.dat").read_bytes(), b"original")
+        self.assertFalse(list(link.parent.glob("saves.maestro-moved-*")))
+        self.assertFalse(list(link.parent.glob(".link-repair-*")))
+
+    def test_link_blocked_at_stat_rebuilt_once(self) -> None:
+        link, target = self._linked_saves()
+        with self._stat_blocked(link):
+            notes = installer.link_shared_data(link.parent, self.game)
+            installer.link_shared_data(link.parent, self.game)
+        self.assertTrue(any("Repaired the saves link" in note for note in notes))
+        self.assertTrue(link.samefile(target))
+        self.assertEqual((link / "World" / "level.dat").read_bytes(), b"original")
+        self.assertEqual(len(list(link.parent.glob("saves.maestro-moved-*"))), 1)
+
+    def test_blocked_link_restored_when_replacement_fails(self) -> None:
+        link, target = self._linked_saves()
+        original, rename = link.lstat().st_ino, Path.rename
+
+        def locked(path: Path, destination: Path) -> Path:
+            if path.parent.name.startswith(".link-repair-"):
+                raise PermissionError("locked")
+            return rename(path, destination)
+
+        with self._stat_blocked(link), patch.object(Path, "rename", locked):
+            with self.assertRaisesRegex(installer.InstallError, "448"):
+                installer.link_shared_data(link.parent, self.game)
+        self._assert_original_kept(link, target, original)
+
+    def test_blocked_link_kept_when_new_link_is_blocked_too(self) -> None:
+        link, target = self._linked_saves()
+        original = link.lstat().st_ino
+        with self._stat_blocked(link, every_link=True):
+            for _ in range(2):
+                with self.assertRaisesRegex(installer.InstallError, "448"):
+                    installer.link_shared_data(link.parent, self.game)
+        self._assert_original_kept(link, target, original)
+
+    def test_blocked_link_kept_when_new_link_goes_elsewhere(self) -> None:
+        link, target = self._linked_saves()
+        original, make = link.lstat().st_ino, installer._make_directory_link
+        other = put(self.root / "other" / "keep.txt").parent
+        with self._stat_blocked(link), patch.object(
+                installer, "_make_directory_link", side_effect=lambda path, _: make(path, other)):
+            with self.assertRaisesRegex(installer.InstallError, "448"):
+                installer.link_shared_data(link.parent, self.game)
+        self._assert_original_kept(link, target, original)
+        self.assertTrue((other / "keep.txt").is_file())
 
     def test_rename_keeps_identity_and_server(self) -> None:
         servers.add_server(app.data_dir(), "Local", "example.invalid", version=self.version, variant=self.variant)

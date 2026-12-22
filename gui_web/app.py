@@ -973,7 +973,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         if self._window is None:
             return True
         try:
-            return dialogs.confirm(self._window, title, message)
+            return dialogs.confirm(self._window, LANGUAGE.text(title), LANGUAGE.text(message))
         except Exception:  # noqa: BLE001 -- a dialog failing is not a reason to refuse
             LOG.exception("Confirmation dialog failed: %s", title)
             return True
@@ -1007,7 +1007,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             selection = self._window.create_file_dialog(
                 webview.FileDialog.OPEN,
                 allow_multiple=False,
-                file_types=("Images (*.png;*.jpg;*.jpeg)",),
+                file_types=(LANGUAGE.text("Images (*.png;*.jpg;*.jpeg)"),),
             )
         except Exception as exc:  # native dialog can fail for reasons outside our control
             return {"ok": False, "error": str(exc)}
@@ -3013,7 +3013,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             selection = self._window.create_file_dialog(
                 webview.FileDialog.OPEN,
                 allow_multiple=True,
-                file_types=("Mods and packs (*.jar;*.zip)", "All files (*.*)"),
+                file_types=(LANGUAGE.text("Mods and packs (*.jar;*.zip)"), LANGUAGE.text("All files (*.*)")),
             )
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -3496,7 +3496,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             selection = self._window.create_file_dialog(
                 webview.FileDialog.OPEN,
                 allow_multiple=False,
-                file_types=("Minecraft skins (*.png)",),
+                file_types=(LANGUAGE.text("Minecraft skins (*.png)"),),
             )
         except Exception as exc:  # noqa: BLE001 -- native dialog can fail for reasons outside our control
             return {"ok": False, "error": f"Could not open the file picker: {exc}"}
@@ -3727,7 +3727,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             return
         script = (
             f"window.__maestro && window.__maestro.{channel} "
-            f"&& window.__maestro.{channel}.{event}({json.dumps(payload)})"
+            f"&& window.__maestro.{channel}.{event}({json.dumps(LANGUAGE.payload(payload))})"
         )
         try:
             self._window.evaluate_js(script)
@@ -3756,6 +3756,12 @@ def _register_content_dropzone(window: "webview.Window", api: Api) -> None:
     window.events.loaded += attach
 
 
+def _use_language() -> None:
+    """The saved language, or the one of Windows. The sign-in page in the browser follows."""
+    LANGUAGE.use(_read_settings().get(language.SETTING) or language.of_windows())
+    auth.translate = LANGUAGE.text
+
+
 def create_window(instance: Optional[str] = None) -> "webview.Window":
     """Build the launcher window without starting the event loop.
 
@@ -3766,7 +3772,7 @@ def create_window(instance: Optional[str] = None) -> "webview.Window":
         raise FileNotFoundError(f"Frontend missing: {INDEX}")
 
     settings = _read_settings()
-    LANGUAGE.use(settings.get(language.SETTING) or language.of_windows())
+    _use_language()
     api = Api()
     window = webview.create_window(
         WINDOW_TITLE,
@@ -3774,11 +3780,11 @@ def create_window(instance: Optional[str] = None) -> "webview.Window":
         **placement.fit(settings.get("window"), *placement.screens()),
         resizable=True,
         background_color=BACKGROUND,
-        js_api=api,
+        js_api=LANGUAGE.spoken(api),
     )
     api.bind(window)
     api._launch_request = instance
-    api._tray = tray.Tray(window, lambda: _bring_forward(window), api._quit, api._tray_status)
+    api._tray = tray.Tray(window, lambda: _bring_forward(window), api._quit, api._tray_status, LANGUAGE.text)
     singleton.listen(data_dir(), api._second_start)
     window.events.closing += api._closing
     window.events.closed += api._friends_close
@@ -3805,13 +3811,14 @@ def _bring_forward(window: "webview.Window") -> None:
 
 def main(instance: Optional[str] = None) -> int:
     """Open the launcher. ``instance`` is what a desktop shortcut asked to play."""
+    _use_language()
     if not singleton.acquire():
         if singleton.hand_over(data_dir(), instance):
             return 0
         LOG.warning("Refusing to start: another MaestroLauncher instance is already running.")
         ctypes.windll.user32.MessageBoxW(
             None,
-            "MaestroLauncher is already running.",
+            LANGUAGE.text("MaestroLauncher is already running."),
             WINDOW_TITLE,
             0x40,  # MB_ICONINFORMATION
         )

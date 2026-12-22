@@ -550,7 +550,7 @@ class ExtraApi:
             selection = self._window.create_file_dialog(
                 webview.FileDialog.OPEN,
                 allow_multiple=False,
-                file_types=("Modrinth modpacks (*.mrpack)", "All files (*.*)"),
+                file_types=(self._x_app().LANGUAGE.text("Modrinth modpacks (*.mrpack)"), self._x_app().LANGUAGE.text("All files (*.*)")),
             )
         except Exception as exc:  # noqa: BLE001 -- the native dialog can fail on its own
             LOG.exception("The modpack file dialog failed")

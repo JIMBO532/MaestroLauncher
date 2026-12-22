@@ -22,6 +22,7 @@ supports it.
 from __future__ import annotations
 
 import codecs
+import html
 import json
 import logging
 import os
@@ -51,10 +52,13 @@ DEFAULT_TIMEOUT = 300.0
 
 StatusCallback = Callable[[str], None]
 
+# The launcher puts its language here; the page in the browser is the one thing core says by itself.
+translate: Callable[[str], str] = str
+
 _BROWSER_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>MaestroLauncher</title></head>
 <body style="font-family:system-ui;text-align:center;padding-top:4rem">
-<h2>{heading}</h2><p>{detail}</p><p>You can close this tab and go back to MaestroLauncher.</p>
+<h2>{heading}</h2><p>{detail}</p><p>{close}</p>
 </body></html>"""
 
 
@@ -159,7 +163,11 @@ def _wait_for_redirect(
             return
 
         def _reply(self, code: int, heading: str, detail: str) -> None:
-            body = _BROWSER_PAGE.format(heading=heading, detail=detail).encode("utf-8")
+            body = _BROWSER_PAGE.format(
+                heading=html.escape(translate(heading)),
+                detail=html.escape(translate(detail)),
+                close=translate("You can close this tab and go back to MaestroLauncher."),
+            ).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

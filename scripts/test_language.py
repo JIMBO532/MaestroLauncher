@@ -5,14 +5,16 @@ Run with python -B scripts/test_language.py. No network and no window.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -63,6 +65,64 @@ class Files(unittest.TestCase):
         self.assertEqual(bare, ["Not this one", "Left out here"])
 
 
+class Messages(unittest.TestCase):
+    """Python's own messages, translated on their way to the player."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.greek = language.Language(source.WORDS)
+        cls.greek.use("el")
+
+    def test_every_text_is_recognised_when_it_is_filled_in(self) -> None:
+        words, wrong = source.read("el"), []
+        for text in source.python_texts():
+            values = {name: str(3 + number) if name in language._NUMBERS else f"Zq{number}"
+                      for number, name in enumerate(re.findall(r"\{(\w+)\}", text))}
+            fill = lambda template: re.sub(r"\{(\w+)\}", lambda hole: values[hole[1]], template)
+            if self.greek.text(fill(text)) != fill(words[text]):
+                wrong.append((text, self.greek.text(fill(text))))
+        self.assertEqual(wrong, [])
+
+    def test_names_stay_as_they_are(self) -> None:
+        self.assertEqual(self.greek.text("World Of Mods is ready."), "Έτοιμο: World Of Mods.")
+        self.assertEqual(self.greek.text("Could not install Mods: boom"), "Δεν εγκαταστάθηκε: Mods: boom")
+        answer = {"name": "Mods", "title": "Settings", "description": "Memory", "id": "Quit", "folder": "Notes", "kind": "Open",
+                  "results": [{"title": "Memory"}], "blocks": [{"spans": [{"text": "Quit"}]}], "mods": ["Memory", "Quit"]}
+        self.assertEqual(self.greek.payload(answer), answer)
+        self.assertEqual(self.greek.payload({"items": ["Notes", "Memory"]}), {"items": ["Notes", "Memory"]})
+
+    def test_a_reason_inside_a_message_is_translated_too(self) -> None:
+        said = self.greek.text("Could not install 1.21.1: The drive is full. Free up some space, then try again.")
+        self.assertEqual(said, "Δεν εγκαταστάθηκε: 1.21.1: Ο δίσκος είναι γεμάτος. Ελευθέρωσε λίγο χώρο και δοκίμασε ξανά.")
+
+    def test_sentences_put_together_and_what_nobody_knows(self) -> None:
+        self.assertEqual(self.greek.text("3 updated, 2 up to date, 1 skipped (not from Modrinth), 1 failed."),
+                         "ενημερώθηκαν 3, ήδη ενημερωμένα 2, παραλείφθηκαν 1 (δεν είναι από το Modrinth), απέτυχαν 1.")
+        self.assertEqual(self.greek.text("Checked 1,204 files, repaired 2. Ready to play."),
+                         "Ελέγχθηκαν 1,204 αρχεία, επισκευάστηκαν 2. Έτοιμο για παιχνίδι.")
+        self.assertEqual(self.greek.text("Only a library says this. Try again now."), "Only a library says this. Try again now.")
+        self.assertEqual(self.greek.text(""), "")
+
+    def test_only_messages_of_an_answer_change(self) -> None:
+        self.assertEqual(
+            self.greek.payload({"ok": False, "status": "ok", "error": "Something else is still running.",
+                                "checks": ({"id": "memory", "title": "Memory", "fix": None, "status": "ok"},)}),
+            {"ok": False, "status": "ok", "error": "Κάτι άλλο τρέχει ακόμα.",
+             "checks": [{"id": "memory", "title": "Μνήμη", "fix": None, "status": "ok"}]})
+        self.assertEqual(self.greek.payload({"status": "Checking mods...", "percent": 5})["status"], "Έλεγχος των mods...")
+
+    def test_english_is_left_alone(self) -> None:
+        english, answer = language.Language(source.WORDS), {"error": "Memory"}
+        self.assertIs(english.payload(answer), answer)
+        self.assertEqual(english.text("Memory"), "Memory")
+
+    def test_a_long_message_does_not_take_long(self) -> None:
+        begin = time.perf_counter()
+        self.greek.text("Nobody knows this one; not a bit: (really). " * 60)
+        self.greek.text("Could not install " * 200)
+        self.assertLess(time.perf_counter() - begin, 5)
+
+
 class Choice(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory(prefix="maestro-language-")
@@ -92,6 +152,30 @@ class Choice(unittest.TestCase):
         self.assertEqual(app._read_settings()["language"], "el")
         self.assertFalse(api.language_set("../../secret")["ok"])
         self.assertEqual(app._read_settings()["language"], "el")
+
+    def test_the_page_hears_greek_and_the_log_stays_english(self) -> None:
+        api, window = app.Api(), MagicMock()
+        api._window = window
+        app.LANGUAGE.use("el")
+        page = app.LANGUAGE.spoken(api)
+        self.assertEqual(page.language_set("qq")["error"], "Αυτή η γλώσσα δεν υπάρχει εδώ.")
+        self.assertEqual(api.language_set("qq")["error"], "That language is not here.")
+        with self.assertLogs(app.LOG, "ERROR") as log:
+            api._failed("Something else is still running.")
+        self.assertIn("Something else is still running.", log.output[0])
+        self.assertIn(json.dumps("Κάτι άλλο τρέχει ακόμα."), window.evaluate_js.call_args[0][0])
+        with patch.object(app.dialogs, "confirm", return_value=True) as confirm:
+            api._confirm("Delete mod", "Nothing to cancel.")
+        self.assertEqual(confirm.call_args[0][1:], ("Διαγραφή mod", "Δεν υπάρχει κάτι να ακυρωθεί."))
+
+    def test_the_page_finds_the_same_calls(self) -> None:
+        """pywebview lists the methods and reads the names of their parameters."""
+        api = app.Api()
+        page = app.LANGUAGE.spoken(api)
+        calls = lambda thing: {name: inspect.getfullargspec(getattr(thing, name)).args for name in dir(thing)
+                               if not name.startswith("_") and inspect.ismethod(getattr(thing, name))}
+        self.assertEqual(calls(page), calls(api))
+        self.assertGreater(len(calls(page)), 100)
 
     def test_a_running_job_keeps_its_page(self) -> None:
         api = app.Api()

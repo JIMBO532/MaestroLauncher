@@ -229,7 +229,7 @@ class InstanceApi:
             if self._window is None:
                 raise InstanceError("Wait for the launcher to open, then try again.")
             picked = self._window.create_file_dialog(
-                webview.FileDialog.OPEN, allow_multiple=False, file_types=("Pictures (*.png;*.jpg;*.jpeg)",),
+                webview.FileDialog.OPEN, allow_multiple=False, file_types=(self._x_app().LANGUAGE.text("Pictures (*.png;*.jpg;*.jpeg)"),),
             )
             if not picked:
                 return {"ok": False, "cancelled": True}

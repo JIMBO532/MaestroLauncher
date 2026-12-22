@@ -21,10 +21,13 @@ _ICON_FILE = Path(__file__).resolve().parents[1] / "installer" / "MaestroLaunche
 
 
 class Tray:
-    """``open`` and ``quit`` are called on a thread of their own; ``status`` is asked when the menu opens."""
+    """``open`` and ``quit`` are called on a thread of their own; ``status`` is asked when the menu opens.
+    ``say`` translates what is shown."""
 
-    def __init__(self, window: "webview.Window", open: Callable[[], None], quit: Callable[[], None], status: Callable[[], str]) -> None:
+    def __init__(self, window: "webview.Window", open: Callable[[], None], quit: Callable[[], None], status: Callable[[], str],
+                 say: Callable[[str], str] = str) -> None:
         self._window, self._open, self._quit, self._status = window, open, quit, status
+        self._say = say
         self._icon = self._timer = None
         self._kept = False
 
@@ -76,14 +79,14 @@ class Tray:
         icon.Icon = Icon.ExtractAssociatedIcon(sys.executable) if getattr(sys, "frozen", False) else Icon(str(_ICON_FILE))
         icon.Text = TITLE
         menu = Forms.ContextMenuStrip()
-        menu.Items.Add("Open").Click += lambda _s, _e: self._later(self._open)
+        menu.Items.Add(self._say("Open")).Click += lambda _s, _e: self._later(self._open)
         status = menu.Items.Add("")
         status.Enabled = False
         menu.Items.Add(Forms.ToolStripSeparator())
-        menu.Items.Add("Quit").Click += lambda _s, _e: self._later(self._quit)
+        menu.Items.Add(self._say("Quit")).Click += lambda _s, _e: self._later(self._quit)
 
         def opening(_sender, _event) -> None:
-            status.Text = self._status()
+            status.Text = self._say(self._status())
 
         menu.Opening += opening
         icon.ContextMenuStrip = menu
@@ -96,7 +99,7 @@ class Tray:
         import System.Windows.Forms as Forms
 
         self._show()
-        self._icon.ShowBalloonTip(5000, title[:60], text[:200], getattr(Forms.ToolTipIcon, "None"))
+        self._icon.ShowBalloonTip(5000, self._say(title)[:60], self._say(text)[:200], getattr(Forms.ToolTipIcon, "None"))
         if self._kept:
             return
         if self._timer is None:

@@ -254,4 +254,4 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 ## M17 — More loaders and languages
 
 - [x] Forge, NeoForge and Quilt, as far as `minecraft-launcher-lib` supports them
-- [ ] Greek and other languages, with English as the fallback
+- [x] Greek and other languages, with English as the fallback

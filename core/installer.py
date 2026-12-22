@@ -26,6 +26,7 @@ from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_
 
 LOG = logging.getLogger("maestro.installer")
 RETRY_AFTER_S = 2.0
+DAMAGED_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -322,6 +323,24 @@ def base_game_version(version_id: str, directory: Path | str) -> str:
     return str(inherits) if inherits else version_id
 
 
+def fetch_minecraft(version_id: str, path: Path | str, callback: Optional[dict] = None) -> None:
+    """The library's install, tried again when a file arrives damaged.
+
+    It stops at the first such file. Whatever is already right is not fetched again.
+    """
+    for left in reversed(range(DAMAGED_ATTEMPTS)):
+        try:
+            mll.install.install_minecraft_version(version_id, str(path), callback=callback)
+            return
+        except mll.exceptions.InvalidChecksum as exc:
+            size = os.path.getsize(exc.path) if os.path.isfile(exc.path) else 0
+            LOG.warning("%s arrived damaged (%d bytes, SHA-1 %s instead of %s), tries left: %d",
+                        exc.url, size, exc.actual_checksum, exc.expected_checksum, left)
+            if not left:
+                raise
+            time.sleep(RETRY_AFTER_S)
+
+
 def install_version(
     version_id: str,
     directory: Path | str,
@@ -335,7 +354,7 @@ def install_version(
     callback = _build_callback(on_progress) if on_progress else None
 
     try:
-        mll.install.install_minecraft_version(version_id, str(path), callback=callback)
+        fetch_minecraft(version_id, path, callback)
     except mll.exceptions.VersionNotFound as exc:
         raise InstallError(f"Minecraft version '{version_id}' does not exist.") from exc
     except net.NETWORK_ERRORS as exc:
@@ -458,7 +477,7 @@ def install_loader(
             profile_id = fetch()
         if _drop_broken_libraries(profile_id, path):
             # Only what was dropped is fetched again.
-            mll.install.install_minecraft_version(profile_id, str(path), callback=callback)
+            fetch_minecraft(profile_id, path, callback)
             broken = _drop_broken_libraries(profile_id, path)
             if broken:
                 raise InstallError(

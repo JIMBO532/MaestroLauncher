@@ -249,7 +249,7 @@ def _verify_vanilla(
     )
     _emit(on_progress, callback._label)
     try:
-        mll.install.install_minecraft_version(minecraft_version, str(game), callback=callback.as_dict())
+        installer.fetch_minecraft(minecraft_version, game, callback.as_dict())
     except RepairCancelled:
         raise
     except mll.exceptions.VersionNotFound as exc:

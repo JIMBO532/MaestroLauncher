@@ -187,6 +187,27 @@ class DroppedOnce(unittest.TestCase):
             self.assertEqual(install.call_count, 2)
 
 
+class DamagedOnTheWay(unittest.TestCase):
+    def test_a_damaged_file_is_fetched_again(self) -> None:
+        damaged = mll.exceptions.InvalidChecksum("https://example.org/some.jar", "nowhere.jar", "good", "bad")
+        for times, works in ((2, True), (3, False)):
+            for name, run, error in (
+                ("install", lambda folder: installer.install_version("1.16.5", folder), installer.InstallError),
+                ("repair", lambda folder: repair._verify_vanilla("1.16.5", Path(folder), None, None), repair.RepairError),
+            ):
+                install = Mock(side_effect=[damaged] * times + [None])
+                with (self.subTest(name, times=times), tempfile.TemporaryDirectory() as folder,
+                      patch.object(mll.install, "install_minecraft_version", install), patch.object(installer, "RETRY_AFTER_S", 0),
+                      self.assertLogs("maestro.installer", "WARNING") as log):
+                    if works:
+                        run(folder)
+                    else:
+                        with self.assertRaisesRegex(error, "arrived damaged"):
+                            run(folder)
+                    self.assertEqual(install.call_count, 3)
+                    self.assertIn("https://example.org/some.jar", log.output[0])
+
+
 class Reasons(unittest.TestCase):
     def test_each_cause_has_its_own_advice(self) -> None:
         exceptions = requests.exceptions

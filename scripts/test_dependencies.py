@@ -8,17 +8,20 @@ Exits 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
-from core import modmanager, mods  # noqa: E402
+from core import dependencies, disk, modmanager, mods  # noqa: E402
 from fake_modrinth import FakeModrinth, jar  # noqa: E402
 
 
@@ -46,16 +49,248 @@ class Base(unittest.TestCase):
         self.service = self.enterContext(FakeModrinth())
 
 
-class MissingDependency(Base):
-    def test_installing_a_mod_leaves_out_the_mod_it_requires(self) -> None:
-        """KNOWN GAP, closed by M14: the game would refuse to start after this."""
-        self.service.add("fabric-api", "FAPI", jar("fabric-api"))
-        version = self.service.add("lamp", "LAMP", jar("lamp", depends={"fabric-api": "*", "minecraft": "1.21.1"}),
-                                   requires=["FAPI"])
-        mods.install_project("LAMP", "1.21.1", self.root, loader="fabric", project_type="mod")
-        self.assertEqual(version["dependencies"][0]["project_id"], "FAPI", "Modrinth did say what it needs")
+class Helpers(Base):
+    def add(self, name: str, requires: tuple = (), needs: tuple = (), **extra) -> dict:
+        """One project whose jar and Modrinth page agree about what it needs."""
+        content = jar(name, extra.pop("jar_version", "1.0.0"), {**{item: "*" for item in needs}, "minecraft": "1.21.1"}, **extra.pop("manifest", {}))
+        return self.service.add(name, name.upper(), content, requires=[item.upper() for item in requires], **extra)
+
+    def install(self, name: str) -> Path:
+        plan = dependencies.plan_install(name.upper(), "1.21.1", self.root)
+        return dependencies.install(plan, self.root, "1.21.1")
+
+    def files(self) -> set[str]:
+        return {str(path.relative_to(self.root)) for path in self.root.rglob("*") if path.is_file()}
+
+
+class InstallWithNeeds(Helpers):
+    def test_a_required_mod_comes_along(self) -> None:
+        """Reproduced first in M13: installing the mod alone made Fabric refuse to start."""
+        self.add("fabric-api")
+        self.add("lamp", ["fabric-api"], ["fabric-api"])
+        plan = dependencies.plan_install("LAMP", "1.21.1", self.root)
+        self.assertEqual([(need.title, need.needed_by) for need in plan.needs], [("Fabric Api", "Lamp")])
+        self.assertFalse(self.folder.exists(), "a preview downloads nothing")
+        self.assertEqual(dependencies.install(plan, self.root, "1.21.1").name, "lamp-1.0.0.jar")
+        self.assertEqual(set(declared(self.folder)), {"lamp", "fabric-api"})
+        self.assertEqual(unmet(self.folder), set())
+
+    def test_needs_of_needs_and_circles(self) -> None:
+        self.add("a", ["b", "c"], ["b", "c"])
+        self.add("b", ["d", "a"], ["d", "a"])
+        self.add("c", ["d"], ["d"])
+        self.add("d", ["b"], ["b"])
+        self.install("a")
+        self.assertEqual(set(declared(self.folder)), {"a", "b", "c", "d"})
+        self.assertEqual(sum(name.endswith(".jar") for name in self.files()), 4)
+
+    def test_what_is_there_is_left_alone(self) -> None:
+        self.add("fabric-api")
+        self.add("own", ())
+        self.add("lamp", ["fabric-api", "own"], ["fabric-api", "own"])
+        self.install("fabric-api")
+        # Built by hand, so Modrinth has never seen this file.
+        (self.folder / "own-dev.jar").write_bytes(jar("own", "9.9.9-dev"))
+        plan = dependencies.plan_install("LAMP", "1.21.1", self.root)
+        self.assertEqual([need.file.slug for need in plan.needs], ["OWN"])
+        dependencies.install(plan, self.root, "1.21.1")
+        self.assertEqual({path.name for path in self.folder.iterdir()}, {"fabric-api-1.0.0.jar", "own-dev.jar", "lamp-1.0.0.jar"})
+
+    def test_a_switched_off_mod_is_switched_on(self) -> None:
+        self.add("fabric-api")
+        self.add("lamp", ["fabric-api"], ["fabric-api"])
+        self.install("fabric-api")
+        modmanager.set_enabled(self.root, "fabric-api-1.0.0.jar", False)
+        plan = dependencies.plan_install("LAMP", "1.21.1", self.root)
+        self.assertEqual((plan.needs, plan.enable), ((), ("fabric-api-1.0.0.jar.disabled",)))
+        dependencies.install(plan, self.root, "1.21.1")
+        self.assertEqual(set(declared(self.folder)), {"lamp", "fabric-api"})
+
+    def test_optional_and_built_in_mods_are_not_fetched(self) -> None:
+        self.add("shaders")
+        self.service.add("lamp", "LAMP", jar("lamp", depends={"fabricloader": ">=0.15", "java": ">=21"}), dependencies=[
+            {"project_id": "SHADERS", "version_id": None, "dependency_type": kind} for kind in ("optional", "incompatible", "embedded")])
+        self.install("lamp")
         self.assertEqual(set(declared(self.folder)), {"lamp"})
-        self.assertEqual(unmet(self.folder), {"fabric-api"})
+
+    def test_the_exact_version_an_author_asks_for(self) -> None:
+        old = self.add("lib", version="1.0.0")
+        self.add("lib", version="2.0.0", jar_version="2.0.0")
+        wrong = self.add("lib", version="0.9.0", game=["1.20.1"], jar_version="0.9.0")
+        for wanted, expected in ((old["id"], "lib-1.0.0.jar"), (wrong["id"], "lib-2.0.0.jar"), (None, "lib-2.0.0.jar")):
+            with self.subTest(wanted=wanted):
+                self.service.versions = [v for v in self.service.versions if v["project_id"] != "LAMP"]
+                self.service.add("lamp", "LAMP", jar("lamp"), dependencies=[
+                    {"project_id": "LIB", "version_id": wanted, "dependency_type": "required"}])
+                self.assertEqual([n.file.filename for n in dependencies.plan_install("LAMP", "1.21.1", self.root).needs], [expected])
+        self.service.versions = [v for v in self.service.versions if v["project_id"] != "LAMP"]
+        self.service.add("lamp", "LAMP", jar("lamp"), dependencies=[
+            {"project_id": None, "version_id": old["id"], "dependency_type": "required"}])
+        self.assertEqual([n.file.project_id for n in dependencies.plan_install("LAMP", "1.21.1", self.root).needs], ["LIB"])
+
+    def test_a_needed_mod_without_a_build_stops_it(self) -> None:
+        self.add("lib", game=["1.20.1"])
+        self.add("forge-only", loaders=["forge"])
+        self.add("lamp", ["lib"], ["lib"])
+        self.add("torch", ["forge-only"], ["forge-only"])
+        for name, needed in (("lamp", "Lib"), ("torch", "Forge Only")):
+            with self.assertRaises(mods.ModError) as caught:
+                self.install(name)
+            self.assertIn(f"{name.title()} needs {needed}, which has no version for Minecraft 1.21.1", str(caught.exception))
+        self.assertEqual(self.files(), set())
+
+    def test_a_needed_mod_with_only_betas_is_taken(self) -> None:
+        self.add("lib", kind="beta")
+        self.add("lamp", ["lib"], ["lib"])
+        self.install("lamp")
+        self.assertEqual(set(declared(self.folder)), {"lamp", "lib"})
+
+    def test_all_or_nothing(self) -> None:
+        """One download, one check or one move fails: Mods stays exactly as it was."""
+        for name in ("one", "two", "three"):
+            self.add(name)
+        self.add("lamp", ["one", "two", "three"], ["one", "two", "three"])
+        self.install("three")
+        modmanager.set_enabled(self.root, "three-1.0.0.jar", False)
+        before = self.files()
+        plan = dependencies.plan_install("LAMP", "1.21.1", self.root)
+        self.assertEqual(plan.enable, ("three-1.0.0.jar.disabled",))
+
+        self.service.broken = {"two-1.0.0.jar"}
+        with self.assertRaises(mods.ModError):
+            dependencies.install(plan, self.root, "1.21.1")
+        self.assertEqual(self.files(), before)
+        self.service.broken = set()
+
+        real, moved = disk.rename, []
+
+        def rename(source, target, seconds: float = 1.0) -> None:
+            moved.append(Path(target).name)
+            if len(moved) == 4:
+                raise OSError(28, "No space left on device")
+            real(source, target)
+
+        with patch.object(dependencies.disk, "rename", rename), self.assertRaises(mods.ModError) as caught:
+            dependencies.install(plan, self.root, "1.21.1")
+        self.assertIn("drive is full", str(caught.exception))
+        self.assertEqual(self.files(), before)
+
+        with patch.object(mods, "download_file", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            dependencies.install(plan, self.root, "1.21.1")
+        self.assertEqual(self.files(), before)
+        dependencies.install(plan, self.root, "1.21.1")
+        self.assertEqual(set(declared(self.folder)), {"lamp", "one", "two", "three"})
+
+    def test_what_the_loader_would_refuse_is_refused_here(self) -> None:
+        self.add("rival")
+        self.add("lib", manifest={"breaks": {"rival": "*"}})
+        self.add("lamp", ["lib"], ["lib"])
+        self.install("rival")
+        with self.assertRaises(mods.ModError) as caught:
+            self.install("lamp")
+        self.assertIn("can't run together with rival", str(caught.exception))
+        self.service.add("wrong", "WRONG", jar("wrong", depends={"minecraft": "1.20.1"}))
+        with self.assertRaises(mods.ModError) as caught:
+            self.install("wrong")
+        self.assertIn("built for Minecraft 1.20.1", str(caught.exception))
+        self.assertEqual(set(declared(self.folder)), {"rival"})
+
+    def test_a_second_copy_is_not_added(self) -> None:
+        self.add("lamp", version="1.0.0")
+        path = self.install("lamp")
+        self.assertEqual(self.install("lamp"), path, "the same one again is fine")
+        self.add("lamp", version="2.0.0", jar_version="2.0.0")
+        with self.assertRaises(mods.ModError) as caught:
+            self.install("lamp")
+        self.assertIn("Check for updates", str(caught.exception))
+        self.assertEqual({p.name for p in self.folder.iterdir()}, {"lamp-1.0.0.jar"})
+
+    def test_a_resource_pack_goes_where_it_belongs(self) -> None:
+        self.service.add("stones", "STONES", b"zip", project_type="resourcepack", loaders=["minecraft"], filename="stones.zip", requires=["GONE"])
+        self.assertEqual(self.install("stones").parent.name, "resourcepacks")
+
+    def test_offline(self) -> None:
+        with patch.object(mods, "_api_get", side_effect=mods.ModUnavailable("no internet")), self.assertRaises(mods.ModUnavailable):
+            dependencies.plan_install("LAMP", "1.21.1", self.root)
+
+
+class Missing(Helpers):
+    """What the check before Play sees, from the jars alone."""
+
+    def put(self, name: str, content: bytes) -> None:
+        self.folder.mkdir(exist_ok=True)
+        (self.folder / name).write_bytes(content)
+
+    def missing(self) -> dict[str, tuple]:
+        return {entry.mod_id: entry.needed_by for entry in dependencies.missing_mods(self.root)}
+
+    def test_names_what_is_missing_and_who_needs_it(self) -> None:
+        self.assertEqual(self.missing(), {})
+        self.put("lamp.jar", jar("lamp", depends={"fabric-api": "*", "minecraft": "1.21.1", "java": ">=21", "fabricloader": "*"}))
+        self.put("torch.jar", jar("torch", depends={"fabric-api": ">=0.100"}))
+        self.put("off.jar.disabled", jar("off", depends={"nothing": "*"}))
+        self.put("server.jar", jar("server", depends={"nothing": "*"}, environment="server"))
+        self.put("broken.jar", b"not a zip")
+        self.assertEqual(self.missing(), {"fabric-api": ("Lamp", "Torch")})
+        self.put("api.jar.disabled", jar("fabric-api"))
+        self.assertEqual(set(self.missing()), {"fabric-api"}, "a mod that is off does not count")
+        self.put("api.jar", jar("fabric-api"))
+        self.assertEqual(self.missing(), {})
+
+    def test_mods_inside_mods_and_other_names_count(self) -> None:
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as archive:
+            archive.writestr("fabric.mod.json", json.dumps({"id": "deep", "jars": [{"file": "x.jar"}]}))
+            archive.writestr("x.jar", jar("deeper"))
+        outer = io.BytesIO()
+        with zipfile.ZipFile(outer, "w") as archive:
+            archive.writestr("fabric.mod.json", json.dumps({
+                "id": "big", "provides": ["old-name"], "jars": [{"file": "META-INF/jars/deep.jar"}, {"file": "gone.jar"}, 5]}))
+            archive.writestr("META-INF/jars/deep.jar", inner.getvalue())
+        self.put("big.jar", outer.getvalue())
+        self.put("user.jar", jar("user", depends={"old-name": "*", "deep": "*", "deeper": "*", "gone": "*"}))
+        self.assertEqual(self.missing(), {"gone": ("User",)})
+
+    def test_install_missing_brings_everything(self) -> None:
+        self.add("fabric-api")
+        self.service.add("cloth-config", "CLOTH", jar("cloth-config2", depends={"fabric-api": "*"}))
+        self.service.add("strange-page", "STRANGE", jar("weird_lib"))
+        lamp = self.add("lamp", ["strange-page"], ["cloth-config2", "weird_lib"])
+        self.service.versions[-1]["dependencies"] = [{"project_id": "STRANGE", "version_id": None, "dependency_type": "required"}]
+        self.put("lamp.jar", self.service.files[lamp["files"][0]["filename"]])
+        report = dependencies.install_missing(self.root, "1.21.1")
+        self.assertEqual(self.missing(), {})
+        self.assertEqual((sorted(report.installed), report.enabled, report.unknown), (["Cloth-Config2", "Fabric-Api", "Weird_Lib"], [], []))
+        self.assertEqual(dependencies.install_missing(self.root, "1.21.1").installed, [])
+
+    def test_install_missing_switches_on_and_admits_what_it_cannot_find(self) -> None:
+        self.put("api.jar.disabled", jar("fabric-api"))
+        # A page with the right name and the wrong mod in it.
+        self.service.add("private-lib", "PRIV", jar("something-else"))
+        self.put("lamp.jar", jar("lamp", depends={"fabric-api": "*", "private_lib": "*", "../../x": "*"}))
+        report = dependencies.install_missing(self.root, "1.21.1")
+        self.assertEqual((report.enabled, report.installed), (["Fabric-Api"], []))
+        self.assertEqual([entry.mod_id for entry in report.unknown], ["../../x", "private_lib"])
+        self.assertEqual({p.name for p in self.folder.iterdir()}, {"api.jar", "lamp.jar"})
+        self.assertFalse(any("x" in request.split("/") for request in self.service.requests), "a jar cannot choose the address")
+
+    def test_install_missing_is_all_or_nothing_too(self) -> None:
+        self.add("one")
+        self.add("two")
+        self.put("lamp.jar", jar("lamp", depends={"one": "*", "two": "*"}))
+        before = self.files()
+        self.service.broken = {"two-1.0.0.jar"}
+        with self.assertRaises(mods.ModError):
+            dependencies.install_missing(self.root, "1.21.1")
+        self.assertEqual(self.files(), before)
+
+    def test_three_hundred_mods_are_quick(self) -> None:
+        for number in range(300):
+            self.put(f"m{number}.jar", jar(f"m{number}", depends={f"m{(number + 1) % 300}": "*"}))
+        dependencies.missing_mods(self.root)
+        started = time.monotonic()
+        self.assertEqual(self.missing(), {})
+        self.assertLess(time.monotonic() - started, 0.5)
 
 
 class UpdateChannels(Base):

@@ -134,6 +134,8 @@ class ModFile:
     date_published: str
     game_versions: tuple[str, ...]
     loaders: tuple[str, ...]
+    # Projects the author marked as required: (project ID, exact version ID or "").
+    requires: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_stable(self) -> bool:
@@ -395,8 +397,11 @@ def resolve_version(
     candidates.sort(key=lambda v: v.get("date_published") or "", reverse=True)
     if not prefer_newest:
         candidates.sort(key=lambda v: _STABILITY.get(v.get("version_type", ""), 9))
-    version = candidates[0]
+    return mod_file(candidates[0], resolved_type, project)
 
+
+def mod_file(version: dict, project_type: str, project: str) -> ModFile:
+    """The download and the requirements in one of Modrinth's version records."""
     files = version.get("files") or []
     chosen = next((f for f in files if f.get("primary")), files[0] if files else None)
     if not chosen or not chosen.get("url"):
@@ -406,7 +411,7 @@ def resolve_version(
 
     return ModFile(
         project_id=version.get("project_id", ""),
-        project_type=resolved_type,
+        project_type=project_type,
         slug=project,
         version_id=version.get("id", ""),
         version_number=version.get("version_number", ""),
@@ -419,6 +424,12 @@ def resolve_version(
         date_published=version.get("date_published", ""),
         game_versions=tuple(version.get("game_versions") or ()),
         loaders=tuple(version.get("loaders") or ()),
+        requires=tuple(
+            (str(entry.get("project_id") or ""), str(entry.get("version_id") or ""))
+            for entry in version.get("dependencies") or ()
+            if isinstance(entry, dict) and entry.get("dependency_type") == "required"
+            and (entry.get("project_id") or entry.get("version_id"))
+        ),
     )
 
 

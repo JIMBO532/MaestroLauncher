@@ -636,6 +636,33 @@ def test_servers(tmp: Path) -> None:
         for leftover in data_dir.glob(servers.SERVERS_FILENAME + ".damaged-*"):
             leftover.unlink()
 
+    # launcher.log goes to whoever helps: it never says which servers are saved.
+    records: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(handler.format(record))
+    saved = {name: getattr(servers, name) for name in ("add_server", "remove_server")}
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the disk went away")
+
+    api_extra.LOG.disabled = False
+    api_extra.LOG.addHandler(handler)
+    try:
+        for name in saved:
+            setattr(servers, name, broken)
+        address = "den.friend-home.net"
+        failed = [api.servers_import_add([{"address": address}], "1.21.1", "vanilla")["errors"],
+                  not api.servers_save({"name": address, "address": address, "version": "1.21.1", "variant": "fabric"})["ok"],
+                  not api.servers_delete(gamma["id"])["ok"]]
+    finally:
+        for name, function in saved.items():
+            setattr(servers, name, function)
+        api_extra.LOG.removeHandler(handler)
+        api_extra.LOG.disabled = True
+    text = "\n".join(records)
+    check("unexpected failures are logged and reported", all(failed) and len(records) == 3, str(records))
+    check("without the server's name or address", "friend-home" not in text and "Gamma" not in text, text)
+
     # Delete: declined, then confirmed.
     api._confirm = lambda _t, _m: False
     check("delete declined", api.servers_delete(alpha["id"]).get("cancelled"))

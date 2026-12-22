@@ -831,7 +831,7 @@ class ExtraApi:
         except servers.ServerError as exc:
             return {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
-            LOG.exception("Saving the server %r failed", name)
+            LOG.exception("Saving a server failed")
             return {"ok": False, "error": UNEXPECTED.format(detail=exc)}
         listing = self.servers_list()
         return {"ok": True, "server": entry.to_dict(), "servers": listing.get("servers", [])}
@@ -852,7 +852,7 @@ class ExtraApi:
         except servers.ServerError as exc:
             return {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
-            LOG.exception("Deleting the server %r failed", entry.name)
+            LOG.exception("Deleting a server failed")
             return {"ok": False, "error": UNEXPECTED.format(detail=exc)}
         return {"ok": True, "servers": self.servers_list().get("servers", [])}
 
@@ -998,7 +998,7 @@ class ExtraApi:
             except servers.ServerError as exc:
                 errors.append(f"{name}: {exc}")
             except Exception as exc:  # noqa: BLE001
-                LOG.exception("Importing the server %r failed", name)
+                LOG.exception("Importing a server failed")
                 errors.append(f"{name}: {exc}")
         return {"ok": True, "added": added, "errors": errors, "servers": self.servers_list().get("servers", [])}
 

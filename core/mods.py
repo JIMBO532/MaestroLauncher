@@ -57,6 +57,8 @@ USER_AGENT = (
     f"MaestroLauncher/{__version__} (custom Minecraft Java launcher; python-requests)"
 )
 
+ONLY_BETAS = "only betas"
+
 # (connect, read) -- the CDN is usually quick, but a cold file can stall a while.
 TIMEOUT = (10.0, 30.0)
 CHUNK_SIZE = 1 << 16
@@ -411,8 +413,7 @@ def resolve_version(
 
     if not candidates:
         wanted = f"Minecraft {game_version}" + (f" + {loader}" if loader else "")
-        # Only suggest the flag when a prerelease is genuinely what we filtered out.
-        hint = " (only prereleases exist; try allow_unstable=True)" if compatible else ""
+        hint = f" yet, {ONLY_BETAS}" if compatible else ""
         raise ModError(f"'{project}' has no version for {wanted}{hint}.")
 
     # Two stable sorts: newest first, then stable-channel first wins over it.

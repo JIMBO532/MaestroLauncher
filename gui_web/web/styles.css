@@ -900,7 +900,7 @@ html, body {
   padding: 0;
   background: none;
   border: 0;
-  color: var(--blue-lift);
+  color: #9db1ff;
   font: inherit;
   text-align: left;
   text-decoration: underline;
@@ -1019,10 +1019,19 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
   cursor: default;
 }
 
+.content-panel__local {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: 6px 10px 10px;
+}
+
+/* A project's page gets the room everything else has. */
+.content-panel[data-details] > :not(.content-details) { display: none; }
+
 .content-panel__add-files {
   flex: none;
-  margin: 6px 10px 0;
-  padding: 11px 12px;
+  padding: 11px 14px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 9px;
@@ -1040,9 +1049,8 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
 }
 
 .content-panel__dropzone {
-  flex: none;
-  margin: 8px 10px 10px;
-  padding: 14px;
+  flex: 1 1 auto;
+  padding: 11px 8px;
   border: 1.5px dashed rgba(255, 255, 255, 0.22);
   border-radius: 10px;
   text-align: center;
@@ -1062,13 +1070,13 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
   color: var(--fg);
 }
 
-.content-panel__results::-webkit-scrollbar { width: 8px; }
-.content-panel__results::-webkit-scrollbar-track { background: transparent; }
-.content-panel__results::-webkit-scrollbar-thumb {
+:is(.content-panel__results, .content-details)::-webkit-scrollbar { width: 8px; }
+:is(.content-panel__results, .content-details)::-webkit-scrollbar-track { background: transparent; }
+:is(.content-panel__results, .content-details)::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.16);
   border-radius: 999px;
 }
-.content-panel__results::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+:is(.content-panel__results, .content-details)::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
 
 /* ------------------------------------------------------------ bottom group */
 

@@ -131,7 +131,8 @@
       view.appendChild(make("p", "", payload.description));
       view.appendChild(payload.version
         ? facts([["Version", payload.version.number], ["from", payload.version.date], ["", payload.version.type === "release" ? "" : payload.version.type]])
-        : make("p", "content-details__facts", "No version for Minecraft " + open.version + " yet."));
+        : make("p", "content-details__facts", 
+            (payload.onlyBetas ? "Only beta versions for Minecraft " : "No version for Minecraft ") + open.version + " yet."));
       view.appendChild(facts([
         ["Downloads", payload.downloads.toLocaleString()], ["Followers", payload.followers.toLocaleString()],
         ["Updated", payload.updated], ["License", payload.license], ["", payload.side]

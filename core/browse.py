@@ -51,11 +51,13 @@ def details(project: str, game_version: str, loader: Optional[str]) -> dict[str,
     kind = str(data.get("project_type") or "mod")
     file: Optional[mods.ModFile] = None
     try:
-        file = mods.resolve_version(project, game_version, loader=loader, project_type=kind, allow_unstable=True)
+        file = mods.resolve_version(project, game_version, loader=loader, project_type=kind)  # what Install would take
     except mods.ModUnavailable:
         raise
-    except ModError:
-        pass
+    except ModError as exc:
+        only_betas = mods.ONLY_BETAS in str(exc)
+    else:
+        only_betas = False
     needs = [entry for entry, _ in file.requires if entry] if file else []
     optional = list(file.optional) if file else []
     titles = mods.project_titles([*needs, *optional]) if needs or optional else {}
@@ -75,6 +77,7 @@ def details(project: str, game_version: str, loader: Optional[str]) -> dict[str,
         "side": _side(data) if kind == "mod" else "",
         "version": {"number": file.version_number, "date": file.date_published[:10], "type": file.version_type,
                     "size": file.size} if file else None,
+        "onlyBetas": only_betas,
         "needs": [titles.get(entry, entry) for entry in needs],
         "optional": [titles.get(entry, entry) for entry in optional],
         "links": links,

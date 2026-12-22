@@ -195,6 +195,9 @@ class Browsing(ModsCase):
         self.assertEqual((page["side"], page["license"]), ("Works on any server", "MIT"))
         self.assertNotIn("hidden", str(page["body"]))
         self.assertIsNone(self.details("torch", "1.20.1")["version"])
+        self.service.add("early", "EARLY", jar("early"), kind="beta")
+        page = self.details("early")
+        self.assertEqual((page["version"], page["onlyBetas"]), (None, True))
 
     def test_no_such_project(self) -> None:
         self.assertIn("no such project", self.details("gone")["error"])

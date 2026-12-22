@@ -20,6 +20,7 @@ from typing import Callable, Optional, Union
 
 import requests
 
+from core import net
 from core.auth import AuthError, AuthOffline, atomic_write_bytes
 
 PROFILE_URL = "https://api.minecraftservices.com/minecraft/profile"
@@ -36,7 +37,6 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _OFFLINE = (
     "You're offline, or Minecraft's servers can't be reached right now. "
-    "Check your internet connection and try again."
 )
 
 
@@ -121,7 +121,7 @@ def _request(method: str, url: str, doing: str, **kwargs: object) -> requests.Re
     try:
         return requests.request(method, url, timeout=_TIMEOUT, **kwargs)  # type: ignore[arg-type]
     except (requests.ConnectionError, requests.Timeout) as exc:
-        raise SkinOffline(_OFFLINE) from exc
+        raise SkinOffline(_OFFLINE + net.explain(exc)) from exc
     except requests.RequestException as exc:
         raise SkinError(
             f"Could not talk to Minecraft's servers while {doing} ({type(exc).__name__})."

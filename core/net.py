@@ -12,11 +12,13 @@ pass their own keep it.
 from __future__ import annotations
 
 import socket
+import ssl
 import sys
+from typing import Optional
 
 import requests
 from urllib3.connection import HTTPConnection
-from urllib3.exceptions import HTTPError
+from urllib3.exceptions import HTTPError, SSLError
 
 # What a lost connection raises. The library reads some downloads underneath
 # requests, where urllib3's own errors come through untranslated.
@@ -38,3 +40,46 @@ def limit_stalls(seconds: float = STALL_SECONDS) -> None:
 
 
 limit_stalls()
+
+
+# --- saying what is wrong ------------------------------------------------------
+
+_CHECK = "Check your internet connection and try again."
+_SIGN_IN = (
+    "Your internet connection seems to want you to sign in first, as hotel and cafe Wi-Fi "
+    "does. Open any web page in your browser, then try again."
+)
+_PROXY = (
+    "Windows sends your internet connection through a proxy that isn't answering. Check "
+    "Settings > Network & internet > Proxy, then try again."
+)
+_CLOCK = (
+    "The internet connection can't be trusted because this PC's date or time looks wrong. "
+    "Set it in Settings > Time & language, then try again."
+)
+
+
+class WebPage(Exception):
+    """A web page came back where data was expected, most likely from the Wi-Fi itself."""
+
+
+def is_web_page(response: requests.Response) -> bool:
+    """Whether this is a page for people. Nothing the launcher asks for ever is."""
+    kind = str(response.headers.get("Content-Type") or "").lower()
+    return response.status_code == 511 or kind.startswith(("text/html", "application/xhtml"))
+
+
+def explain(exc: Optional[BaseException]) -> str:
+    """What to do about a failed connection, in one or two plain sentences."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, requests.exceptions.ProxyError):
+            return _PROXY
+        if isinstance(exc, (requests.exceptions.SSLError, SSLError, ssl.SSLError)):
+            text = str(exc)
+            return _CLOCK if "not yet valid" in text or "has expired" in text else _SIGN_IN
+        if isinstance(exc, (WebPage, requests.exceptions.JSONDecodeError)):
+            return _SIGN_IN
+        exc = exc.__cause__ or exc.__context__
+    return _CHECK

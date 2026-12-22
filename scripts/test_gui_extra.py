@@ -263,7 +263,7 @@ def test_mod_manager(tmp: Path) -> None:
         check("betas only when the switch says so", asked == [False, True, False], str(asked))
 
         def offline_check(*_a, **_k):
-            raise modmanager.ModManagerUnavailable("offline")
+            raise modmanager.ModManagerUnavailable("Couldn't reach Modrinth. Check your internet connection and try again.")
 
         modmanager.check_updates = offline_check
         api.mods_check_updates("1.21.1", "fabric")
@@ -291,7 +291,7 @@ def test_mod_manager(tmp: Path) -> None:
         raise modmanager.ModManagerCancelled("cancelled")
 
     def offline_update(*_a, **_k):
-        raise modmanager.ModManagerUnavailable("offline")
+        raise modmanager.ModManagerUnavailable("Couldn't reach Modrinth. Check your internet connection and try again.")
 
     def crash_update(*_a, **_k):
         raise KeyError("boom")
@@ -409,7 +409,7 @@ def test_packs(tmp: Path) -> None:
               "needs Forge" in window.pushed("packImport.onError")[-1]["message"])
 
         def unreachable(text):
-            raise mrpack.PackUnavailable("no network")
+            raise mrpack.PackUnavailable("Couldn't reach Modrinth. Check your internet connection and try again.")
 
         mrpack.resolve_pack_source = unreachable
         api.packs_lookup("anything")

@@ -399,16 +399,9 @@ class ExtraApi:
             updates = modmanager.check_updates(
                 target["instance"], target["minecraft"], MOD_LOADER, allow_prerelease=prerelease,
             )
-        except modmanager.ModManagerUnavailable:
-            self._push(
-                "modManager",
-                "onUpdatesError",
-                {
-                    "key": key,
-                    "message": "Couldn't reach Modrinth to check for updates. Check your "
-                    "internet connection, then press Check for updates again.",
-                },
-            )
+        except modmanager.ModManagerUnavailable as exc:
+            message = f"Couldn't check for updates. {exc}"
+            self._push("modManager", "onUpdatesError", {"key": key, "message": message})
             return
         except modmanager.ModManagerError as exc:
             self._push("modManager", "onUpdatesError", {"key": key, "message": str(exc)})
@@ -478,11 +471,8 @@ class ExtraApi:
             )
         except modmanager.ModManagerCancelled:
             summary = modmanager.UpdateSummary(cancelled=True)
-        except modmanager.ModManagerUnavailable:
-            message = (
-                "Couldn't reach Modrinth, so nothing was updated. Check your internet "
-                "connection, then press Update all again."
-            )
+        except modmanager.ModManagerUnavailable as exc:
+            message = f"Nothing was updated. {exc}"
             self._push("modManager", "onUpdateFailed", {"key": key, "message": message})
             self._failed(message)
             return
@@ -673,14 +663,8 @@ class ExtraApi:
                     "selected": selected,
                 },
             )
-        except mrpack.PackUnavailable:
-            push(
-                "onError",
-                {
-                    "message": "Couldn't reach Modrinth. Check your internet connection and "
-                    "press Look up again."
-                },
-            )
+        except mrpack.PackUnavailable as exc:
+            push("onError", {"message": str(exc)})
         except mrpack.PackError as exc:
             push("onError", {"message": str(exc)})
         except Exception as exc:  # noqa: BLE001

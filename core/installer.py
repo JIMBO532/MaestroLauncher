@@ -120,6 +120,10 @@ def _install_version_runtime(
     callback = _build_callback(on_progress) if on_progress else None
     try:
         mll.runtime.install_jvm_runtime(information["name"], str(directory), callback=callback)
+    except net.NETWORK_ERRORS as exc:
+        raise InstallError(
+            f"Could not download Java for Minecraft {version_id}. {net.explain(exc)}"
+        ) from exc
     except Exception as exc:
         raise InstallError(
             f"Could not download the Java runtime ({information['name']}) for "
@@ -190,14 +194,14 @@ def list_releases() -> list[str]:
     try:
         return [v["id"] for v in mll.utils.get_version_list() if v["type"] == "release"]
     except Exception as exc:  # network, malformed manifest
-        raise InstallError(f"Could not fetch the version list: {exc}") from exc
+        raise InstallError(f"Could not fetch the version list. {net.explain(exc)}") from exc
 
 
 def latest_release() -> str:
     try:
         return mll.utils.get_latest_version()["release"]
     except Exception as exc:
-        raise InstallError(f"Could not fetch the latest version: {exc}") from exc
+        raise InstallError(f"Could not fetch the latest version. {net.explain(exc)}") from exc
 
 
 def is_installed(version_id: str, directory: Path | str) -> bool:
@@ -313,8 +317,7 @@ def install_version(
         # Checked before OSError, which requests' errors subclass: "failed writing game
         # files" sent people looking at their disk when the network dropped.
         raise InstallError(
-            f"Could not download Minecraft {version_id} -- check your internet "
-            f"connection and press Play again. ({exc})"
+            f"Could not download Minecraft {version_id}. {net.explain(exc)}"
         ) from exc
     except mll.exceptions.InvalidChecksum as exc:
         raise InstallError(
@@ -372,6 +375,10 @@ def install_fabric_loader(
 
     try:
         supported = loader.is_minecraft_version_supported(minecraft_version)
+    except net.NETWORK_ERRORS as exc:
+        raise InstallError(
+            f"Could not check whether Fabric supports {minecraft_version}. {net.explain(exc)}"
+        ) from exc
     except Exception as exc:
         raise InstallError(
             f"Could not check whether Fabric supports {minecraft_version}: {exc}"
@@ -395,13 +402,25 @@ def install_fabric_loader(
         raise InstallError(str(exc)) from exc
 
     try:
-        return loader.install(
+        profile_id = loader.install(
             minecraft_version,
             safe_path,
             loader_version=loader_version,
             callback=callback,
             java=safe_java,
         )
+        if _drop_broken_libraries(profile_id, path):
+            # Only what was dropped is fetched again.
+            mll.install.install_minecraft_version(profile_id, str(path), callback=callback)
+            broken = _drop_broken_libraries(profile_id, path)
+            if broken:
+                raise InstallError(
+                    f"{len(broken)} Fabric file(s) did not arrive properly ({', '.join(broken[:3])}). "
+                    f"{net.explain(None)}"
+                )
+        return profile_id
+    except InstallError:
+        raise
     except mll.exceptions.VersionNotFound as exc:
         raise InstallError(
             f"Minecraft {minecraft_version} must be installed before Fabric can be "
@@ -417,10 +436,31 @@ def install_fabric_loader(
             f"The Fabric installer exited with code {exc.returncode}. Check your "
             "internet connection and try again."
         ) from exc
+    except net.NETWORK_ERRORS as exc:
+        raise InstallError(f"Could not download Fabric. {net.explain(exc)}") from exc
     except OSError as exc:
         raise InstallError(f"Failed writing Fabric files to {path}: {exc}") from exc
     except Exception as exc:
         raise InstallError(f"Installing Fabric failed unexpectedly: {exc}") from exc
+
+
+def _drop_broken_libraries(profile_id: str, directory: Path) -> list[str]:
+    """Delete libraries that are not real jars. Returns their names, missing ones included.
+
+    Fabric publishes its libraries without a checksum, and minecraft-launcher-lib
+    ignores an error while fetching those and never looks at the file again. A
+    dropped connection, or a web page saved under a jar's name, would otherwise
+    break every later start.
+    """
+    from core import preflight  # imports this module
+
+    broken = []
+    for relative in preflight.unverified_libraries(profile_id, directory):
+        path = directory / "libraries" / relative
+        if preflight._zip_problem(path):
+            broken.append(path.name)
+            path.unlink(missing_ok=True)
+    return broken
 
 
 # What a generated profile is called: "1.21.1-optimized". The suffix is in the

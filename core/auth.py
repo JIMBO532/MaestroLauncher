@@ -37,7 +37,7 @@ from typing import Callable, Optional
 import minecraft_launcher_lib as mll
 import requests
 
-from core import net  # noqa: F401 -- gives mll's connections a time limit
+from core import net
 
 # Must match the redirect URI registered on the Azure app exactly, including the
 # path and the lack of a trailing slash.
@@ -79,8 +79,8 @@ class AuthOffline(AuthError):
 
 
 _OFFLINE_MESSAGE = (
-    "You're offline, or Microsoft's login servers can't be reached right now. "
-    "Check your internet connection and try again. Your saved login has been kept."
+    "You're offline, or Microsoft's login servers can't be reached right now. {reason} "
+    "Your saved login has been kept."
 )
 
 _SERVICE_HICCUP_MESSAGE = (
@@ -92,11 +92,12 @@ _SERVICE_HICCUP_MESSAGE = (
 def _network_error(exc: requests.RequestException, what: str) -> AuthError:
     """Turn a requests failure into a plain-English AuthError.
 
-    Connection failures and timeouts mean "offline": callers must not treat them
-    as a dead login. Anything else is the server misbehaving.
+    Connection failures and timeouts mean "offline", and so does a page that is
+    not an answer at all (a hotel's sign-in page): callers must not treat them as
+    a dead login. Anything else is the server misbehaving.
     """
-    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
-        return AuthOffline(_OFFLINE_MESSAGE)
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout, requests.exceptions.JSONDecodeError)):
+        return AuthOffline(_OFFLINE_MESSAGE.format(reason=net.explain(exc)))
     return AuthError(
         f"Could not reach the login servers while {what} ({type(exc).__name__}). "
         "Try again in a few minutes."

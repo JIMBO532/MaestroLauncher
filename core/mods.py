@@ -32,7 +32,7 @@ from typing import Any, Callable, Optional, Sequence
 
 import requests
 
-from core import __version__
+from core import __version__, net
 from core.installer import Progress, ProgressCallback
 
 API_ROOT = "https://api.modrinth.com/v2"
@@ -170,7 +170,7 @@ def _api_get(
     try:
         response = _get_session().get(url, params=params, timeout=TIMEOUT)
     except requests.RequestException as exc:
-        raise ModUnavailable(f"Could not reach Modrinth: {exc}") from exc
+        raise ModUnavailable(f"Could not reach Modrinth. {net.explain(exc)}") from exc
     return _parse_response(response, path)
 
 
@@ -180,7 +180,7 @@ def _api_post(path: str, body: Any, api_root: str = API_ROOT) -> Any:
     try:
         response = _get_session().post(url, json=body, timeout=TIMEOUT)
     except requests.RequestException as exc:
-        raise ModUnavailable(f"Could not reach Modrinth: {exc}") from exc
+        raise ModUnavailable(f"Could not reach Modrinth. {net.explain(exc)}") from exc
     return _parse_response(response, path)
 
 
@@ -190,6 +190,9 @@ def _parse_response(response: requests.Response, path: str) -> Any:
     if response.status_code == 429:
         reset = response.headers.get("X-Ratelimit-Reset", "?")
         raise ModUnavailable(f"Modrinth rate limit hit. Try again in {reset}s.")
+    if response.status_code == 511 or (response.ok and net.is_web_page(response)):
+        page = net.WebPage(path)
+        raise ModUnavailable(f"Could not reach Modrinth. {net.explain(page)}") from page
     if response.status_code >= 500:
         raise ModUnavailable(f"Modrinth returned {response.status_code} for {path}.")
     if not response.ok:
@@ -505,6 +508,7 @@ def _download_once(
                     f"Download failed with HTTP {response.status_code}: {file.url}"
                 )
 
+            page = net.is_web_page(response)
             total = int(response.headers.get("Content-Length") or file.size or 0)
             emit(status, 0, total)
 
@@ -519,8 +523,7 @@ def _download_once(
     except requests.RequestException as exc:
         partial.unlink(missing_ok=True)
         raise _TransientDownloadError(
-            f"Could not download {file.filename} -- check your internet connection "
-            f"and try again ({exc})."
+            f"Could not download {file.filename}. {net.explain(exc)}"
         ) from exc
     except OSError as exc:
         partial.unlink(missing_ok=True)
@@ -534,6 +537,9 @@ def _download_once(
         partial.unlink(missing_ok=True)
         raise _TransientDownloadError(f"{file.filename} downloaded as an empty file.")
 
+    if page and (not file.sha1 or digest.hexdigest() != file.sha1):
+        partial.unlink(missing_ok=True)
+        raise ModUnavailable(f"Could not download {file.filename}. {net.explain(net.WebPage())}")
     if file.sha1 and digest.hexdigest() != file.sha1:
         partial.unlink(missing_ok=True)
         raise _TransientDownloadError(

@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from core import __version__
+from core import __version__, net
 from core.installer import Progress, ProgressCallback
 
 REPO = "JIMBO532/MaestroLauncher"
@@ -217,7 +217,7 @@ def fetch_expected_sha256(url: str) -> str:
     try:
         response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
     except requests.RequestException as exc:
-        raise UpdateError(f"Could not fetch the update's checksum: {exc}") from exc
+        raise UpdateError(f"Could not fetch the update's checksum. {net.explain(exc)}") from exc
     if not response.ok:
         raise UpdateError(f"Could not fetch the update's checksum (HTTP {response.status_code}).")
     match = _SHA256_RE.search(response.text[:4096])
@@ -281,7 +281,7 @@ def download_installer(
                 emit(written, written)
     except requests.RequestException as exc:
         partial.unlink(missing_ok=True)
-        raise UpdateError(f"Could not download the update: {exc}") from exc
+        raise UpdateError(f"Could not download the update. {net.explain(exc)}") from exc
     except OSError as exc:
         partial.unlink(missing_ok=True)
         raise UpdateError(f"Could not save the update: {exc}") from exc

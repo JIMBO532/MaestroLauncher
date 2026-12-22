@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from core import net
 from core.installer import (
     INSTANCES_DIRNAME,
     InstallError,
@@ -397,7 +398,7 @@ def _wrap_modrinth(exc: ModError, what: str) -> PackError:
     if isinstance(exc, ModUnavailable):
         if "rate limit" in str(exc).lower():
             return PackUnavailable("Modrinth is asking us to slow down. Wait a minute and try again.")
-        return PackUnavailable("Couldn't reach Modrinth. Check your internet connection and try again.")
+        return PackUnavailable(f"Couldn't reach Modrinth. {net.explain(exc)}")
     if "no such project" in str(exc).lower():
         return PackError(f"Couldn't find {what} on Modrinth.")
     return PackError(f"Modrinth refused the request for {what}: {exc}")

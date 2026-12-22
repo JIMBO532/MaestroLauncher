@@ -27,6 +27,7 @@ from typing import Any, Callable, Optional
 
 import requests
 
+from core import net
 from core.installer import Progress, ProgressCallback
 from core.mods import (
     CHUNK_SIZE,
@@ -264,7 +265,7 @@ def _plain_modrinth_error(exc: ModError) -> ModManagerError:
                 "Modrinth is asking us to slow down. Wait a minute and try again."
             )
         return ModManagerUnavailable(
-            "Couldn't reach Modrinth. Check your internet connection and try again."
+            f"Couldn't reach Modrinth. {net.explain(exc)}"
         )
     return ModManagerError(f"Modrinth refused the request: {exc}")
 
@@ -551,6 +552,7 @@ def download_verified(
     if not sha512 and not sha1:
         raise ModManagerError(f"Refusing to download {url}: no checksum to verify it with.")
     last_error = ""
+    failure: Optional[BaseException] = None
     rate_limited = False
     for attempt in range(max(1, attempts)):
         if cancel_event is not None and cancel_event.is_set():
@@ -582,6 +584,7 @@ def download_verified(
                         raise ModManagerError(
                             f"The download server answered {response.status_code} for {url}."
                         )
+                    page = net.is_web_page(response)
                     total = int(response.headers.get("Content-Length") or 0)
                     with destination.open("wb") as handle:
                         for chunk in response.iter_content(CHUNK_SIZE):
@@ -598,7 +601,7 @@ def download_verified(
                 raise _Transient(str(exc)) from exc
         except _Transient as exc:
             destination.unlink(missing_ok=True)
-            last_error = str(exc)
+            last_error, failure = str(exc), exc
             continue
         except OSError as exc:
             destination.unlink(missing_ok=True)
@@ -613,6 +616,8 @@ def download_verified(
         expected = sha512 or sha1
         if digest.hexdigest().lower() != str(expected).lower():
             destination.unlink(missing_ok=True)
+            if page:
+                raise ModManagerUnavailable(f"Couldn't download a file. {net.explain(net.WebPage())}")
             last_error = "checksum mismatch"
             continue
         return
@@ -627,9 +632,8 @@ def download_verified(
             "(checksum didn't match). Try again later."
         )
     raise ModManagerUnavailable(
-        "Couldn't download a file. Check your internet connection and try again."
-        + (f" ({last_error})" if last_error else "")
-    )
+        f"Couldn't download a file. {net.explain(failure)}"
+    ) from failure
 
 
 # --------------------------------------------------------------------------- updates

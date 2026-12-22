@@ -229,7 +229,7 @@ class _MllCallback:
 
 def _network_words(exc: BaseException) -> str:
     return (
-        "Check that this PC is connected to the internet, then click Repair again."
+        net.explain(exc)
         if isinstance(exc, (*net.NETWORK_ERRORS, OSError))
         else "Click Repair again; if it keeps failing, send the log bundle to whoever "
         "set up the launcher."
@@ -436,20 +436,22 @@ def _download_atomic(url: str, destination: Path, sha1: str) -> None:
                     f"Modrinth refused the download of {destination.name} "
                     f"(HTTP {response.status_code}). Try Repair again later."
                 )
+            page = net.is_web_page(response)
             with temp.open("wb") as handle:
                 for chunk in response.iter_content(mods.CHUNK_SIZE):
                     if chunk:
                         handle.write(chunk)
                         digest.update(chunk)
         if digest.hexdigest() != sha1.lower():
+            if page:
+                raise RepairError(f"Could not download {destination.name}. {net.explain(net.WebPage())}")
             raise RepairError(
                 f"The new copy of {destination.name} arrived damaged. Click Repair again."
             )
         os.replace(temp, destination)
     except requests.RequestException as exc:
         raise RepairError(
-            f"Could not download {destination.name} from Modrinth. Check the internet "
-            "connection and click Repair again."
+            f"Could not download {destination.name} from Modrinth. {net.explain(exc)}"
         ) from exc
     except OSError as exc:
         raise RepairError(

@@ -598,6 +598,15 @@ def _library_paths(data: dict) -> list[Path]:
     return paths
 
 
+def unverified_libraries(profile_id: str, game_directory: Path | str) -> list[Path]:
+    """libraries/ paths a profile lists without a checksum, so only a look can tell."""
+    path = Path(game_directory).expanduser() / "versions" / profile_id / f"{profile_id}.json"
+    data, _ = _read_json(path)
+    libraries = [entry for entry in (data or {}).get("libraries") or []
+                 if isinstance(entry, dict) and not entry.get("downloads")]
+    return _library_paths({"libraries": libraries})
+
+
 def find_profile_id(
     minecraft_version: str, variant: str, game_directory: Path | str
 ) -> Optional[str]:
@@ -697,6 +706,14 @@ def integrity_problems(profile_id: str, game_directory: Path | str) -> list[str]
             f"{len(missing_libraries)} library file(s) are missing ({names}"
             f"{f' and {more} more' if more > 0 else ''})"
         )
+
+    else:
+        damaged = sorted(
+            rel.name for rel in unverified_libraries(profile_id, root)
+            if not rel.name.startswith("fabric-loader-") and _zip_problem(libraries / rel)
+        )  # The loader has its own message below.
+        if damaged:
+            problems.append(f"{len(damaged)} library file(s) are damaged ({', '.join(damaged[:3])})")
 
     if profile_id.startswith(FABRIC_PREFIX) or data.get("jar", "").startswith(FABRIC_PREFIX):
         loader_profile = data if profile_id.startswith(FABRIC_PREFIX) else None

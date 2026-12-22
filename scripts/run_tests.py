@@ -33,7 +33,7 @@ WORKERS = max(2, min(6, (os.cpu_count() or 4) // 2))
 # test_install.py is what puts the game there on a fresh checkout.
 SHARED_GAME = ("install", "fabric", "launch", "mods", "login", "mrpack", "winpath")
 DOWNLOADS = {"install", "fabric", "launch", "mods", "modmanager", "mrpack", "repair", "servers", "winpath"}
-DISPLAY = ("dialogs", "webview")  # a real window; one at a time, they need the focus
+DISPLAY = ("dialogs", "tray", "webview")  # a real window; one at a time, they need the focus
 KEEP_TEMP = {"repair", "servers"}  # hundreds of MB of Minecraft, reused between runs
 
 _print_lock = threading.Lock()

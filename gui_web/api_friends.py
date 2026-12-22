@@ -239,6 +239,25 @@ class FriendsApi:
         # The activity that was asked about, not wherever the game has gone since.
         return self._friends_answer(lambda: self._friends.invite(uuid, friend_id, activity))
 
+    def friends_send_mods(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
+        """Give one friend the mods of the version selected beside Play."""
+        listed = self.mods_share(version, variant)
+        if not listed["ok"]:
+            return listed
+        answer = self._friends_answer(lambda: self._friends.send_mods(uuid, friend_id, listed["code"]))
+        return {**answer, "message": listed["message"]} if answer["ok"] else answer
+
+    def friends_take_mods(self, uuid: str, friend_id: str) -> dict:
+        """The list a friend sent, for the modpack page to look up. It can be taken once."""
+        taken: list[str] = []
+
+        def take() -> dict:
+            taken.append(self._friends.take_mods(uuid, friend_id))
+            return self._friends.state()
+
+        answer = self._friends_answer(take)
+        return {**answer, "code": taken[0]} if answer["ok"] else answer
+
     def friends_dismiss_invite(self, uuid: str, friend_id: str, sent_at: int) -> dict:
         return self._friends_answer(lambda: self._friends.dismiss_invite(uuid, friend_id, sent_at))
 

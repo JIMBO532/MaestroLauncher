@@ -244,7 +244,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] "Friend is online" notification, off by default
 - [x] Nicknames and favourites, kept on this PC only
 - [ ] Discord status, off by default (built; waits for a Discord application ID, see `gui_web/api_options.py`)
-- [ ] Same mods as my friend
+- [x] Same mods as my friend
 - [x] Keep running in the system tray
 - [ ] Snapshots, off by default
 - [ ] Window size, fullscreen and Java options

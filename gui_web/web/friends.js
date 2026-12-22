@@ -47,10 +47,11 @@
   ]);
   mode.addEventListener("change", function () { choose("friends_set_mode", mode.value); });
   var requests = h("div", { class: "f-group", id: "friends-requests" });
+  var modLists = h("div", { class: "f-group", id: "friends-mods" });
   var list = h("div", { class: "f-group", id: "friends-list" });
   var friendsView = h("div", { class: "x-scroll i-body" }, [
     h("label", { class: "i-field" }, [h("span", { class: "x-label", text: "Your status" }), mode]),
-    requests, list
+    requests, modLists, list
   ]);
 
   var code = h("output", { class: "f-code", id: "friends-code" });
@@ -134,6 +135,8 @@
     ])]),
     favourite, muted,
     h("div", { class: "x-hint", text: "Only you see this. It stays on this PC." }),
+    h("div", { class: "x-row i-row" }, [button("Send my mods", sendMods)]),
+    h("div", { class: "x-hint", text: "Sends the list of mods of the version selected beside Play. Your friend can make a new instance with the same ones. Worlds, settings and other files are never sent." }),
     h("div", { class: "x-row i-row" }, [
       button("Back", function () { show("friends"); }),
       button("Block", function () { leave("friends_block"); }),
@@ -155,6 +158,17 @@
     run("friends_set_note", [
       chosen.id, nickname.value, favourite.getAttribute("aria-checked") === "true", muted.getAttribute("aria-checked") === "true"
     ], done || "Saved.");
+  }
+  // Looking takes the list from the service, so it can be opened once.
+  function takeMods(who, look) {
+    run("friends_take_mods", [who.id]).then(function (r) { if (look && r && r.ok) ui.showModList(r.code, called(who)); });
+  }
+  function sendMods() {
+    var selection = window.Maestro.selection() || {};
+    var to = called(chosen);
+    var waiting = run("friends_send_mods", [chosen.id, selection.version || "", selection.variant || ""]);
+    say("Looking up your mods…");
+    waiting.then(function (r) { if (r && r.ok) say("Sent to " + to + ": " + r.message + ".", "ok"); });
   }
   function leave(action) {
     run(action, [chosen.id, chosen.name]).then(function (r) { if (r && r.ok) show("friends"); });
@@ -276,6 +290,12 @@
         button("Accept", function () { run("friends_respond", [who.id, true]); }, "x-button--strong x-button--small"),
         button("Decline", function () { run("friends_respond", [who.id, false]); }, "x-button--small"),
         ui.iconButton("block", "Block " + who.name, function () { run("friends_block", [who.id, who.name]); })
+      ]);
+    });
+    group(modLists, "Mods from friends", state.modLists || [], function (who) {
+      return person({ id: who.id, name: called(who) }, "Sent you their mods", null, [
+        button("See mods", function () { takeMods(who, true); }, "x-button--strong x-button--small"),
+        button("No thanks", function () { takeMods(who, false); }, "x-button--small")
       ]);
     });
     group(list, "Friends", state.friends, friendRow);

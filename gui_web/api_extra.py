@@ -32,7 +32,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from core import badmod, installer, instances, modmanager, modundo, mrpack, servers
+from core import badmod, installer, instances, modmanager, modshare, modundo, mrpack, servers
+from core.friends import clean_nickname
 from core.installer import Progress
 
 # A child of the launcher's "maestro" logger, so it lands in launcher.log.
@@ -588,7 +589,7 @@ class ExtraApi:
             return
         self._push("packImport", "onFileDropped", {"path": paths[0], "extra": len(paths) - 1})
 
-    def packs_lookup(self, text: str) -> dict:
+    def packs_lookup(self, text: str, sender: str = "") -> dict:
         """Resolve a pasted link/slug/path or a chosen file and preview it.
         The answer arrives as packImport.onPreview / packImport.onError."""
         text = (text or "").strip()
@@ -597,14 +598,22 @@ class ExtraApi:
         with self._x_lock:
             self._x_pack_generation += 1
             generation = self._x_pack_generation
-        return self._spawn("maestro-pack-lookup", self._x_pack_lookup_worker, text, generation)
+        return self._spawn("maestro-pack-lookup", self._x_pack_lookup_worker, text, generation, clean_nickname(sender))
 
-    def _x_pack_lookup_worker(self, text: str, generation: int) -> None:
+    def _x_pack_lookup_worker(self, text: str, generation: int, sender: str = "") -> None:
         def push(event: str, payload: dict) -> None:
             if generation == self._x_pack_generation:
                 self._push("packImport", event, payload)
 
         try:
+            summary = ""
+            if modshare.looks_like_code(text):
+                name = f"{sender}'s mods" if sender else "Shared mods"
+                file, names, gone = modshare.build_pack(modshare.read(text), name, self._x_data_dir() / "shared-mods")
+                summary = f"{len(names)} mod{'' if len(names) == 1 else 's'}: {', '.join(names)}."
+                if gone:
+                    summary += f" {gone} no longer on Modrinth, so left out."
+                text = str(file)
             source = mrpack.resolve_pack_source(text)
             if source.kind == "file":
                 index = mrpack.read_pack(source.path)
@@ -616,7 +625,7 @@ class ExtraApi:
                         "kind": "file",
                         "path": str(source.path),
                         "title": index.name,
-                        "description": index.summary,
+                        "description": summary or index.summary,
                         "iconUrl": "",
                         "minecraftVersion": index.minecraft_version,
                         "loader": f"Fabric {loader}" if loader else "No mod loader",
@@ -670,9 +679,7 @@ class ExtraApi:
                     "selected": selected,
                 },
             )
-        except mrpack.PackUnavailable as exc:
-            push("onError", {"message": str(exc)})
-        except mrpack.PackError as exc:
+        except (mrpack.PackError, modshare.ShareError) as exc:
             push("onError", {"message": str(exc)})
         except Exception as exc:  # noqa: BLE001
             LOG.exception("Looking up the modpack %r failed", text)

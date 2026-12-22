@@ -151,6 +151,7 @@
       ]) : "",
       row([button("instance-duplicate", "Duplicate", function () { edit("duplicate"); }), rename,
            button("instance-export", "Export", function () { edit("export"); }),
+          snapshot.loader === "vanilla" ? "" : button("instance-mod-list", "Copy mod list", copyModList),
            button("instance-open", "Open folder", function () { openFolder("instance"); }),
            button("instance-delete", "Delete…", function () { edit("delete"); })]),
       h("div", { class: "i-block" }, [
@@ -162,6 +163,18 @@
       hint(stats.lastPlayed ? duration(stats.seconds) + " played · " + when(stats.lastPlayed) : "Not played yet")
     );
     if (snapshot.running) message("Close Minecraft before copying or changing files.", "warn");
+  }
+
+  // For a friend without the Friends tab: they paste it under Mods > Import modpack.
+  function copyModList(event) {
+    var control = event.currentTarget;
+    control.disabled = true;
+    message("Looking up your mods…");
+    ui.api().mods_copy_list(snapshot.version, snapshot.variant).then(function (result) {
+      control.disabled = false;
+      if (result && result.ok) message("Copied a list of " + result.message + ". A friend pastes it under Mods > Import modpack.", "ok");
+      else fail(result && result.error);
+    });
   }
 
   function renderPicture() {

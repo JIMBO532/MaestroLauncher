@@ -54,6 +54,7 @@ class Fixture:
         self._searches, self._opened = [], []
         self._options = {"tray": False, "discord": False}
         self._wanted = self._icon = None
+        self._lookups = []
         self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []
         self._steps, self._world_actions, self._running = [], [], False
@@ -286,7 +287,8 @@ class Fixture:
             "key": f"{version}|{variant}", "text": "Updated fixture", "updated": ["Fixture"],
         })
 
-    def packs_lookup(self, text: str) -> dict:
+    def packs_lookup(self, text: str, sender: str = "") -> dict:
+        self._lookups.append((text, sender))
         return self._send("packImport", "onPreview", {
             "kind": "modrinth", "title": "Fixture", "versions": [{"id": "test", "label": "Example"}],
             "selected": 0,
@@ -345,6 +347,15 @@ class Fixture:
     def friends_set_note(self, uuid: str, friend_id: str, nickname: str, favourite: bool, muted: bool) -> dict:
         return self._friends_change("note", uuid, friend_id, nickname, favourite, muted, friends=[
             {**f, "nickname": nickname, "favourite": favourite, "muted": muted} if f["id"] == friend_id else f for f in self._friends["friends"]])
+
+    def friends_send_mods(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
+        return {**self._friends_change("mods", uuid, friend_id, version, variant), "message": "3 mods"}
+
+    def friends_take_mods(self, uuid: str, friend_id: str) -> dict:
+        return {**self._friends_change("take", uuid, friend_id, modLists=[]), "code": "MAESTRO-MODS:x"}
+
+    def mods_copy_list(self, version: str, variant: str) -> dict:
+        return {"ok": True, "message": "3 mods"}
 
     def friends_add(self, uuid: str, code: str) -> dict:
         if code == "bad":
@@ -452,6 +463,7 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     }; void 0""")
     expect("every switch in Settings, Mods and Friends is green exactly when it is on, in every theme", "!switchFaults().length")
     note_scenario(api, js, expect)
+    mod_list_scenario(api, js, expect)
     js("press('friends-tab-add'); el('friends-input').value='bad'; press('friends-send')")
     expect("a bad code is explained and kept", "el('friends-panel').innerText.includes(\"isn't a friend code\") && el('friends-input').value === 'bad'")
     js("el('friends-input').value='MF-FGHJK-67890'; press('friends-send')")
@@ -500,6 +512,21 @@ def note_scenario(api: Fixture, js, expect) -> None:
     js("__maestro.friends.onState(%s)" % json.dumps(api._friends))
     js("__maestro.friends.onOnline('Bob is online')")
     expect("said in the status line", "document.body.innerText.includes('Bob is online')")
+
+
+def mod_list_scenario(api: Fixture, js, expect) -> None:
+    js("press('friends-tab-friends'); el('friends-list').querySelector('[data-id=b]').querySelector('.x-icon-button').click()")
+    js("btn('friends-panel','Send my mods').click()")
+    expect("sent mods are confirmed", "el('friends-panel').innerText.includes('Sent to Bob: 3 mods.')")
+    js("__maestro.friends.onState({...%s, modLists:[{id:'b',name:'Bob',at:5,nickname:'<i>B</i>'}]})" % json.dumps(api._friends))
+    js("btn('friends-panel','Back').click()")
+    expect("a friend's mods are offered", "el('friends-mods').innerText.includes('<i>B</i>') && !el('friends-list').innerText.includes('Sent you')")
+    js("btn('friends-mods','See mods').click()")
+    expect("they open as a modpack", "!el('mods-panel').hidden && el('friends-panel').hidden && btn('mods-panel','Look up').offsetWidth")
+    if api._lookups[-1] != ("MAESTRO-MODS:x", "<i>B</i>"):
+        raise AssertionError(f"Wrong lookup: {api._lookups}")
+    js("esc(); press('friends-toggle')")
+    expect("Friends again", "!el('friends-panel').hidden")
 
 
 def invite_scenario(api: Fixture, js, expect) -> None:

@@ -10,7 +10,7 @@ from typing import Optional
 
 import webview
 
-from core import backups, badmod, icons, installer, instances, mrpack, packupdate, preflight, profiles, removal, servers, shortcut
+from core import backups, badmod, icons, installer, instances, modmanager, modshare, mrpack, packupdate, preflight, profiles, removal, servers, shortcut
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -259,6 +259,30 @@ class InstanceApi:
             return {"ok": True, "entry": self._with_icon(self._pack_entry(pack), pack.directory)}
         except (InstanceError, LaunchError, OSError):
             return {"ok": False, "error": "The instance of this shortcut is not in the current game folder any more."}
+
+    # -- the same mods for a friend ---------------------------------------------
+
+    def mods_share(self, version: str, variant: str) -> dict:
+        """The mods of an instance as text, and how many there are. Asks Modrinth which they are."""
+        try:
+            source = self._instance_source(self._x_game_dir(), version, variant, pin=True)
+            mods, left_out = modshare.collect(source.folder, source.version, source.loader, source.pinned or "")
+            count = len(mods.versions)
+            message = f"{count} mod{'' if count == 1 else 's'}"
+            if left_out:
+                message += f". Not on Modrinth, so left out: {', '.join(left_out[:5])}" + (f" and {len(left_out) - 5} more" if len(left_out) > 5 else "")
+            return {"ok": True, "code": modshare.write(mods), "message": message}
+        except (InstanceError, LaunchError, modshare.ShareError, modmanager.ModManagerError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001 -- the page must never see a traceback
+            LOG.exception("Listing the mods to share failed")
+            return {"ok": False, "error": IO_MESSAGE}
+
+    def mods_copy_list(self, version: str, variant: str) -> dict:
+        listed = self.mods_share(version, variant)
+        if listed["ok"] and not self._x_app().copy_text_to_clipboard(listed["code"]):
+            return {"ok": False, "error": "Another program is using the clipboard. Try again."}
+        return listed
 
     # -- updating an imported modpack ---------------------------------------------
 

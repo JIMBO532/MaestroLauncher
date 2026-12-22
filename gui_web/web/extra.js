@@ -425,7 +425,7 @@
   var packInput = h("input", {
     class: "x-input",
     type: "text",
-    placeholder: "Modrinth link or name, e.g. fabulously-optimized",
+    placeholder: "Modrinth link or name, or a friend's mod list",
     autocomplete: "off",
     spellcheck: "false"
   });
@@ -783,7 +783,7 @@
     });
   }
 
-  function lookupPack(text) {
+  function lookupPack(text, sender) {
     var bridge = api();
     if (!bridge) {
       noBridge(packMessage);
@@ -793,7 +793,7 @@
     packPreview.hidden = true;
     pack.preview = null;
     setMessage(packMessage, "Looking up the modpack…", "info");
-    bridge.packs_lookup(text || "").then(function (r) {
+    bridge.packs_lookup(text || "", sender || "").then(function (r) {
       if (!r || !r.ok) setMessage(packMessage, (r && r.error) || "Couldn't look that up.", "error");
     });
   }
@@ -1273,7 +1273,14 @@
 
   window.MaestroPanels = {
     h: h, api: api, railItem: railItem, register: registerPanel, close: closePanel,
-    setMessage: setMessage, iconButton: iconButton
+    setMessage: setMessage, iconButton: iconButton,
+    // A list of mods a friend sent: shown like any modpack, installed only by the button there.
+    showModList: function (code, sender) {
+      if (modsPanel.hidden) modsToggle.click();
+      showModsView("import");
+      packInput.value = code;
+      lookupPack(code, sender);
+    }
   };
 
   function attachDrop() {

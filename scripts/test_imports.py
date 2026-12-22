@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -155,6 +158,47 @@ def test_unreadable_entries(root: Path) -> None:
     found = outcome(lambda: [w.folder for w in worlds.list_worlds(saves)])
     check("nor does a world whose level.dat is damaged", found == ["Good"], str(found))
     check("(the zip itself opens)", preflight._zip_problem(broken) is None)
+
+
+def test_abandoned_imports(root: Path) -> None:
+    """A pack import cut off by a crash or power cut leaves its downloads behind."""
+    print("\nWhat a killed pack import leaves behind\n")
+    game = root / "game"
+    folder = game / "maestro-instances"
+    outside = root / "outside"
+    outside.mkdir(parents=True)
+    (outside / "keep.txt").write_text("mine")
+    long_ago = time.time() - 3 * 24 * 3600
+    names = (".staging-abcd1234", ".staging-fresh123", "pack-mine", "1.21.1", ".staging-notes.txt", ".migrate.lock")
+    for name in names:
+        path = folder / name
+        if path.suffix:
+            path.write_text("a file")
+        else:
+            (path / "mods").mkdir(parents=True)
+            (path / "mods" / "a.jar").write_bytes(b"x")
+        if "fresh" not in name:
+            os.utime(path, (long_ago, long_ago))
+    link = folder / ".staging-linked12"
+    linked = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True).returncode == 0
+    os.utime(outside, (long_ago, long_ago))
+    inner = folder / ".staging-abcd1234" / "inner"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(inner), str(outside)], capture_output=True)
+    os.utime(folder / ".staging-abcd1234", (long_ago, long_ago))
+
+    pack = root / "p.mrpack"
+    index = {"formatVersion": 1, "game": "minecraft", "versionId": "1", "name": "P", "files": [],
+             "dependencies": {"minecraft": "1.21.1"}}
+    make_unreadable(pack, {"modrinth.index.json": json.dumps(index), "overrides/a.txt": "a" * 90}, "overrides/a.txt")
+    try:
+        mrpack.install_pack(pack, game)
+    except mrpack.PackError:
+        pass  # Damaged on purpose, so that nothing is downloaded here.
+    left = {p.name for p in folder.iterdir()}
+    check("the next import clears what an old one left", ".staging-abcd1234" not in left, str(left))
+    check("one that may still be running is left alone", ".staging-fresh123" in left)
+    check("and so is everything else", {"pack-mine", "1.21.1", ".staging-notes.txt", ".migrate.lock"} <= left, str(left))
+    check("links are never followed", (outside / "keep.txt").is_file() and (not linked or link.name in left), str(left))
 
 
 def main() -> int:
@@ -320,6 +364,7 @@ def main() -> int:
         check("re-importing into a linked instance is skipped", repeat.skipped, str(repeat.error))
 
         test_unreadable_entries(Path(tmp) / "unreadable")
+        test_abandoned_imports(Path(tmp) / "abandoned")
 
         print("\nSummary line\n")
         summary = describe(results)

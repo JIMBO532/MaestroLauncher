@@ -55,6 +55,8 @@ CLIENT_OVERRIDES = "client-overrides/"
 PACK_INFO_NAME = "maestro-pack.json"
 PACK_DIR_PREFIX = "pack-"
 STAGING_PREFIX = ".staging-"
+# No import takes this long; an older staging folder is from one that was killed.
+STAGING_MAX_AGE_SECONDS = 24 * 3600
 PACK_INFO_FORMAT = 1
 
 DOWNLOAD_THREADS = 6
@@ -742,6 +744,22 @@ def _remove_tree(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+def _clear_abandoned(instances: Path) -> None:
+    """Delete the downloads of an import that was cut off by a crash. Best effort."""
+    try:
+        folders = [p for p in instances.iterdir() if re.fullmatch(re.escape(STAGING_PREFIX) + r"[a-z0-9_]{8}", p.name)]
+    except OSError:
+        return
+    for folder in folders:
+        try:
+            abandoned = (folder.is_dir() and not folder.is_symlink() and not folder.is_junction()
+                         and time.time() - folder.stat().st_mtime > STAGING_MAX_AGE_SECONDS)
+        except OSError:
+            continue
+        if abandoned:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def install_pack(
     pack_path: Path | str,
     game_directory: Path | str,
@@ -769,6 +787,7 @@ def install_pack(
     instances = game / INSTANCES_DIRNAME
     try:
         instances.mkdir(parents=True, exist_ok=True)
+        _clear_abandoned(instances)
         staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=instances))
     except OSError as exc:
         raise PackError(f"Couldn't create a folder in {instances}: {exc.strerror or exc}") from exc

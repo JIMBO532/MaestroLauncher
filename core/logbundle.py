@@ -9,6 +9,7 @@ user name never leave the PC in a bundle.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import platform
 import re
@@ -85,26 +86,59 @@ _USER_PATH_RE = re.compile(
 # Friends: this account's identity secret, and anyone's friend code.
 _FRIENDS_SECRET_RE = re.compile(r"\bmfs_[A-Za-z0-9_\-]{16,}")
 _FRIEND_CODE_RE = re.compile(r"\bMF-[0-9A-Z]{5}-[0-9A-Z]{5}\b", re.IGNORECASE)
-# Every way a joined server's address gets into our log or the game's. It may be
-# a friend's home connection, so it is not ours to hand to whoever reads the file.
+# Every way a server's address gets into our log or the game's. It may be a
+# friend's home connection, so it is not ours to hand to whoever reads the file.
+# "Can't ping" is written for each saved server that is off when the game lists them.
 _SERVER_RE = re.compile(
     r"(?:--quickPlayMultiplayer[ =]\"?|--server[ =]\"?|\bjoin=\{'host': '|\bjoin=\('"
-    r"|\]: Connecting to )(\[[0-9A-Fa-f:.]+\]|[^\s\"',:<]+)",
+    r"|\]: Connecting to |\]: Can't ping |\bCouldn't resolve server )(\[[0-9A-Fa-f:.]+\]|[^\s\"',:<]+)",
 )
 SERVER_PLACEHOLDER = "<server>"
 _RESOLVED_RE = re.compile(re.escape(SERVER_PLACEHOLDER) + r"\.?/[0-9A-Fa-f.:\[\]]*[0-9A-Fa-f\]]")
 _THIS_PC = ("localhost", "127.0.0.1", "[::1]")
+# How Java writes where it was connecting: "name/1.2.3.4:25565", or "/1.2.3.4:25565".
+_SOCKET_RE = re.compile(r"([A-Za-z0-9_.\-]*)/(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]):(\d{1,5})\b")
+_WEB_PORTS = ("80", "443")
+_UNKNOWN_HOST_RE = re.compile(r"\bUnknownHostException: ([A-Za-z0-9_.\-]+)")
+# Services the game and the launcher need: not being able to reach one is the clue.
+_KNOWN_SERVICES = (
+    "mojang.com", "minecraft.net", "minecraftservices.com", "modrinth.com", "fabricmc.net",
+    "microsoft.com", "microsoftonline.com", "live.com", "xboxlive.com", "github.com", "githubusercontent.com",
+)
+
+
+def _game_socket(match: re.Match) -> bool:
+    """Whether a "name/address:port" is a game server's rather than a website's."""
+    try:
+        address = ipaddress.ip_address(match.group(2).strip("[]"))
+    except ValueError:
+        return False
+    return not address.is_loopback and match.group(3) not in _WEB_PORTS
 
 
 def _hide_servers(text: str) -> str:
-    """Replace each joined server's address everywhere in ``text``."""
+    """Replace each server's address everywhere in ``text``."""
     found = {match.group(1) for match in _SERVER_RE.finditer(text)}
-    for host in sorted(found, key=len, reverse=True):
+    for match in filter(_game_socket, _SOCKET_RE.finditer(text)):
+        found.update((match.group(1).rstrip("."), match.group(2)))
+    for match in _UNKNOWN_HOST_RE.finditer(text):
+        name = match.group(1).lower().rstrip(".")
+        if "." in name and not any(name == known or name.endswith("." + known) for known in _KNOWN_SERVICES):
+            found.add(name)
+    for host in sorted(found - {""}, key=len, reverse=True):
         if host.lower() in _THIS_PC:
             continue
         whole = r"(?<![A-Za-z0-9.\-])" + re.escape(host) + r"(?![A-Za-z0-9\-])"
         text = re.sub(whole, SERVER_PLACEHOLDER, text, flags=re.IGNORECASE)
     return _RESOLVED_RE.sub(SERVER_PLACEHOLDER, text)
+
+
+# Java's own crash report lists these; so does anyone's "set" output.
+_WHO_RE = re.compile(
+    r"((?:^[ \t]*(?:USERNAME|USERDOMAIN|USERDOMAIN_ROAMINGPROFILE|COMPUTERNAME|LOGONSERVER)|(?:\b|-D)user\.name)[ \t]*=[ \t]*)"
+    r"(?!<user>)[^\r\n]+?(?=[ \t]+-|[ \t]*\r?$)",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def _current_user_names() -> list[str]:
@@ -119,7 +153,7 @@ def redact(text: str, extra_secrets: Iterable[str] = ()) -> str:
     they disappear whatever shape they appear in; then the patterns: secret
     command-line flags, key=value / JSON pairs, Bearer headers, JWTs, Microsoft
     refresh tokens, OAuth codes, old "Session ID is token:..." lines, friend
-    codes, addresses of joined servers, e-mail addresses, and
+    codes, addresses of servers, e-mail addresses, and
     ``C:\\Users\\<name>``. Player UUIDs are left alone.
     """
     for secret in sorted({s for s in extra_secrets if s and len(s) >= 6}, key=len, reverse=True):
@@ -148,6 +182,7 @@ def redact(text: str, extra_secrets: Iterable[str] = ()) -> str:
     text = _KEY_VALUE_RE.sub(_key_value, text)
     text = _EMAIL_RE.sub("<email>", text)
 
+    text = _WHO_RE.sub(lambda m: m.group(1) + USER_PLACEHOLDER, text)
     # User names with spaces ("John Smith") are replaced whole before the
     # generic path rule, which stops at the first space.
     for name in _current_user_names():

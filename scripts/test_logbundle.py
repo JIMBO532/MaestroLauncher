@@ -252,9 +252,45 @@ def test_friends_redaction() -> None:
     check("redacting twice changes nothing", logbundle.redact(clean) == clean)
 
 
+def test_server_leaks() -> None:
+    """Lines the game writes about a server without the "Connecting to" one nearby,
+    which is often further up than the part of the log a bundle takes."""
+    print("\nServers named in other lines\n")
+    host, ip = "den.friend-home.net", "203.0.113.77"
+    for label, line in (
+        ("a server that is off, in the server list", f"[12:00:01] [Render thread/ERROR]: Can't ping {host}: Timed out"),
+        ("the same in 1.8.9", f"[12:00:01] [Server Pinger #0/ERROR]: Can't ping {host}:25570: Timed out"),
+        ("a name that does not resolve", f"[12:00:01] [Server Connector #1/ERROR]: Couldn't resolve server {host} address"),
+        ("the old form of that", f"java.net.UnknownHostException: {host}\n\tat java.net.InetAddress.getAllByName0"),
+        ("a refused connection", f"Connection refused: no further information: {host}/{ip}:25565\nCaused by: /{ip}:25565 and {ip} again"),
+        ("a timeout at another name", f"ConnectTimeoutException: connection timed out: mc1.{host}./{ip}:30123"),
+        ("an IPv6 address", "Connection refused: /[2606:4700:4700::1111]:25565"),
+    ):
+        clean = logbundle.redact(line)
+        check(f"{label}: hidden", "friend-home" not in clean and ip not in clean and "2606" not in clean
+              and "<server>" in clean, clean)
+        check(f"{label}: hidden once and for all", logbundle.redact(clean) == clean, logbundle.redact(clean))
+    for line in (
+        "java.net.UnknownHostException: piston-meta.mojang.com",
+        "java.net.UnknownHostException: api.modrinth.com",
+        "Connect to sessionserver.mojang.com:443 [sessionserver.mojang.com/13.107.246.45] failed: connect timed out",
+        "connection timed out: api.minecraftservices.com/13.107.246.45:443",
+        "Connection refused: localhost/127.0.0.1:25565",
+        "[22/Dec/2026:10:30:45] fabric-loader-0.19.5/1.21.4:12 at net/minecraft/client/main/Main.java:120",
+    ):
+        check(f"still useful: {line[:58]}", logbundle.redact(line) == line, logbundle.redact(line))
+
+    print("\nWho and where, in a Java crash report\n")
+    env = "Environment Variables:\nPATH=C:\\Windows\nUSERNAME=anna\nUSERDOMAIN=ANNAS-PC\r\nCOMPUTERNAME=ANNAS-PC\nOS=Windows_NT\n-Duser.name=anna -Xmx2G"
+    clean = logbundle.redact(env)
+    check("the Windows user and PC name are hidden", "anna" not in clean.lower(), clean)
+    check("the rest stays", "OS=Windows_NT" in clean and "PATH=C:\\Windows" in clean and "-Xmx2G" in clean, clean)
+
+
 def main() -> int:
     user_home = str(Path.home())
     test_friends_redaction()
+    test_server_leaks()
     with tempfile.TemporaryDirectory(prefix="maestro-logbundle-") as temp:
         test_redact_unit(user_home)
         test_bundle(Path(temp), user_home)

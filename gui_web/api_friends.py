@@ -23,6 +23,8 @@ from core.friends import (
     LogFollower,
     match_version,
     public_address,
+    Note,
+    clean_nickname,
 )
 from gui_web import dialogs
 
@@ -68,12 +70,24 @@ class FriendsApi:
         self._f_alerted: set[tuple[str, int]] = set()
         self._f_clock: Callable[[], float] = time.monotonic
         self._f_chimed_at: Optional[float] = None
-        self._friends = FriendsService(self._x_data_dir, service_url(), self._friends_activity, self._friends_changed)
+        self._friends = FriendsService(self._x_data_dir, service_url(), self._friends_activity, self._friends_changed,
+                                       on_online=self._friends_online)
+
+    def _friends_online(self, names: list[str]) -> None:
+        """Friends just came online, and the player asked to hear about it."""
+        shown = names if len(names) < 4 else [*names[:2], f"{len(names) - 2} other friends"]
+        text = shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
+        text += " is online" if len(names) == 1 else " are online"
+        if idle.in_front() or self._tray is None:
+            self._push("friends", "onOnline", text)
+        else:
+            self._tray.notify(text, "Open MaestroLauncher to join or invite.")
 
     def _friends_changed(self, state: dict) -> None:
         self._push("friends", "onState", state)
         invites = {(invite["id"], invite["at"]) for invite in state["invites"]}
-        fresh = invites - self._f_alerted
+        muted = {friend["id"] for friend in state["friends"] if friend.get("muted")}
+        fresh = {invite for invite in invites - self._f_alerted if invite[0] not in muted}
         self._f_alerted |= invites
         if fresh and self._window is not None:
             dialogs.flash(self._window)
@@ -151,6 +165,13 @@ class FriendsApi:
 
     def friends_set_invite_sound(self, uuid: str, on: bool) -> dict:
         return self._friends_answer(lambda: self._friends.set_invite_sound(uuid, on is True))
+
+    def friends_set_online_notice(self, uuid: str, on: bool) -> dict:
+        return self._friends_answer(lambda: self._friends.set_online_notice(uuid, on is True))
+
+    def friends_set_note(self, uuid: str, friend_id: str, nickname: str, favourite: bool, muted: bool) -> dict:
+        note = Note(clean_nickname(nickname), favourite is True, muted is True)
+        return self._friends_answer(lambda: self._friends.set_note(uuid, friend_id, note))
 
     def friends_add(self, uuid: str, code: str) -> dict:
         return self._friends_answer(lambda: self._friends.add(uuid, code))

@@ -64,6 +64,9 @@ FAREWELL_TIMEOUT = (1.5, 1.5)
 MAX_REPLY_BYTES = 512 * 1024
 MAX_LISTED = 200
 
+NICKNAME_LENGTH = 32
+ONLINE_GAP_SECONDS = 600.0  # A friend on a bad connection comes online many times.
+
 MODES = ("auto", "online", "away", "hidden")
 STATUSES = ("online", "away", "offline")
 LOADERS = ("vanilla", "fabric", "optimized", "modpack")
@@ -80,6 +83,7 @@ SECRET_PREFIX = "mfs_"
 _ID_RE = re.compile(r"[0-9a-f]{64}")
 _CODE_RE = re.compile(r"[0-9A-HJKMNP-TV-Z]{10}")
 _NAME_RE = re.compile(r"[A-Za-z0-9_]{1,16}")
+_UNSEEN_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]")  # controls and text-direction marks
 _VERSION_RE = re.compile(r"[0-9][A-Za-z0-9_+. \-]{0,30}[A-Za-z0-9]")
 _PACK_RE = re.compile(r"[A-Za-z0-9_\-]{1,64}")
 
@@ -166,6 +170,13 @@ def format_code(code: object) -> str:
 
 def clean_name(name: object) -> str:
     return name if isinstance(name, str) and _NAME_RE.fullmatch(name) else "Player"
+
+
+def clean_nickname(text: object) -> str:
+    """A name the player made up for a friend: any language, one line, no tricks."""
+    if not isinstance(text, str):
+        return ""
+    return " ".join(_UNSEEN_RE.sub("", text[:500]).split())[:NICKNAME_LENGTH].strip()
 
 
 def _matching(pattern: re.Pattern, value: object) -> str:
@@ -487,6 +498,27 @@ _STORE_LOCK = threading.RLock()
 
 
 @dataclass(frozen=True)
+class Note:
+    """What the player keeps about one friend. Stays on this PC: nothing here is ever sent."""
+
+    nickname: str = ""
+    favourite: bool = False
+    muted: bool = False
+
+    @classmethod
+    def from_saved(cls, data: object) -> "Note":
+        data = data if isinstance(data, dict) else {}
+        return cls(clean_nickname(data.get("nickname")), data.get("favourite") is True, data.get("muted") is True)
+
+
+def _notes(data: object) -> dict[str, Note]:
+    if not isinstance(data, dict):
+        return {}
+    notes = {key: Note.from_saved(value) for key, value in data.items() if _matching(_ID_RE, key)}
+    return {key: note for key, note in notes.items() if note != Note()}
+
+
+@dataclass(frozen=True)
 class Profile:
     """One Minecraft account's friends identity and choices on this PC."""
 
@@ -497,6 +529,8 @@ class Profile:
     code: str = ""
     secret: str = field(default="", repr=False)
     invite_sound: bool = True
+    online_notice: bool = False
+    notes: dict[str, Note] = field(default_factory=dict, repr=False)
 
 
 def store_path(data_directory: Path | str) -> Path:
@@ -549,6 +583,8 @@ def load_profile(data_directory: Path | str, uuid: str) -> Profile:
         code=_matching(_CODE_RE, record.get("code")),
         secret=secret,
         invite_sound=record.get("invite_sound") is not False,
+        online_notice=record.get("online_notice") is True,
+        notes=_notes(record.get("notes")),
     )
 
 
@@ -563,6 +599,8 @@ def save_profile(data_directory: Path | str, uuid: str, profile: Optional[Profil
                 "enabled": profile.enabled, "mode": profile.mode,
                 "share_server": profile.share_server, "registered": profile.registered,
                 "code": profile.code, "invite_sound": profile.invite_sound,
+                "online_notice": profile.online_notice,
+                "notes": {key: dict(note.__dict__) for key, note in profile.notes.items()},
             }
             if profile.secret:
                 try:
@@ -680,6 +718,9 @@ class _Session:
     people: dict[str, list[Friend]] = field(default_factory=dict)
     invites: list[Invite] = field(default_factory=list)
     answered: set[tuple[str, int]] = field(default_factory=set)
+    absent: set[str] = field(default_factory=set)  # Friends seen offline, so coming online is news.
+    announced: dict[str, float] = field(default_factory=dict)
+    arrived: list[Friend] = field(default_factory=list)  # Not told yet.
     status: str = ""
     last_sent: Optional[dict[str, Any]] = None
     last_try: Optional[float] = None
@@ -695,7 +736,8 @@ class FriendsService:
     """Heartbeats, the friends list and friend actions for the active account.
 
     ``activity(uuid)`` says what that account is doing; ``on_change(state)`` hears
-    about every visible change. Both are called without any lock held, from the
+    about every visible change, ``on_online(names)`` about friends who just came
+    online, when the player asked for that. All are called without any lock held, from the
     background thread or from whichever thread called an action.
     """
 
@@ -712,11 +754,13 @@ class FriendsService:
         change_gap: float = CHANGE_GAP_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         jitter: Callable[[], float] = random.random,
+        on_online: Callable[[list[str]], None] = lambda _names: None,
     ) -> None:
         self._data = data_directory
         self._url = url
         self._activity = activity
         self._on_change = on_change
+        self._on_online = on_online
         self._idle = idle_seconds
         self._watching = watching
         self._heartbeat, self._tick, self._change_gap = heartbeat, tick, change_gap
@@ -783,7 +827,7 @@ class FriendsService:
             state: dict[str, Any] = {
                 "configured": valid_service_url(self._url),
                 "account": None, "enabled": False, "mode": "auto", "shareServer": False, "inviteSound": True,
-                "status": "offline", "code": "", "connected": False, "message": "",
+                "onlineNotice": False, "status": "offline", "code": "", "connected": False, "message": "",
                 **{name: [] for name in _LISTS}, "invites": [],
             }
             if session is None:
@@ -794,20 +838,24 @@ class FriendsService:
             if not fresh:
                 people["friends"] = [replace(f, status="offline", activity=Activity()) for f in people["friends"]]
             order = {"online": 0, "away": 1, "offline": 2}
-            people["friends"].sort(key=lambda f: (order[f.status], f.name.casefold()))
+            notes = profile.notes
+            people["friends"].sort(key=lambda f: (
+                not notes.get(f.id, Note()).favourite, order[f.status], (notes.get(f.id, Note()).nickname or f.name).casefold()
+            ))
             state.update({
                 "account": {"uuid": session.uuid, "name": session.name},
                 "enabled": profile.enabled,
                 "mode": profile.mode,
                 "shareServer": profile.share_server,
                 "inviteSound": profile.invite_sound,
+                "onlineNotice": profile.online_notice,
                 "status": "offline" if not fresh or session.status == "hidden" else session.status,
                 "code": format_code(profile.code),
                 "connected": fresh,
                 "message": session.error,
-                "friends": [friend.to_dict() for friend in people["friends"]],
+                "friends": [{**friend.to_dict(), **notes.get(friend.id, Note()).__dict__} for friend in people["friends"]],
                 **{name: [{"id": p.id, "name": p.name} for p in people[name]] for name in _LISTS[1:]},
-                "invites": [i.to_dict() for i in session.invites if fresh and i.key not in session.answered],
+                "invites": [{**i.to_dict(), "nickname": notes.get(i.id, Note()).nickname} for i in session.invites if fresh and i.key not in session.answered],
             })
             return state
 
@@ -873,6 +921,30 @@ class FriendsService:
             self._save(self._require(uuid), invite_sound=bool(on))
         return self._changed()
 
+    def set_online_notice(self, uuid: str, on: bool) -> dict[str, Any]:
+        """Only about this PC too."""
+        with self._cond:
+            self._save(self._require(uuid), online_notice=bool(on))
+        return self._changed()
+
+    def set_note(self, uuid: str, friend_id: str, note: Note) -> dict[str, Any]:
+        """Keep a nickname, favourite or mute for one friend, on this PC only."""
+        with self._cond:
+            session = self._require(uuid)
+            if not any(friend.id == friend_id for friend in session.people.get("friends", [])):
+                raise FriendsError("That player isn't in your list any more.")
+            self._save(session, notes=_notes({
+                **{key: kept.__dict__ for key, kept in session.profile.notes.items()}, friend_id: note.__dict__,
+            }))
+        return self._changed()
+
+    def _forget_note(self, uuid: str, friend_id: str) -> dict[str, Any]:
+        with self._cond:
+            session = self._session
+            if session is not None and session.uuid == uuid and friend_id in session.profile.notes:
+                self._save(session, notes={key: note for key, note in session.profile.notes.items() if key != friend_id})
+        return self._changed()
+
     def _choose(self, uuid: str, **changes: Any) -> dict[str, Any]:
         with self._cond:
             session = self._require(uuid)
@@ -892,10 +964,12 @@ class FriendsService:
 
     def remove(self, uuid: str, friend_id: str) -> dict[str, Any]:
         """Unfriend, or take back a request that was not answered yet."""
-        return self._act(uuid, "remove", {"id": self._id(friend_id)})
+        self._act(uuid, "remove", {"id": self._id(friend_id)})
+        return self._forget_note(uuid, friend_id)
 
     def block(self, uuid: str, friend_id: str) -> dict[str, Any]:
-        return self._act(uuid, "block", {"id": self._id(friend_id)})
+        self._act(uuid, "block", {"id": self._id(friend_id)})
+        return self._forget_note(uuid, friend_id)
 
     def unblock(self, uuid: str, friend_id: str) -> dict[str, Any]:
         return self._act(uuid, "unblock", {"id": self._id(friend_id)})
@@ -997,6 +1071,18 @@ class FriendsService:
                     self._on_change(state)
                 except Exception as exc:  # noqa: BLE001 -- a page problem must not stop the heartbeat
                     LOG.warning("Showing the friends list failed (%s).", type(exc).__name__)
+            with self._cond:
+                session = self._session
+                names = []
+                if session is not None:
+                    notes = session.profile.notes
+                    names = [notes.get(friend.id, Note()).nickname or friend.name for friend in session.arrived]
+                    session.arrived = []
+            if names:
+                try:
+                    self._on_online(names)
+                except Exception as exc:  # noqa: BLE001
+                    LOG.warning("Saying who came online failed (%s).", type(exc).__name__)
         return state
 
     def _run(self) -> None:
@@ -1078,6 +1164,22 @@ class FriendsService:
                 with self._cond:
                     self._failed(session, str(exc))
 
+    def _note_arrivals(self, session: _Session) -> None:
+        """Call with _cond held. Someone already online at the first look is no news."""
+        now, profile = self._clock(), session.profile
+        listed = {friend.id: friend for friend in session.people["friends"]}
+        came = [friend for friend in listed.values() if friend.status == "online" and friend.id in session.absent]
+        session.absent = {
+            key for key, friend in listed.items()
+            if friend.status == "offline" or (friend.status == "away" and key in session.absent)
+        }
+        for friend in came:
+            if not profile.online_notice or profile.mode == "hidden" or profile.notes.get(friend.id, Note()).muted:
+                continue
+            if now - session.announced.get(friend.id, -ONLINE_GAP_SECONDS) >= ONLINE_GAP_SECONDS:
+                session.announced[friend.id] = now
+                session.arrived.append(friend)
+
     @staticmethod
     def _deserted(idle_for: Optional[float]) -> bool:
         return idle_for is not None and idle_for >= AWAY_AFTER_SECONDS
@@ -1132,6 +1234,7 @@ class FriendsService:
                 return
             session.people = {key: _people(reply.get(key)) for key in _LISTS}
             session.invites = _invites(reply.get("invites"))
+            self._note_arrivals(session)
             session.answered &= {invite.key for invite in session.invites}
             session.status = presence["status"]
             session.last_sent = presence

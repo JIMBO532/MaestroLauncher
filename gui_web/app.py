@@ -85,7 +85,7 @@ from core.auth import Account, AuthError, LoginCancelled, LoginRequired
 from core.installer import InstallError, Progress
 from core.launch import LaunchError
 from core.mods import ModError
-from gui_web import dialogs, placement
+from gui_web import dialogs, placement, tray
 from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
@@ -820,6 +820,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         self._last_launch: Optional[dict] = None
         # The crash report of the last game that died, for "Open crash report".
         self._crash_report: Optional[Path] = None
+        # The icon beside the clock; none before there is a window.
+        self._tray: Optional[tray.Tray] = None
         # The instance a desktop shortcut asked for, until the page takes it.
         self._launch_request: Optional[str] = None
         # Set by Cancel while a repair runs.
@@ -928,6 +930,18 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         """Report a problem. Stays up until the next action."""
         LOG.error(text)
         self._push("job", "onError", text)
+
+    def _tray_status(self) -> str:
+        """The grey line in the menu of the icon beside the clock."""
+        if self._game_running():
+            return "Minecraft is running"
+        state = self._friends.state()
+        if not state["enabled"]:
+            return "Friends is off"
+        if state["mode"] == "hidden":
+            return "Appearing offline"
+        online = sum(1 for friend in state["friends"] if friend["status"] != "offline")
+        return f"{online} friend{'' if online == 1 else 's'} online" if state["connected"] else "Friends: not connected"
 
     def _notice(self, text: str) -> None:
         """Say something that must be read but is not a failure. Stays up
@@ -3652,8 +3666,10 @@ def create_window(instance: Optional[str] = None) -> "webview.Window":
     )
     api.bind(window)
     api._launch_request = instance
+    api._tray = tray.Tray(window, lambda: _bring_forward(window), window.destroy, api._tray_status)
     singleton.listen(data_dir(), api._second_start)
     window.events.closed += api._friends_close
+    window.events.closed += api._tray.close
     placement.keep_page_whole(window)
     placement.remember(window, lambda place: _write_setting("window", place))
     _register_content_dropzone(window, api)

@@ -152,10 +152,11 @@ class Rig:
         self.watching = False
         self.activity = Activity()
         self.states: list[dict] = []
+        self.arrived: list[str] = []
         self.service = FriendsService(
             lambda: folder, url or (mock.url if mock else ""), lambda _uuid: self.activity,
             self.states.append, idle_seconds=lambda: self.idle, tick=0.02, clock=self.clock,
-            watching=lambda: self.watching, heartbeat=60.0, jitter=jitter,
+            watching=lambda: self.watching, heartbeat=60.0, jitter=jitter, on_online=lambda names: self.arrived.extend(names),
         )
 
     def later(self, seconds: float) -> None:
@@ -869,7 +870,7 @@ def test_invites(mock: MockService, folder: Path) -> None:
     rig.later(101)
     check("only invites to a real public server are shown", wait_for(lambda: service.state()["invites"])
           and service.state()["invites"] == [{"id": BOB, "name": "Player", "at": 1000,
-                                              "activity": "Playing on mc.example.org · 1.21.4"}], repr(service.state()["invites"]))
+                                              "activity": "Playing on mc.example.org · 1.21.4", "nickname": ""}], repr(service.state()["invites"]))
     check("it can be accepted", service.invitation("i1", BOB, 1000).activity.host == "mc.example.org")
     for args in (("i1", BOB, 999), ("i1", ALICE, 1000), ("i2", BOB, 1000), ("i1", None, None)):
         check(f"{args[0]} {str(args[1])[:3]} {args[2]} cannot", bool(raises(FriendsError, lambda a=args: service.invitation(*a))))
@@ -902,6 +903,96 @@ def test_invites(mock: MockService, folder: Path) -> None:
     check("nor a single-player world", bool(raises(FriendsError, lambda: service.invite(
         "i1", BOB, Activity("singleplayer", host="play.example.net", port=25565)))) and len(mock.calls) == count)
     service.stop()
+
+
+def test_notes(mock: MockService, folder: Path) -> None:
+    print("\nNicknames, favourites and mute\n")
+    for text, expected in (("  Best   friend ", "Best friend"), ("Γιώργος ✨", "Γιώργος ✨"), ("a\u202eb\nc\x00", "ab c".replace(" ", "")),
+                           ("x" * 100, "x" * 32), ("<b>hi</b>", "<b>hi</b>"), ("", ""), (None, ""), (5, ""), ("\u200b", "")):
+        got = friends.clean_nickname(text)
+        check(f"nickname {ascii(text)[:20]}", got == expected, ascii(got))
+    rig = Rig(mock, folder)
+    service = rig.service
+    service.set_account("n1", "Nia")
+    service.set_enabled("n1", True)
+    wait_for(lambda: service.state()["connected"])
+    secret, zoe = mock.known[-1], "c" * 64
+    people = [{"id": BOB, "name": "Bob", "status": "online"}, {"id": zoe, "name": "Zoe", "status": "offline"}]
+    mock.lists[secret] = {"friends": people}
+    rig.later(101)
+    wait_for(lambda: service.state()["friends"])
+    calls = len(mock.calls)
+    state = service.set_note("n1", zoe, friends.Note(friends.clean_nickname("Secret pal"), favourite=True))
+    check("a favourite is first, whatever its status", [f["name"] for f in state["friends"]] == ["Zoe", "Bob"]
+          and state["friends"][0]["nickname"] == "Secret pal" and state["friends"][0]["favourite"] and not state["friends"][1]["favourite"])
+    check("nothing is sent for it", len(mock.calls) == calls)
+    check("only for a friend", bool(raises(FriendsError, lambda: service.set_note("n1", ALICE, friends.Note("x")))))
+    check("nor for another account", bool(raises(FriendsError, lambda: service.set_note("n2", zoe, friends.Note("x")))))
+    check("it is saved", friends.load_profile(folder, "n1").notes == {zoe: friends.Note("Secret pal", True)})
+    service.set_mode("n1", "away")
+    wait_for(lambda: mock.syncs(secret)[-1]["status"] == "away")
+    check("and never leaves this PC", "Secret pal" not in json.dumps([p for _s, _a, p in mock.calls]))
+    check("nor shows in the repr", "Secret pal" not in repr(friends.load_profile(folder, "n1")))
+    service.set_note("n1", zoe, friends.Note())
+    check("an empty note is forgotten", friends.load_profile(folder, "n1").notes == {})
+    service.set_note("n1", BOB, friends.Note("B", muted=True))
+    service.remove("n1", BOB)
+    check("removing a friend forgets the note", friends.load_profile(folder, "n1").notes == {})
+    data = json.loads(friends.store_path(folder).read_text(encoding="utf-8"))
+    data["accounts"]["n1"]["notes"] = {BOB: {"nickname": ["x"], "favourite": "yes"}, "../x": {"nickname": "x"}, zoe: {"nickname": "ok\n"}, ALICE: 5}
+    friends.store_path(folder).write_text(json.dumps(data), encoding="utf-8")
+    check("damaged notes are dropped one by one", friends.load_profile(folder, "n1").notes == {zoe: friends.Note("ok")})
+    service.stop()
+
+
+def test_online_notice(mock: MockService, folder: Path) -> None:
+    print("\nA friend came online\n")
+    rig = Rig(mock, folder)
+    service = rig.service
+    service.set_account("o1", "Ola")
+    service.set_enabled("o1", True)
+    wait_for(lambda: service.state()["connected"])
+    secret = mock.known[-1]
+
+    def seen(status: str, wait: float = 700.0) -> list[str]:
+        """Names told after Bob is next seen with ``status``."""
+        before = len(rig.arrived)
+        mock.lists[secret] = {"friends": [{"id": BOB, "name": "Bob", "status": status}]}
+        rig.later(wait)
+        wait_for(lambda: service._session.last_ok == rig.clock.now)  # Older news shows everyone offline.
+        service.set_invite_sound("o1", True)  # Takes the same lock, so the round before is over.
+        return rig.arrived[before:]
+
+    check("off until asked for", service.state()["onlineNotice"] is False)
+    seen("offline")
+    check("nothing while off", seen("online") == [])
+    service.set_online_notice("o1", True)
+    check("someone already online is no news", seen("online") == [])
+    seen("offline")
+    check("offline to online is told once", seen("online") == ["Bob"] and seen("online") == [])
+    seen("away")
+    check("back from away is not", seen("online") == [])
+    seen("offline")
+    check("first seen away waits for online", seen("away") == [] and seen("online") == ["Bob"])
+    seen("offline", 101)
+    check("a shaky connection is told once", seen("online", 101) == [])
+    service.set_note("o1", BOB, friends.Note("Bobby", muted=True))
+    seen("offline")
+    check("not for someone muted", seen("online") == [])
+    service.set_note("o1", BOB, friends.Note("Bobby"))
+    seen("offline")
+    check("the nickname is used", seen("online") == ["Bobby"])
+    service.set_mode("o1", "hidden")
+    seen("offline")
+    check("not while appearing offline", seen("online") == [])
+    service.set_mode("o1", "auto")
+    check("the choice is saved", friends.load_profile(folder, "o1").online_notice is True)
+    service.stop()
+    fresh = Rig(mock, folder)
+    fresh.service.set_account("o1", "Ola")
+    wait_for(lambda: fresh.service.state()["friends"])
+    check("nothing when the launcher starts", fresh.arrived == [])
+    fresh.service.stop()
 
 
 def test_switching(mock: MockService, folder: Path) -> None:
@@ -1025,14 +1116,14 @@ def main() -> int:
     secrets_seen: list[str] = []
     with tempfile.TemporaryDirectory(prefix="maestro-friends-") as name:
         root = Path(name)
-        for part in ("log", "store", "service", "pace", "backoff", "invites", "switch", "offline"):
+        for part in ("log", "store", "service", "pace", "backoff", "invites", "notes", "online", "switch", "offline"):
             (root / part).mkdir()
         test_log(root / "log")
         test_leaving(root / "log")
         test_connection(root / "log")
         test_store(root / "store")
         for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"), (test_backoff, "backoff"),
-                           (test_invites, "invites"), (test_switching, "switch")):
+                           (test_invites, "invites"), (test_notes, "notes"), (test_online_notice, "online"), (test_switching, "switch")):
             mock = MockService()
             try:
                 test(mock, root / part)

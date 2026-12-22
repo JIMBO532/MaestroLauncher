@@ -292,6 +292,65 @@ def test_invite(tmp: Path, mock: MockService) -> None:
     api._friends_close()
 
 
+def test_online(tmp: Path) -> None:
+    print("\nA friend came online\n")
+    api, window = make_api(tmp)
+    idle, real = api_friends.idle, api_friends.idle.in_front
+    told: list[tuple] = []
+
+    class FakeTray:
+        def notify(self, *text) -> None:
+            told.append(text)
+
+    api._tray = FakeTray()
+    try:
+        idle.in_front = lambda: False
+        for names, text in ((["Bob"], "Bob is online"), (["Bob", "Zoe"], "Bob and Zoe are online"), (["A", "B", "C"], "A, B and C are online"),
+                            (list("ABCDE"), "A, B and 3 other friends are online")):
+            api._friends_online(names)
+            check(text, told[-1][0] == text, repr(told[-1]))
+        idle.in_front = lambda: True
+        count = len(told)
+        api._friends_online(['Bob"</script>'])
+        check("said in the window instead when it is in front", len(told) == count and "friends.onOnline(" in window.scripts[-1])
+    finally:
+        idle.in_front = real
+    api._friends_close()
+
+    import inspect
+    from gui_web import tray
+
+    class NoForm:
+        native = None
+
+    quiet = tray.Tray(NoForm(), lambda: None, lambda: None, lambda: "")
+    for act in (lambda: quiet.keep(True), lambda: quiet.notify("a", "b"), quiet.close):
+        act()
+    check("a window without WinForms is no problem", quiet.kept is False)
+    check("the tray is not in core", "webview" not in inspect.getsource(friends))
+
+
+def test_notes(tmp: Path, mock: MockService) -> None:
+    print("\nNicknames and favourites\n")
+    api, window = make_api(tmp)
+    api._set_account(account("u8", "Ned"))
+    api.friends_set_enabled("u8", True)
+    wait_for(lambda: window.states() and window.states()[-1]["connected"])
+    mock.lists[mock.known[-1]] = {"friends": [{"id": BOB, "name": "Bob", "status": "online"}]}
+    api._friends.add("u8", "MF-FGHJK-67890")
+    check("kept", api.friends_set_note("u8", BOB, "  Γιώργος\n ", True, False)["state"]["friends"][0]["nickname"] == "Γιώργος")
+    for args in (("u8", "../x", "a", True, True), ("u9", BOB, "a", True, True), ("u8", None, "a", True, True), (None, BOB, "a", 1, 1)):
+        check(f"refused for {str(args[:2])[:20]}", api.friends_set_note(*args)["ok"] is False)
+    odd = api.friends_set_note("u8", BOB, {"x": 1}, "yes", 1)["state"]["friends"][0]
+    check("odd values mean nothing", (odd["nickname"], odd["favourite"], odd["muted"]) == ("", False, False))
+    check("the notice is off until chosen", api.friends_open()["state"]["onlineNotice"] is False
+          and api.friends_set_online_notice("u8", True)["state"]["onlineNotice"] is True)
+    check("the tray says who is around", api._tray_status() == "1 friend online", api._tray_status())
+    api.friends_set_mode("u8", "hidden")
+    check("or that nobody sees you", api._tray_status() == "Appearing offline")
+    api._friends_close()
+
+
 def test_chime(tmp: Path) -> None:
     """A game in fullscreen hides the card and the taskbar; only a sound gets through."""
     print("\nThe sound for an invite\n")
@@ -320,6 +379,7 @@ def test_chime(tmp: Path) -> None:
         check("not when the sound is off", arrives(inviteSound=False) == 0)
         check("not while appearing offline", arrives(mode="hidden") == 0)
         check("not for someone blocked", arrives(blocked=[{"id": BOB}]) == 0)
+        check("not for someone muted", arrives(friends=[{"id": BOB, "muted": True}, {"id": CAT}]) == 0)
         check("not for someone who is no friend", arrives("e" * 64) == 0)
         check("Away still hears it", arrives(mode="away") == 1)
         check("a friend pressing Invite again and again is one sound", arrives(wait=31.0) == 0 and arrives(CAT, wait=5.0) == 0)
@@ -380,8 +440,10 @@ def main() -> int:
             test_activity(Path(name) / "b")
             test_join(Path(name) / "c", mock)
             test_invite(Path(name) / "c", mock)
+            test_notes(Path(name) / "c", mock)
             os.environ.pop("MAESTRO_FRIENDS_URL")
             test_chime(Path(name) / "b")
+            test_online(Path(name) / "b")
             test_unset(Path(name) / "a")
         test_wiring()
     finally:

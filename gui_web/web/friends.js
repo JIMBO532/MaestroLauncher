@@ -86,12 +86,17 @@
     id: "friends-sound", class: "x-switch-row", type: "button", role: "switch", "aria-checked": "true",
     onclick: function () { choose("friends_set_invite_sound", sound.getAttribute("aria-checked") !== "true"); }
   }, [h("span", { text: "Play a sound when a friend invites you" }), h("span", { class: "x-switch", "aria-hidden": "true" })]);
+  var notice = h("button", {
+    id: "friends-notice", class: "x-switch-row", type: "button", role: "switch", "aria-checked": "false",
+    onclick: function () { choose("friends_set_online_notice", notice.getAttribute("aria-checked") !== "true"); }
+  }, [h("span", { text: "Tell me when a friend comes online" }), h("span", { class: "x-switch", "aria-hidden": "true" })]);
   var blocked = h("div", { class: "f-group", id: "friends-blocked" });
   var privacyView = h("div", { class: "x-scroll i-body" }, [
     share,
     h("div", { class: "x-hint", text: "Lets all your friends see and join the server you're on. When it's off, only someone you invite sees it. If a server runs at someone's home, its address can show where they connect from. Addresses on your own network and single-player worlds are never shared." }),
     sound,
     h("div", { class: "x-hint", text: "So you notice an invite while Minecraft is in fullscreen. Silent while you appear offline." }),
+    notice,
     blocked,
     h("div", { class: "i-block" }, [
       h("div", { class: "x-row i-row" }, [
@@ -108,13 +113,60 @@
     joinText, joinOptions, h("div", { class: "x-row x-row--end" }, [button("Cancel", function () { show("friends"); })])
   ]);
 
+  // One friend: what this player keeps about them, on this PC only.
+  var chosen = null;
+  var personName = h("div", { class: "x-label", id: "friend-name" });
+  var nickname = h("input", { id: "friend-nickname", class: "x-input", type: "text", maxlength: "32", autocomplete: "off", spellcheck: "false" });
+  nickname.addEventListener("keydown", function (event) { if (event.key === "Enter") keepNote(); });
+  function noteSwitch(id, text) {
+    var node = h("button", { id: id, class: "x-switch-row", type: "button", role: "switch", "aria-checked": "false", onclick: function () {
+      node.setAttribute("aria-checked", node.getAttribute("aria-checked") === "true" ? "false" : "true");
+      keepNote();
+    } }, [h("span", { text: text }), h("span", { class: "x-switch", "aria-hidden": "true" })]);
+    return node;
+  }
+  var favourite = noteSwitch("friend-favourite", "Favourite: always at the top");
+  var muted = noteSwitch("friend-muted", "Mute: no sounds or notifications");
+  var personView = h("div", { class: "x-scroll i-body" }, [
+    personName,
+    h("label", { class: "i-field" }, [h("span", { class: "x-label", text: "Nickname" }), h("div", { class: "x-row" }, [
+      nickname, button("Save", function () { keepNote("Nickname saved."); })
+    ])]),
+    favourite, muted,
+    h("div", { class: "x-hint", text: "Only you see this. It stays on this PC." }),
+    h("div", { class: "x-row i-row" }, [
+      button("Back", function () { show("friends"); }),
+      button("Block", function () { leave("friends_block"); }),
+      button("Remove friend", function () { leave("friends_remove"); })
+    ])
+  ]);
+
+  function open(friend) {
+    chosen = friend;
+    personName.textContent = friend.name;
+    nickname.value = friend.nickname || "";
+    favourite.setAttribute("aria-checked", friend.favourite ? "true" : "false");
+    muted.setAttribute("aria-checked", friend.muted ? "true" : "false");
+    say("");
+    show("person");
+    nickname.focus();
+  }
+  function keepNote(done) {
+    run("friends_set_note", [
+      chosen.id, nickname.value, favourite.getAttribute("aria-checked") === "true", muted.getAttribute("aria-checked") === "true"
+    ], done || "Saved.");
+  }
+  function leave(action) {
+    run(action, [chosen.id, chosen.name]).then(function (r) { if (r && r.ok) show("friends"); });
+  }
+
   var introText = h("p", { class: "f-text" });
   var turnOn = button("Turn on Friends", function () { run("friends_set_enabled", [true]); }, "x-button--strong");
   turnOn.id = "friends-enable";
   var reset = button("Delete my friends data", function () { run("friends_delete", [], "Your friends data was deleted."); });
   var introView = h("div", { class: "x-scroll i-body" }, [introText, h("div", { class: "x-row i-row" }, [turnOn, reset])]);
 
-  var views = { intro: introView, friends: friendsView, add: addView, privacy: privacyView, join: joinView };
+  var views = { intro: introView, friends: friendsView, add: addView, privacy: privacyView, join: joinView, person: personView };
   var toggle = ui.railItem("friends-toggle", "Friends", "friends", "friends-panel");
   var badge = h("span", { class: "rail__item-badge", id: "friends-badge", hidden: true });
   toggle.appendChild(badge);
@@ -122,7 +174,7 @@
     h("div", { class: "x-panel__header" }, [
       h("div", { class: "x-panel__heading" }, [h("div", { class: "x-panel__title", text: "Friends" }), subtitle])
     ]),
-    tabs, problem, note, introView, friendsView, addView, privacyView, joinView
+    tabs, problem, note, introView, friendsView, addView, privacyView, joinView, personView
   ]);
 
   /* ------------------------------------------------------------- rendering */
@@ -135,7 +187,7 @@
     Object.keys(views).forEach(function (key) { views[key].hidden = key !== current; });
     tabs.hidden = !on;
     Object.keys(tabButtons).forEach(function (key) {
-      var pressed = key === view || (view === "join" && key === "friends");
+      var pressed = key === view || ((view === "join" || view === "person") && key === "friends");
       tabButtons[key].setAttribute("aria-pressed", pressed ? "true" : "false");
     });
   }
@@ -145,6 +197,7 @@
       h("div", { class: "x-item__main" }, [
         h("div", { class: "x-item__title" }, [
           status ? h("span", { class: "x-dot", "data-state": status, "aria-hidden": "true" }) : null,
+          who.favourite ? h("span", { class: "f-star", text: "★", role: "img", "aria-label": "Favourite" }) : null,
           h("span", { class: "x-item__name", text: who.name, title: who.name })
         ]),
         meta ? h("div", { class: "x-item__meta", text: meta, title: meta }) : null
@@ -161,20 +214,23 @@
     people.forEach(function (who) { node.appendChild(row(who)); });
   }
 
+  function called(who) { return who.nickname || who.name; }
+
   function friendRow(friend) {
     var meta = STATUS_LABELS[friend.status] + (friend.activity ? " · " + friend.activity : "");
-    return person(friend, meta, friend.status, [
+    if (friend.nickname) meta = friend.name + " · " + meta;
+    if (friend.muted) meta += " · Muted";
+    return person({ id: friend.id, name: called(friend), favourite: friend.favourite }, meta, friend.status, [
       friend.joinable ? h("button", {
         type: "button", class: "x-button x-button--primary x-button--small", text: "Join",
-        "aria-label": "Join " + friend.name, onclick: function () { join(friend); }
+        "aria-label": "Join " + called(friend), onclick: function () { join(friend); }
       }) : null,
       friend.status !== "offline" ? h("button", {
         type: "button", class: "x-button x-button--small", text: "Invite",
-        "aria-label": "Invite " + friend.name + " to your server",
-        onclick: function () { run("friends_invite", [friend.id], "Invite sent to " + friend.name + "."); }
+        "aria-label": "Invite " + called(friend) + " to your server",
+        onclick: function () { run("friends_invite", [friend.id], "Invite sent to " + called(friend) + "."); }
       }) : null,
-      ui.iconButton("block", "Block " + friend.name, function () { run("friends_block", [friend.id, friend.name]); }),
-      ui.iconButton("trash", "Remove " + friend.name, function () { run("friends_remove", [friend.id, friend.name]); })
+      ui.iconButton("edit", "Nickname, favourite and more for " + called(friend), function () { open(friend); })
     ]);
   }
 
@@ -207,6 +263,7 @@
     if (document.activeElement !== mode) mode.value = state.mode;
     share.setAttribute("aria-checked", state.shareServer ? "true" : "false");
     sound.setAttribute("aria-checked", state.inviteSound ? "true" : "false");
+    notice.setAttribute("aria-checked", state.onlineNotice ? "true" : "false");
     code.textContent = state.code || "Connecting…";
     copy.disabled = !state.code;
 
@@ -268,7 +325,7 @@
     // The keyboard focus stays where it is: whoever is typing keeps typing.
     inviteCard.hidden = !invite;
     if (!invite) return;
-    document.getElementById("invite-title").textContent = invite.name + " invited you";
+    document.getElementById("invite-title").textContent = called(invite) + " invited you";
     inviteWhere.textContent = inviteWhere.title = invite.activity;
     inviteProblem.textContent = "";
     inviteShownAt = Date.now();
@@ -329,6 +386,7 @@
     mode.value = state.mode;
     share.setAttribute("aria-checked", state.shareServer ? "true" : "false");
     sound.setAttribute("aria-checked", state.inviteSound ? "true" : "false");
+    notice.setAttribute("aria-checked", state.onlineNotice ? "true" : "false");
   }
 
   // Privacy choices never wait behind another action.
@@ -424,7 +482,10 @@
 
   ui.register("friends", toggle, panel, load);
   show("friends");
-  window.__maestro.friends = { onState: function (next) { pushes += 1; render(next); } };
+  window.__maestro.friends = {
+    onState: function (next) { pushes += 1; render(next); },
+    onOnline: function (text) { window.Maestro.showResult(text); }
+  };
   if (api()) load();
   else window.addEventListener("pywebviewready", load);
 })();

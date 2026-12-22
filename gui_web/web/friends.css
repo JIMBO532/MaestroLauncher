@@ -48,3 +48,4 @@
 .x-dot[data-state="away"] { background: transparent; box-shadow: inset 0 0 0 2px var(--green); }
 #friends-panel[aria-busy="true"] .x-scroll { opacity: 0.7; }
 #friends-join-options .x-button { white-space: normal; text-transform: none; letter-spacing: 0.02em; font-size: 12px; }
+.f-star { flex: none; color: #ffd60a; font-size: 12px; }

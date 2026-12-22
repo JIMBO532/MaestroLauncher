@@ -331,6 +331,13 @@ class Fixture:
     def friends_set_invite_sound(self, uuid: str, on: bool) -> dict:
         return self._friends_change("sound", uuid, on, inviteSound=on)
 
+    def friends_set_online_notice(self, uuid: str, on: bool) -> dict:
+        return self._friends_change("notice", uuid, on, onlineNotice=on)
+
+    def friends_set_note(self, uuid: str, friend_id: str, nickname: str, favourite: bool, muted: bool) -> dict:
+        return self._friends_change("note", uuid, friend_id, nickname, favourite, muted, friends=[
+            {**f, "nickname": nickname, "favourite": favourite, "muted": muted} if f["id"] == friend_id else f for f in self._friends["friends"]])
+
     def friends_add(self, uuid: str, code: str) -> dict:
         if code == "bad":
             return {"ok": False, "error": "That isn't a friend code."}
@@ -403,6 +410,9 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     js("press('friends-share')")
     expect("server sharing turns on", "el('friends-share').getAttribute('aria-checked') === 'true'")
     expect("the invite sound starts on", "el('friends-sound').getAttribute('aria-checked') === 'true'")
+    expect("online notices start off", "el('friends-notice').getAttribute('aria-checked') === 'false'")
+    js("press('friends-notice')")
+    expect("online notices turn on", "el('friends-notice').getAttribute('aria-checked') === 'true'")
     js("press('friends-sound')")
     expect("the invite sound turns off", "el('friends-sound').getAttribute('aria-checked') === 'false'")
     if api._friend_calls[-1] != ("sound", "alpha", False):
@@ -433,6 +443,7 @@ def friends_scenario(api: Fixture, js, expect) -> None:
         return faults;
     }; void 0""")
     expect("every switch in Settings, Mods and Friends is green exactly when it is on, in every theme", "!switchFaults().length")
+    note_scenario(api, js, expect)
     js("press('friends-tab-add'); el('friends-input').value='bad'; press('friends-send')")
     expect("a bad code is explained and kept", "el('friends-panel').innerText.includes(\"isn't a friend code\") && el('friends-input').value === 'bad'")
     js("el('friends-input').value='MF-FGHJK-67890'; press('friends-send')")
@@ -463,6 +474,24 @@ def friends_scenario(api: Fixture, js, expect) -> None:
         raise AssertionError(f"A call named the wrong account: {api._friend_calls}")
     js("esc()")
     expect("friends Escape", "el('friends-panel').hidden && document.activeElement.id === 'friends-toggle'")
+
+
+def note_scenario(api: Fixture, js, expect) -> None:
+    js("press('friends-tab-friends'); el('friends-list').querySelector('[data-id=b]').querySelector('.x-icon-button').click()")
+    expect("a friend's own page", "el('friend-name').textContent === 'Bob' && document.activeElement.id === 'friend-nickname'")
+    js("el('friend-nickname').value='<i>Bobby</i>'; press('friend-favourite')")
+    expect("switched on", "el('friend-favourite').getAttribute('aria-checked') === 'true'")
+    js("__maestro.friends.onState({...%s, message:'later'})" % json.dumps(api._friends))
+    expect("news does not close it", "el('friend-nickname').offsetWidth && el('friend-nickname').value === '<i>Bobby</i>'")
+    js("btn('friends-panel','Back').click()")
+    expect("the nickname is text and the star shows", "(row => row.innerText.includes('<i>Bobby</i>') && row.innerText.includes('Bob ·')"
+           " && row.querySelector('.f-star'))(el('friends-list').querySelector('[data-id=b]'))")
+    if api._friend_calls[-1] != ("note", "alpha", "b", "<i>Bobby</i>", True, False):
+        raise AssertionError(f"Wrong note: {api._friend_calls[-1]}")
+    api._friends = {**api._friends, "friends": [{**f, "nickname": ""} for f in api._friends["friends"]]}
+    js("__maestro.friends.onState(%s)" % json.dumps(api._friends))
+    js("__maestro.friends.onOnline('Bob is online')")
+    expect("said in the status line", "document.body.innerText.includes('Bob is online')")
 
 
 def invite_scenario(api: Fixture, js, expect) -> None:

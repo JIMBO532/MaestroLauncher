@@ -241,8 +241,8 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 
 ## M16 — Friends extras and everyday use
 
-- [ ] "Friend is online" notification, off by default
-- [ ] Nicknames and favourites, kept on this PC only
+- [x] "Friend is online" notification, off by default
+- [x] Nicknames and favourites, kept on this PC only
 - [ ] Discord status, off by default
 - [ ] Same mods as my friend
 - [ ] Keep running in the system tray

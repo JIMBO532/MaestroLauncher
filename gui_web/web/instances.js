@@ -18,6 +18,7 @@
   }
 
   function row(children) { return h("div", { class: "x-row i-row" }, children); }
+  var LOADERS = {vanilla: "Vanilla", fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge"};
   function hint(text) { return h("div", { class: "x-hint", text: text }); }
   function field(text, control) {
     return h("label", { class: "i-field" }, [h("span", { class: "x-label", text: text }), control]);
@@ -83,7 +84,7 @@
       body.appendChild(button("instance-refresh", "Refresh", function () { load(); }));
       return;
     }
-    title.textContent = snapshot.name + " · " + snapshot.loader + " · " + snapshot.version;
+    title.textContent = snapshot.name + " · " + LOADERS[snapshot.loader] + " · " + snapshot.version;
     title.title = title.textContent;
     if (view === "pack") renderPackUpdate();
     else if (view === "delete") renderDelete();
@@ -110,6 +111,8 @@
       if (token !== serial || panel.hidden) return;
       if (!result || !result.ok) return fail(result && result.error);
       snapshot = result;
+      if (wantsNew && !pending) view = "create";
+      wantsNew = false;
       render();
       message(status || "", "ok");
     } catch (e) {
@@ -232,7 +235,13 @@
     var releases = m.instanceChoices().releases.slice();
     if (releases.indexOf(snapshot.version) < 0) releases.unshift(snapshot.version);
     var version = select("instance-version", releases.map(function (v) { return [v, v]; }), snapshot.version);
-    var loader = select("instance-loader", [["fabric", "Fabric"], ["vanilla", "Vanilla"]], snapshot.loader);
+    var loader = select("instance-loader", [], "");
+    var loaderNote = hint("");
+    loaderNote.id = "instance-loader-note";
+    if (create) {
+      askLoaders(version.value, loader, loaderNote);
+      version.addEventListener("change", function () { askLoaders(version.value, loader, loaderNote); });
+    }
     var confirm = button("instance-save", {create: "Create", duplicate: "Duplicate",
                          rename: "Save name", export: "Export locally"}[action], null, true);
     confirm.type = "submit";
@@ -242,9 +251,10 @@
     } }, [
       h("div", { class: "i-heading", text: label }),
       exporting ? null : field("Name", input),
-      create ? row([field("Minecraft", version), field("Loader", loader)]) : null,
+      create ? row([field("Minecraft", version), field("Mod loader", loader)]) : null,
+      create ? loaderNote : null,
       hint({
-        create: "Starts empty, with separate worlds and packs. Play installs Minecraft and the selected loader.",
+        create: "Starts empty, with separate worlds and packs. Play installs Minecraft and the mod loader. Mods only work with the loader they were made for.",
         rename: "Your files, launch settings and saved server links stay in place.",
         duplicate: "Copies mod JARs and pack ZIPs, including disabled ones. Worlds, unpacked folders, options and launcher settings stay behind.",
         export: "Saves mod JARs and pack ZIPs locally. Excludes worlds, unpacked folders, accounts and settings. Only share files you have permission to distribute."
@@ -253,6 +263,32 @@
     ]);
     body.append(form);
     if (!exporting) { input.focus(); input.select(); }
+  }
+
+  var wantsNew = false;  // the version menu asked for the New instance form
+  // Which loaders exist for a Minecraft version is asked online, once per version.
+  var offered = {};
+
+  function fillLoaders(version, loader, note) {
+    var known = offered[version];
+    var wanted = loader.value || snapshot.loader;
+    var kinds = known ? known.loaders.slice() : [["fabric", "Fabric"]];
+    kinds.push(["vanilla", "Vanilla"]);
+    if (!kinds.some(function (item) { return item[0] === wanted; })) wanted = kinds[0][0];
+    loader.replaceChildren.apply(loader, kinds.map(function (item) {
+      return h("option", { value: item[0], text: item[1], selected: item[0] === wanted });
+    }));
+    note.textContent = known ? known.error : "Looking up Forge, NeoForge and Quilt for " + version + "…";
+    note.hidden = !note.textContent;
+  }
+
+  function askLoaders(version, loader, note) {
+    if (offered[version] && offered[version].error) delete offered[version];
+    fillLoaders(version, loader, note);
+    if (offered[version]) return;
+    ui.api().loader_choices(version).then(function (result) {
+      if (result && !result.ok) window.__maestro.instances.onLoaders({ version: version, loaders: [["fabric", "Fabric"]], error: result.error });
+    });
   }
 
   function renderDelete() {
@@ -363,6 +399,17 @@
 
   window.__maestro.instances = {
     onLaunchRequest: function () { m.takeLaunchRequest(); },
+    create: function () {
+      wantsNew = true;
+      if (panel.hidden) toggle.click();
+      else load();
+    },
+    onLoaders: function (result) {
+      offered[result.version] = result;
+      var version = document.getElementById("instance-version");
+      if (!version || version.value !== result.version || !snapshot) return;
+      fillLoaders(result.version, document.getElementById("instance-loader"), document.getElementById("instance-loader-note"));
+    },
     onPackVersions: function (result) {
       var picker = document.getElementById("instance-pack-version");
       if (!picker || pending || !snapshot || result.variant !== snapshot.variant) return;

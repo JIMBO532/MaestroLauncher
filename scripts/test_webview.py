@@ -65,6 +65,7 @@ class Fixture:
              "readable": True, "opens": True},
             {"root": "own", "folder": "bad", "name": "bad", "size": 1, "version": "", "lastPlayed": 0, "readable": False, "opens": False}]
         self._pack_news, self._pack_updates = [], []
+        self._asked_loaders = []
         self._undo = 0
         self._big = self._servers = None
 
@@ -153,6 +154,13 @@ class Fixture:
         return self._send("instances", "onComplete", {
             "ok": True, "action": "pack", "directory": "fixture", "message": "Example is now version 2.",
             "entry": {"variant": variant, "label": "Example · 1.21.4", "name": "Example", "version": "1.21.4", "loader": "fabric"}})
+
+    def loader_choices(self, version: str) -> dict:
+        self._asked_loaders.append(version)
+        kinds = [["fabric", "Fabric"], ["quilt", "Quilt"], ["forge", "Forge"], ["neoforge", "NeoForge"]]
+        return self._send("instances", "onLoaders", {
+            "version": version, "loaders": kinds if version == "1.21.1" else kinds[:1],
+            "error": "" if version == "1.21.1" else "Couldn't ask <b>which</b>"})
 
     def instance_action(self, action: str, version: str, variant: str, name: str, loader: str) -> dict:
         result = {"ok": True, "action": action, "directory": "fixture", "message": "Fixture saved"}
@@ -246,7 +254,7 @@ class Fixture:
     def content_categories(self) -> dict:
         return {"ok": True, "categories": {"mod": ["utility", "game-mechanics"], "shader": ["low"]}}
 
-    def search_content(self, query: str, kind: str, version: str, sort: str, category: str, offset: int) -> dict:
+    def search_content(self, query: str, kind: str, version: str, sort: str, category: str, offset: int, variant: str) -> dict:
         self._searches.append((query, kind, sort, category, offset))
         # The second page repeats one of the first, as when the list moves in between.
         first = offset - 1 if offset else 0
@@ -254,7 +262,7 @@ class Fixture:
             {"slug": f"p{n}", "title": f"P{n}", "author": "a", "downloads": 5, "description": "<i>words</i>"}
             for n in range(first, first + 20)]})
 
-    def content_details(self, project: str, version: str) -> dict:
+    def content_details(self, project: str, version: str, variant: str) -> dict:
         if project == "p1":
             return self._send("details", "onError", {"project": project, "error": "Modrinth is away"})
         return self._send("details", "onLoaded", {
@@ -1154,7 +1162,15 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         passed.append("Join replay")
         js("press('instances-toggle')")
         expect("instance manager", "el('instance-select') && !el('instances-panel').hidden")
-        js("press('instance-new'); el('instance-name').value='Sandbox'; press('instance-save')")
+        js("press('instance-new')")
+        expect("loaders are looked up", "[...el('instance-loader').options].map(o => o.value).join() === 'fabric,quilt,forge,neoforge,vanilla'"
+               " && el('instance-loader').value === 'fabric' && el('instance-loader-note').hidden")
+        js("press('version-toggle'); queryVersions(''); press('version-other')")
+        expect("the version menu opens the form", "el('version-menu').hidden && el('instance-name') && el('instance-loader').options.length === 5")
+        js("el('instance-loader').value='neoforge'; el('instance-name').value='Forged'; press('instance-save')")
+        expect("another loader is saved and shown", "el('version-label').textContent.includes('Forged')"
+               " && document.querySelector('#instances-panel .x-panel__subtitle').textContent.includes('NeoForge')")
+        js("press('instance-new'); el('instance-loader').value='fabric'; el('instance-name').value='Sandbox'; press('instance-save')")
         expect("created instance selected", "Maestro.selection().variant.startsWith('instance:') && el('instance-select')")
         expect("separate dock", "el('variant-switch').hidden && !el('private-profile').hidden")
         js("press('instance-rename'); el('instance-name').value='A very long name for a new instance and <b>text'; press('instance-save')")

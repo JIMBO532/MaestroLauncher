@@ -106,7 +106,7 @@
       view.scrollTop = 0;
       panel.setAttribute("data-details", "");
       view.querySelector("button").focus();
-      window.Maestro.bridge.content_details(project, version).then(function (result) {
+      window.Maestro.bridge.content_details(project, version, window.Maestro.selection().variant).then(function (result) {
         if (result && !result.ok) window.__maestro.details.onError({ project: project, error: result.error });
       });
     },

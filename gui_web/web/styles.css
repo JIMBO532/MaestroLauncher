@@ -1289,6 +1289,26 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
   border-color: rgba(255, 255, 255, 0.32);
 }
 
+.version-menu__other {
+  flex: none;
+  margin: 0 8px 6px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.version-menu__other:hover,
+.version-menu__other:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg);
+}
+
 .version-menu__list {
   flex: 1 1 auto;
   min-height: 0;

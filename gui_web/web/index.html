@@ -186,7 +186,7 @@
 
   <!-- Modrinth search, a type picker, results, and local import. Results
        are filtered by the version
-       chosen in .version-menu and by Fabric, except resource packs and
+       chosen in .version-menu and by its mod loader, except resource packs and
        shaders, which core.mods itself never applies a loader filter to. -->
   <div class="content-panel" id="content-panel" role="dialog" aria-label="Content" hidden>
     <div class="content-panel__type-picker" role="tablist" aria-label="Content type">
@@ -443,6 +443,7 @@
             <input type="search" id="version-search" class="version-menu__search" aria-controls="version-list"
                    aria-label="Search versions and instances" placeholder="Search versions and instances" autocomplete="off" spellcheck="false">
           </div>
+          <button class="version-menu__other" id="version-other" type="button">Forge, NeoForge or Quilt&hellip;</button>
           <div class="version-menu__list" id="version-list" role="listbox" aria-label="Version and profile">
             <div class="version-menu__empty" id="version-empty">Loading versions&hellip;</div>
           </div>

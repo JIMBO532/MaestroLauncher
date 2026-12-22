@@ -601,6 +601,7 @@
   var VARIANT_LABEL = { fabric: "Fabric", optimized: "Fabric · Optimized", vanilla: "Vanilla" };
   var VARIANT_SHORT = { fabric: "Fabric", optimized: "Optimized", vanilla: "Vanilla" };
   var VARIANTS = ["fabric", "optimized", "vanilla"];
+  var LOADER_NAMES = {fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge"};
 
   var versionsData = null;     // [{version, fabricInstalled, optimizedInstalled, vanillaInstalled}], null until loaded
   var packsData = [];          // Private folders (imported packs and named instances).
@@ -834,7 +835,7 @@
       text.className = "version-menu__option-text";
       var label = document.createElement("span");
       label.className = "version-menu__option-label";
-      label.textContent = pack.label + " · " + (pack.loader === "fabric" ? "Fabric" : "Vanilla");
+      label.textContent = pack.label + " · " + (LOADER_NAMES[pack.loader] || "Vanilla");
       option.title = label.textContent;
       text.appendChild(label);
       main.appendChild(text);
@@ -992,6 +993,11 @@
       }
     });
   }
+
+  document.getElementById("version-other").addEventListener("click", function () {
+    closeVersionMenu();
+    window.__maestro.instances.create();
+  });
 
   versionToggle.addEventListener("click", function (event) {
     event.stopPropagation();
@@ -2669,7 +2675,7 @@
   var currentContentType = "mod";
   var contentVanillaNote = document.getElementById("content-vanilla-note");
 
-  // Content always installs for Fabric, into the selected variant's folder:
+  // Content installs for the selection's mod loader, into the selected variant's folder:
   // Fabric · Optimized has its own, Fabric and Vanilla share one. With
   // Vanilla selected the files land in Fabric's folder, but mods and shaders
   // only load once Fabric is what is played.
@@ -2679,7 +2685,7 @@
     contentVanillaNote.hidden = !(currentSelection && (currentSelection.variant === "vanilla" ||
       (isolated && isolated.loader === "vanilla")));
     contentVanillaNote.textContent = isolated
-      ? "This Vanilla instance can use resource packs. Choose a Fabric instance for mods and shaders."
+      ? "This Vanilla instance can use resource packs. Choose an instance with a mod loader for mods and shaders."
       : "Vanilla is selected. Mods and shaders install for Fabric and only load when you play Fabric or Optimized.";
   }
 
@@ -2804,14 +2810,14 @@
       : "Looking up " + CONTENT_TYPE_LABELS[currentContentType] + " for " + currentSelection.version + "...");
     lastSearch = {
       query: query, type: currentContentType, version: currentSelection.version,
-      sort: sortSelect.value, category: categorySelect.value, offset: 0
+      sort: sortSelect.value, category: categorySelect.value, offset: 0, variant: currentSelection.variant
     };
     runSearch(function (error) { showHint(error || "Search could not start."); });
   }
 
   function runSearch(refused) {
     var s = lastSearch;
-    bridge.search_content(s.query, s.type, s.version, s.sort, s.category, s.offset).then(function (result) {
+    bridge.search_content(s.query, s.type, s.version, s.sort, s.category, s.offset, s.variant).then(function (result) {
       if (result && !result.ok) refused(result.error);
     });
   }

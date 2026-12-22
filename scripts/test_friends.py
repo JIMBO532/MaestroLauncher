@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core import connections, friends, idle, launch, servers  # noqa: E402
+from core import connections, friends, idle, launch, modshare, servers  # noqa: E402
 from core.friends import Activity, Friend, FriendsError, FriendsService, FriendsUnavailable  # noqa: E402
 
 _passed = 0
@@ -945,6 +945,38 @@ def test_notes(mock: MockService, folder: Path) -> None:
     service.stop()
 
 
+def test_mod_lists(mock: MockService, folder: Path) -> None:
+    print("\nMods from a friend\n")
+    rig = Rig(mock, folder)
+    service = rig.service
+    service.set_account("m1", "Mia")
+    service.set_enabled("m1", True)
+    wait_for(lambda: service.state()["connected"])
+    code = modshare.write(modshare.ModList("1.21.1", "fabric", "0.16.9", ("AbCd1234",)))
+    good = {"id": BOB, "name": "Bob", "at": 5}
+    mock.lists[mock.known[-1]] = {"mods": [good, {**good, "id": "x"}, {**good, "at": "5"}, {**good, "at": True}, {**good, "id": ALICE, "name": "<b>"}, None, 5]}
+    rig.later(101)
+    wait_for(lambda: service.state()["modLists"])
+    check("only sound entries are shown", [(m["id"], m["name"]) for m in service.state()["modLists"]] == [(BOB, "Bob"), (ALICE, "Player")])
+    service.send_mods("m1", BOB, code)
+    check("sent as it is", next(p for _s, a, p in reversed(mock.calls) if a == "mods") == {"id": BOB, "list": code})
+    count = len(mock.calls)
+    check("anything else is not", bool(raises(FriendsError, lambda: service.send_mods("m1", BOB, "http://evil"))) and len(mock.calls) == count)
+    real = mock.answer
+    for reply, kind in (({"list": code}, None), ({"list": "http://evil"}, FriendsError), ({}, FriendsError), ({"list": 5}, FriendsError)):
+        mock.answer = lambda s, a, r=reply: (200, json.dumps(r).encode()) if a == "takemods" else real(s, a)
+        if kind:
+            check(f"a list like {reply} is refused", bool(raises(kind, lambda: service.take_mods("m1", BOB))))
+        else:
+            check("taken", service.take_mods("m1", BOB) == code)
+    mock.answer = lambda s, a: (200, json.dumps({"list": code}).encode()) if a == "takemods" else (503, b"{}") if a == "sync" else real(s, a)
+    check("not lost when the refresh after it fails", service.take_mods("m1", BOB) == code)
+    mock.answer = lambda s, a: (404, b'{"error":"not_found"}') if a == "mods" else real(s, a)
+    check("an older service is explained", "Copy mod list" in raises(FriendsError, lambda: service.send_mods("m1", BOB, code)))
+    mock.answer = real
+    service.stop()
+
+
 def test_online_notice(mock: MockService, folder: Path) -> None:
     print("\nA friend came online\n")
     rig = Rig(mock, folder)
@@ -1116,14 +1148,14 @@ def main() -> int:
     secrets_seen: list[str] = []
     with tempfile.TemporaryDirectory(prefix="maestro-friends-") as name:
         root = Path(name)
-        for part in ("log", "store", "service", "pace", "backoff", "invites", "notes", "online", "switch", "offline"):
+        for part in ("log", "store", "service", "pace", "backoff", "invites", "notes", "modlists", "online", "switch", "offline"):
             (root / part).mkdir()
         test_log(root / "log")
         test_leaving(root / "log")
         test_connection(root / "log")
         test_store(root / "store")
         for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"), (test_backoff, "backoff"),
-                           (test_invites, "invites"), (test_notes, "notes"), (test_online_notice, "online"), (test_switching, "switch")):
+                           (test_invites, "invites"), (test_notes, "notes"), (test_mod_lists, "modlists"), (test_online_notice, "online"), (test_switching, "switch")):
             mock = MockService()
             try:
                 test(mock, root / part)

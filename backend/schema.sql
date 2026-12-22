@@ -38,4 +38,14 @@ CREATE TABLE IF NOT EXISTS invites (
   PRIMARY KEY (recipient, sender)
 ) WITHOUT ROWID;
 
+-- "Same mods as me": at most one per pair, until the friend looks or a week is over.
+-- Load this file before deploying a worker.js that has the mods action.
+CREATE TABLE IF NOT EXISTS modlists (
+  recipient TEXT NOT NULL,
+  sender    TEXT NOT NULL,
+  list      TEXT NOT NULL,
+  sent_at   INTEGER NOT NULL,
+  PRIMARY KEY (recipient, sender)
+) WITHOUT ROWID;
+
 CREATE INDEX IF NOT EXISTS friendships_other ON friendships (other, state);

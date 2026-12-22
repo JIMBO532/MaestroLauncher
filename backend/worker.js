@@ -23,6 +23,8 @@ const MAX_SENT = 20;
 const MAX_INBOX = 50;
 const MAX_BLOCKED = 200;
 const MAX_BODY = 4096;
+// A list of mods waits for a friend who is not online, but not for ever.
+const MODS_SECONDS = 7 * 24 * 3600;
 
 const SECRET = /^mfs_[A-Za-z0-9_-]{43}$/;
 const ID = /^[0-9a-f]{64}$/;
@@ -31,6 +33,8 @@ const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const NAME = /^[A-Za-z0-9_]{1,16}$/;
 const VERSION = /^[0-9][A-Za-z0-9_+. -]{0,30}[A-Za-z0-9]$/;
 const PACK = /^[A-Za-z0-9_-]{1,64}$/;
+// Modrinth version numbers only; the launcher checks the rest and looks them up there.
+const MODS = /^MAESTRO-MODS:[0-9A-Za-z.:_+-]{10,3400}$/;
 const LOADERS = ["vanilla", "fabric", "optimized", "modpack"];
 const KINDS = ["launcher", "playing", "singleplayer", "multiplayer"];
 const STATUSES = ["online", "away", "hidden", "offline"];
@@ -204,8 +208,15 @@ const actions = {
           `WHERE v.recipient = ? ORDER BY v.sent_at DESC LIMIT ${MAX_INVITES}`,
       )
       .bind(me);
-    const results = await db.batch([...writes, mine, inbox, invited]);
-    const [rows, requests, invites] = results.slice(-3).map((result) => result.results);
+    const lists = db
+      .prepare(
+        "SELECT m.sender AS id, i.name, m.sent_at AS at FROM modlists m JOIN identities i ON i.id = m.sender " +
+          "JOIN friendships f ON f.owner = m.recipient AND f.other = m.sender AND f.state = 'accepted' " +
+          `WHERE m.recipient = ? AND m.sent_at > ? ORDER BY m.sent_at DESC LIMIT ${MAX_INVITES}`,
+      )
+      .bind(me, now - MODS_SECONDS);
+    const results = await db.batch([...writes, mine, inbox, invited, lists]);
+    const [rows, requests, invites, mods] = results.slice(-4).map((result) => result.results);
     const pick = (state) => rows.filter((r) => r.state === state).map((r) => ({ id: r.id, name: r.name }));
     return {
       friends: rows
@@ -218,6 +229,7 @@ const actions = {
         }),
       requests,
       invites: invites.map((row) => ({ id: row.id, name: row.name, at: row.sent_at, activity: JSON.parse(row.activity) })),
+      mods,
       sent: pick("pending"),
       blocked: pick("blocked"),
     };
@@ -273,6 +285,35 @@ const actions = {
     return {};
   },
 
+  // One friend gets this player's list of mods. The newest replaces the one before.
+  async mods({ db, me, body, now }) {
+    const other = cleanId(body.id, me);
+    if (typeof body.list !== "string" || !MODS.test(body.list)) throw new Refusal(400, "bad_request");
+    if ((await state(db, me, other)) !== "accepted") throw new Refusal(404, "not_friends");
+    await db.batch([
+      db.prepare("DELETE FROM modlists WHERE sent_at <= ?").bind(now - MODS_SECONDS),
+      db
+        .prepare(
+          "INSERT INTO modlists (recipient, sender, list, sent_at) VALUES (?1, ?2, ?3, ?4) " +
+            "ON CONFLICT (recipient, sender) DO UPDATE SET list = ?3, sent_at = ?4",
+        )
+        .bind(other, me, body.list, now),
+    ]);
+    return {};
+  },
+
+  // Read once, then gone from here.
+  async takemods({ db, me, body, now }) {
+    const other = cleanId(body.id, me);
+    const row = await db
+      .prepare("SELECT list FROM modlists WHERE recipient = ? AND sender = ? AND sent_at > ?")
+      .bind(me, other, now - MODS_SECONDS)
+      .first();
+    if (!row || (await state(db, me, other)) !== "accepted") throw new Refusal(404, "gone");
+    await db.prepare("DELETE FROM modlists WHERE recipient = ? AND sender = ?").bind(me, other).run();
+    return { list: row.list };
+  },
+
   // Both directions, but never the other side's block.
   async remove({ db, me, body }) {
     const other = cleanId(body.id, me);
@@ -313,6 +354,7 @@ const actions = {
       db.prepare("DELETE FROM friendships WHERE owner = ?").bind(me),
       db.prepare("DELETE FROM friendships WHERE other = ?").bind(me),
       db.prepare("DELETE FROM invites WHERE sender = ?1 OR recipient = ?1").bind(me),
+      db.prepare("DELETE FROM modlists WHERE sender = ?1 OR recipient = ?1").bind(me),
       db.prepare("DELETE FROM presence WHERE id = ?").bind(me),
       db.prepare("DELETE FROM identities WHERE id = ?").bind(me),
     ]);
@@ -349,6 +391,9 @@ function unlink(db, me, other) {
     db
       .prepare("DELETE FROM invites WHERE (recipient = ?1 AND sender = ?2) OR (recipient = ?2 AND sender = ?1)")
       .bind(me, other),
+    db
+      .prepare("DELETE FROM modlists WHERE (recipient = ?1 AND sender = ?2) OR (recipient = ?2 AND sender = ?1)")
+      .bind(me, other),
   ];
 }
 
@@ -366,7 +411,7 @@ async function handle(request, env, now) {
     const me = await hash(secret);
     limit(`id:${me}`, 60, now);
     if (action === "register") limit(`register:${ip}`, 10, now);
-    if (action === "request" || action === "invite") limit(`${action}:${me}`, 10, now);
+    if (action === "request" || action === "invite" || action === "mods") limit(`${action}:${me}`, 10, now);
 
     const self = action === "register" ? null : await env.DB.prepare("SELECT name FROM identities WHERE id = ?").bind(me).first();
     if (action !== "register" && !self) throw new Refusal(401, "unauthorized");

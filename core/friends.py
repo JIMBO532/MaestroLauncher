@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from core import __version__, accounts, auth, idle
+from core import __version__, accounts, auth, idle, modshare
 from core.connections import Connection
 from core.servers import DEFAULT_PORT, ServerError, format_address, parse_address
 
@@ -303,6 +303,16 @@ def _invites(data: object) -> list[Invite]:
     if not isinstance(data, list):
         return []
     return [invite for invite in map(Invite.from_payload, data[:MAX_LISTED]) if invite]
+
+
+def _mod_lists(data: object) -> list[dict[str, Any]]:
+    """Who sent a list of mods, and when. The list itself is only fetched when asked for."""
+    if not isinstance(data, list):
+        return []
+    return [
+        {"id": row["id"], "name": clean_name(row.get("name")), "at": row["at"]} for row in data[:MAX_LISTED]
+        if isinstance(row, dict) and _matching(_ID_RE, row.get("id")) and type(row.get("at")) is int and 0 < row["at"] < 2**53
+    ]
 
 
 def decide_status(mode: str, idle_for: Optional[float]) -> str:
@@ -637,7 +647,8 @@ _REFUSALS = {
     "too_many_requests": "You have too many unanswered requests. Cancel some, then try again.",
     "inbox_full": "This player has too many unanswered requests. Try again later.",
     "gone": "That request is no longer there.",
-    "not_friends": "You're not friends any more, so the invite wasn't sent.",
+    "not_friends": "You're not friends any more, so nothing was sent.",
+    "not_found": "The friends service can't pass on mods yet. Use Copy mod list instead and send it in a chat.",
 }
 _UNREACHABLE = "Can't reach the friends service. Playing Minecraft isn't affected."
 
@@ -718,6 +729,7 @@ class _Session:
     people: dict[str, list[Friend]] = field(default_factory=dict)
     invites: list[Invite] = field(default_factory=list)
     answered: set[tuple[str, int]] = field(default_factory=set)
+    mod_lists: list[dict[str, Any]] = field(default_factory=list)
     absent: set[str] = field(default_factory=set)  # Friends seen offline, so coming online is news.
     announced: dict[str, float] = field(default_factory=dict)
     arrived: list[Friend] = field(default_factory=list)  # Not told yet.
@@ -828,7 +840,7 @@ class FriendsService:
                 "configured": valid_service_url(self._url),
                 "account": None, "enabled": False, "mode": "auto", "shareServer": False, "inviteSound": True,
                 "onlineNotice": False, "status": "offline", "code": "", "connected": False, "message": "",
-                **{name: [] for name in _LISTS}, "invites": [],
+                **{name: [] for name in _LISTS}, "invites": [], "modLists": [],
             }
             if session is None:
                 return state
@@ -856,6 +868,7 @@ class FriendsService:
                 "friends": [{**friend.to_dict(), **notes.get(friend.id, Note()).__dict__} for friend in people["friends"]],
                 **{name: [{"id": p.id, "name": p.name} for p in people[name]] for name in _LISTS[1:]},
                 "invites": [{**i.to_dict(), "nickname": notes.get(i.id, Note()).nickname} for i in session.invites if fresh and i.key not in session.answered],
+                "modLists": [{**row, "nickname": notes.get(row["id"], Note()).nickname} for row in session.mod_lists if fresh],
             })
             return state
 
@@ -981,6 +994,29 @@ class FriendsService:
             raise FriendsError("Your friend can't reach the server you're on.")
         return self._act(uuid, "invite", {"id": self._id(friend_id), "activity": payload})
 
+    def send_mods(self, uuid: str, friend_id: str, code: str) -> dict[str, Any]:
+        """Give one friend a list of mods, as core.modshare writes it."""
+        try:
+            modshare.read(code)
+        except modshare.ShareError as exc:
+            raise FriendsError(str(exc)) from exc
+        return self._act(uuid, "mods", {"id": self._id(friend_id), "list": code})
+
+    def take_mods(self, uuid: str, friend_id: str) -> str:
+        """The list a friend sent. The service forgets it now, so this works once."""
+        reply: dict[str, Any] = {}
+        try:
+            self._act(uuid, "takemods", {"id": self._id(friend_id)}, reply)
+        except FriendsError:
+            if "list" not in reply:
+                raise  # Otherwise it is here, and only the refresh after it failed.
+        code = reply.get("list")
+        try:
+            modshare.read(code)
+        except modshare.ShareError as exc:
+            raise FriendsError(str(exc)) from exc
+        return code
+
     def replace_code(self, uuid: str) -> dict[str, Any]:
         """A new friend code; the old one stops working. Friends are kept."""
         return self._act(uuid, "code", {})
@@ -1010,7 +1046,7 @@ class FriendsService:
             raise FriendsError("That player isn't in your list any more.")
         return identifier
 
-    def _act(self, uuid: str, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _act(self, uuid: str, action: str, payload: dict[str, Any], answer: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         with self._cond:
             session = self._require(uuid)
         activity, idle_for = self._observe(session)
@@ -1021,6 +1057,8 @@ class FriendsService:
             try:
                 self._ensure_registered(session)
                 reply = call(self._url, session.profile.secret, action, payload)
+                if answer is not None:
+                    answer.update(reply)
                 if action == "code":
                     self._keep_code(session, reply)
                 self._heartbeat_now(session, activity, idle_for)
@@ -1234,6 +1272,7 @@ class FriendsService:
                 return
             session.people = {key: _people(reply.get(key)) for key in _LISTS}
             session.invites = _invites(reply.get("invites"))
+            session.mod_lists = _mod_lists(reply.get("mods"))
             self._note_arrivals(session)
             session.answered &= {invite.key for invite in session.invites}
             session.status = presence["status"]

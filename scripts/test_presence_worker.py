@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 import requests  # noqa: E402
 
-from core import friends  # noqa: E402
+from core import friends, modshare  # noqa: E402
 from core.friends import Activity, FriendsError, FriendsService, FriendsUnavailable, FriendsUnauthorized  # noqa: E402
 
 _passed = 0
@@ -297,6 +297,36 @@ def test_invites() -> None:
           and bob.sees(eve)["status"] == "online")
 
 
+def test_mod_lists() -> None:
+    print("\nThe same mods for a friend\n")
+    control("advance", seconds=61)
+    amy, bob, eve = Player("Amy"), Player("Bob"), Player("Eve")
+    befriend(amy, bob)
+    code = modshare.write(modshare.ModList("1.21.1", "fabric", "0.16.9", tuple(f"Mod{n:05d}" for n in range(350))))
+    amy.do("mods", id=bob.id, list=code)
+    amy.do("sync", status="offline")
+    listed = bob.sync()["mods"]
+    check("it waits for the friend, without its content", [(m["id"], m["name"]) for m in listed] == [(amy.id, "Amy")] and "list" not in listed[0])
+    check("nobody else hears of it", eve.sync()["mods"] == [] and bool(refusal(lambda: eve.do("takemods", id=amy.id))))
+    check("it arrives whole", bob.do("takemods", id=amy.id)["list"] == code)
+    check("once", bool(refusal(lambda: bob.do("takemods", id=amy.id))) and bob.sync()["mods"] == [])
+    check("only between friends", "not friends" in refusal(lambda: amy.do("mods", id=eve.id, list=code)))
+    for bad in (None, 5, "", "x", "MAESTRO-MODS:<script>aaaaaaaaa", "MAESTRO-MODS:" + "a" * 3500, code + "\n"):
+        check(f"refused: {str(bad)[:24]!r}", bool(refusal(lambda b=bad: amy.do("mods", id=bob.id, list=b))))
+    control("advance", seconds=61)
+    amy.do("mods", id=bob.id, list=code)
+    control("advance", seconds=7 * 24 * 3600)
+    check("a week later it is over", bob.sync()["mods"] == [])
+    for label, end in (("removing", lambda: amy.do("remove", id=bob.id)), ("blocking", lambda: bob.do("block", id=amy.id)),
+                       ("deleting", lambda: amy.do("delete"))):
+        control("advance", seconds=61)
+        amy, bob = Player("Amy"), Player("Bob")
+        befriend(amy, bob)
+        amy.do("mods", id=bob.id, list=code)
+        end()
+        check(f"{label} takes it away", code not in json.dumps(control("dump")))
+
+
 def test_limits() -> None:
     print("\nLimits and deletion\n")
     control("advance", seconds=61)
@@ -372,6 +402,10 @@ def test_two_launchers(folder: Path) -> None:
     a.invite("a", a.state()["friends"][0]["id"], doing["a"])
     check("an invite arrives by itself, sharing off", wait(lambda: b.state()["invites"])
           and b.state()["invites"][0]["activity"] == "Playing on mc.example.org:25570 · 1.21.4 (Optimized)", repr(b.state()["invites"]))
+    code = modshare.write(modshare.ModList("1.21.1", "fabric", "0.16.9", ("AbCd1234",)))
+    a.send_mods("a", a.state()["friends"][0]["id"], code)
+    check("a list of mods arrives by itself", wait(lambda: b.state()["modLists"]) and b.state()["modLists"][0]["name"] == "Amy")
+    check("and can be taken", b.take_mods("b", b.state()["modLists"][0]["id"]) == code and b.state()["modLists"] == [])
     a.stop()
     check("closing one launcher shows offline at the other", wait(lambda: b.state()["friends"][0]["status"] == "offline"))
     b.stop()
@@ -404,6 +438,7 @@ def main() -> int:
         test_friendship()
         test_presence()
         test_invites()
+        test_mod_lists()
         test_limits()
         with tempfile.TemporaryDirectory(prefix="maestro-worker-") as name:
             test_two_launchers(Path(name))

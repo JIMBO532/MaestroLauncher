@@ -92,6 +92,41 @@ def run_variant_trial(index: int, directory: Path) -> list[str]:
     return problems
 
 
+def run_lost_race(directory: Path) -> list[str]:
+    """The other caller creates a folder right after this one saw it missing.
+
+    That folder used to be taken for a stray file and renamed aside, so the
+    other caller's instance vanished under it ("cannot find the path").
+    """
+    problems: list[str] = []
+    instance = directory / "maestro-instances" / "lost-race"
+    shared = installer.shared_data_directory(directory)
+    real_isdir = installer.os.path.isdir
+    for name, path in (("instance", instance), ("shared", shared)):
+        raced = []
+
+        def isdir(candidate: str) -> bool:
+            if not raced and Path(candidate) == path:
+                raced.append(candidate)
+                path.mkdir(parents=True)
+                (path / "theirs.txt").write_text("theirs", encoding="utf-8")
+                return False  # What this caller saw, a moment too early.
+            return real_isdir(candidate)
+
+        installer.os.path.isdir = isdir
+        try:
+            notes = installer.link_shared_data(instance, directory)
+        except installer.InstallError as exc:
+            notes = [str(exc)]
+        finally:
+            installer.os.path.isdir = real_isdir
+        if not raced or notes or not (path / "theirs.txt").is_file():
+            problems.append(f"lost race for the {name} folder: {notes}")
+        shutil.rmtree(directory)
+        directory.mkdir()
+    return problems
+
+
 def main() -> int:
     if TARGET.exists():
         shutil.rmtree(TARGET)
@@ -101,7 +136,8 @@ def main() -> int:
     print(f"  directory: {TARGET}")
     print(f"  trials:    {TRIALS} (2 threads racing a brand-new instance each time)\n")
 
-    problems: list[str] = []
+    problems = run_lost_race(TARGET)
+    print("  a folder that appears between the check and the fix is left alone")
     for i in range(TRIALS):
         problems.extend(run_trial(i, TARGET))
         print(f"\r  {i + 1}/{TRIALS}", end="", flush=True)

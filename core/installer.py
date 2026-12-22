@@ -875,10 +875,17 @@ def _require_directory(path: Path, notes: list[str]) -> None:
             "another PC). Reconnect it, or delete the link, and press Play again."
         )
     try:
-        if os.path.lexists(str(path)):
+        try:
+            # Create first, then look: a concurrent caller may have made the
+            # folder since the check above, and it must not be taken for a
+            # stray file and moved away from under that caller.
+            path.mkdir(parents=True, exist_ok=True)
+        except FileExistsError:
+            if os.path.isdir(str(path)):
+                return
             moved_to = _set_aside(path)
             notes.append(f"{path} was a file, not a folder; moved it to {moved_to.name}")
-        path.mkdir(parents=True, exist_ok=True)
+            path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         if os.path.isdir(str(path)):
             return  # a concurrent caller fixed it first

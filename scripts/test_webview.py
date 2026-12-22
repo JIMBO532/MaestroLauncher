@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,7 +22,9 @@ import time
 
 import webview
 
-WEB = Path(__file__).resolve().parents[1] / "gui_web" / "web"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+WEB = ROOT / "gui_web" / "web"
 
 
 class Fixture:
@@ -515,8 +519,60 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         window.destroy()
 
 
+def show_release(name: str, profile: str, port: str) -> int:
+    """In its own process: one launcher release's page, and what WebView2 made of it.
+
+    "old" is served as 1.7.1 did, which lets WebView2 keep the files for days.
+    """
+    import gui_web.app as web
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        site = Path(temp)
+        (site / "index.html").write_text(f'<title>{name}</title><link rel="stylesheet" href="page.css"><script src="page.js"></script>')
+        (site / "page.css").write_text("html{z-index:%d}" % (1 if name == "old" else 2))
+        (site / "page.js").write_text(f'var release = "{name}"; var kept = localStorage.getItem("kept"); localStorage.setItem("kept", "yes")')
+        for file in site.iterdir():
+            os.utime(file, (time.time() - 5e6,) * 2)
+        window = webview.create_window("Maestro release test", str(site / "index.html"), hidden=True)
+        options = {"private_mode": False, "http_port": int(port), "storage_path": profile}
+        if name == "new":
+            web._never_cache_page_files()
+            options = {**web.start_options(), **options}
+
+        def report() -> None:
+            window.events.loaded.wait(20)
+            print("RELEASE", window.evaluate_js("[document.title, getComputedStyle(document.documentElement).zIndex, release, kept].join()"))
+            window.destroy()
+
+        watchdog = threading.Timer(30, lambda: os._exit(2))
+        watchdog.daemon = True
+        watchdog.start()
+        webview.start(report, **options)
+        watchdog.cancel()
+    return 0
+
+
+def releases(passed: list[str], failures: list[str]) -> None:
+    """A page an older launcher left in WebView2's cache is never shown again."""
+    with tempfile.TemporaryDirectory(prefix="maestro-releases-", ignore_cleanup_errors=True) as temp:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = str(probe.getsockname()[1])
+        env = {**os.environ, "APPDATA": temp}
+        for name, expected in (("old", "RELEASE old,1,old,"), ("new", "RELEASE new,2,new,yes"), ("new", "RELEASE new,2,new,yes")):
+            result = subprocess.run([sys.executable, __file__, "--release", name, str(Path(temp) / "profile"), port],
+                                    capture_output=True, text=True, timeout=60, env=env)
+            shown = next((line for line in result.stdout.splitlines() if line.startswith("RELEASE")), result.stderr[-300:])
+            label = f"the {name} launcher shows its own page and keeps its settings"
+            (passed if shown == expected else failures).append(label)
+            print("PASS" if shown == expected else "FAIL", label, "" if shown == expected else repr(shown), flush=True)
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--release"]:
+        return show_release(*sys.argv[2:])
     passed, failures = [], []
+    releases(passed, failures)
     with tempfile.TemporaryDirectory(prefix="maestro-webview-", ignore_cleanup_errors=True) as temp:
         root = Path(temp)
         site = root / "site"

@@ -435,6 +435,13 @@ def test_webview_storage_persists() -> None:
     from webview.http import BottleServer
 
     address, _root, _server = BottleServer.start_server([str(web.INDEX)], http_port=web._free_port())
+    page, _root, _server = kwargs["server"].start_server([str(web.INDEX)], http_port=web._free_port())
+    other, _root, _server = kwargs["server"].start_server([str(web.INDEX)], http_port=web._free_port())
+    check("every start has an address no cached file can match", page.split("/")[3] != other.split("/")[3], page)
+    check("the page opens at that address", _server.address == other and web.requests.get(other + "index.html", timeout=5).ok)
+    check("nothing outside the page's folder is served",
+          web.requests.get(page + "..%2fapp.py", timeout=5).status_code in (403, 404)
+          and web.requests.get(page + "../../gui_web/app.py", timeout=5).status_code in (403, 404))
     for name in ("index.html", "extra.css", "friends.js"):
         answer = web.requests.get(address + name, timeout=5)
         again = web.requests.get(address + name, timeout=5, headers={

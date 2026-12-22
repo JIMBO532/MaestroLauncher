@@ -31,6 +31,7 @@ import logging
 import logging.handlers
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -51,6 +52,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 import requests
 import webview
 from PIL import Image, UnidentifiedImageError
+from webview.http import BottleServer
 
 from core import __version__ as APP_VERSION
 from core import (
@@ -159,6 +161,26 @@ def webview_storage_path() -> Path:
     return data_dir() / "webview"
 
 
+_START_FOLDER_RE = re.compile(r"\Astart-[0-9a-f]{16}/")
+
+
+class _PageServer(BottleServer):
+    """Opens the page in a folder that only exists for this one start.
+
+    WebView2 may still hold files that an older launcher let it keep, and shows
+    those without asking anyone. It has none under a new address. The folder is
+    taken off again in ``_never_cache_page_files``; localStorage goes by the
+    host and port alone, so the player's settings stay.
+    """
+
+    @classmethod
+    def start_server(cls, *args, **kwargs):
+        _never_cache_page_files()  # Without it the folder would lead nowhere.
+        _address, common_path, server = super().start_server(*args, **kwargs)
+        server.address += f"start-{secrets.token_hex(8)}/"
+        return server.address, common_path, server
+
+
 def start_options() -> dict:
     """Keyword arguments for ``webview.start()``.
 
@@ -169,7 +191,9 @@ def start_options() -> dict:
     default port rather than a random one, so the page's origin -- which
     localStorage is keyed by -- is the same from one launch to the next.
     """
-    options: dict = {"private_mode": False, "storage_path": str(webview_storage_path())}
+    options: dict = {
+        "private_mode": False, "storage_path": str(webview_storage_path()), "server": _PageServer,
+    }
     if not _port_free(STABLE_HTTP_PORT):
         # Something else holds the usual port. A free one still gives a
         # working window; only the page's localStorage starts empty this
@@ -194,11 +218,11 @@ def _never_cache_page_files() -> None:
     if getattr(serve, "never_cached", False):
         return
 
-    def static_file(*args, **kwargs):
+    def static_file(filename, *args, **kwargs):
         # Without these Bottle can't answer "yours is still good" to a wrong copy.
         for asked in ("HTTP_IF_MODIFIED_SINCE", "HTTP_IF_NONE_MATCH"):
             bottle.request.environ.pop(asked, None)
-        response = serve(*args, **kwargs)
+        response = serve(_START_FOLDER_RE.sub("", filename), *args, **kwargs)
         response.set_header("Cache-Control", "no-store")
         return response
 

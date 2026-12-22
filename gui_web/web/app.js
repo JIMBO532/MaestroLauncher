@@ -1457,6 +1457,7 @@
     accountUsername = username || null;
     accountUuid = accountUsername ? uuid || null : null;
     if (previousUuid !== accountUuid) clearPending();
+    window.dispatchEvent(new Event("maestro-account"));
     if (accountUsername) {
       accountToggle.setAttribute("data-signed-in", "true");
       accountToggle.setAttribute("aria-label", "Account: " + accountUsername + ". Open the account list.");
@@ -1635,6 +1636,7 @@
       .play(version, variant, currentMemoryMb(), join || null, !!acceptWarnings)
       .then(function (result) {
         if (result && !result.ok && result.error) holdStatus(result.error, "error");
+        if (result && result.ok) window.dispatchEvent(new Event("maestro-play"));
         return result;
       });
   }
@@ -3108,6 +3110,7 @@
       } else return false;
       return true;
     },
+    signedIn: function () { return !!accountUsername; },
     takeLaunchRequest: takeLaunchRequest,
     memoryMb: function () {
       return currentMemoryMb();

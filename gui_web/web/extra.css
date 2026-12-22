@@ -591,3 +591,26 @@
   .x-button:active, .x-icon-button:active { transform: none; }
   .x-dot[data-state="pinging"] { animation: none; }
 }
+
+/* The first start (guide.js), right above Play. */
+.guide[hidden] { display: none; }
+.guide {
+  width: min(520px, calc(100vw - 2 * var(--edge)));
+  padding: 16px 18px;
+  background: rgba(10, 10, 10, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+}
+.guide__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.guide__title { font-size: 14px; font-weight: 600; }
+.guide__steps { display: grid; gap: 10px; margin: 12px 0 0; padding: 0; list-style: none; }
+.guide__step { display: flex; gap: 12px; color: var(--muted); }
+.guide__step.is-now { color: var(--fg); }
+.guide__number {
+  flex: none; display: grid; place-items: center; width: 22px; height: 22px;
+  border: 1px solid currentColor; border-radius: 50%; font-size: 11.5px;
+}
+.guide__step.is-now .guide__number { background: var(--blue); border-color: transparent; color: #fff; }
+.guide__step.is-done .guide__number { background: var(--switch-on); border-color: transparent; color: #fff; }
+.guide__name { padding-top: 2px; font-size: 13px; font-weight: 500; }
+.guide__text .i-row { margin-top: 8px; }

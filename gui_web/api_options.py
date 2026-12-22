@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from core import discord
+from core import accounts, discord, installer
 
 LOG = logging.getLogger("maestro.options")
 
@@ -84,6 +84,28 @@ class OptionsApi:
         return discord.activity(launched.version, launched.loader, self._game_started)
 
     _discord_game: Optional[object] = None
+
+    # -- the first start -------------------------------------------------------
+
+    def guide_state(self) -> dict:
+        """Whether to show the three steps: a new install, until they are done or skipped."""
+        saved = self._x_app()._read_settings()
+        if "guide" in saved:
+            return {"ok": True, "show": saved["guide"] == "open"}
+        game = self._x_game_dir()
+        try:
+            new = not (saved or accounts.list_accounts(game) or any(
+                (game / name).exists() for name in (installer.INSTANCES_DIRNAME, installer.SHARED_DIRNAME)))
+        except Exception:  # noqa: BLE001 -- something is there, so this is not new
+            LOG.warning("Could not tell whether this is the first start.", exc_info=True)
+            new = False
+        # Remembered at once, or a second start would no longer look new.
+        self._x_app()._write_setting("guide", "open" if new else "done")
+        return {"ok": True, "show": new}
+
+    def guide_done(self) -> dict:
+        self._x_app()._write_setting("guide", "done")
+        return {"ok": True}
 
     def options_get(self) -> dict:
         shown = {name: self._option(name) for name in NAMES}

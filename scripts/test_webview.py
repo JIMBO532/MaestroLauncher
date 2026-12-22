@@ -55,7 +55,7 @@ class Fixture:
         self._options = {"tray": False, "snapshots": False, "discord": False}
         self._wanted = self._icon = None
         self._lookups = []
-        self._fixes, self._crashing = [], False
+        self._fixes, self._crashing, self._new = [], False, False
         self._window_size = self._java_options = ""
         self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []
@@ -279,6 +279,13 @@ class Fixture:
     def mods_undo_update(self, version: str, variant: str) -> dict:
         self._undo = 0
         return {"ok": True, "text": "Put back 1 mod: fixture-old.jar."}
+
+    def guide_state(self) -> dict:
+        return {"ok": True, "show": self._new}
+
+    def guide_done(self) -> dict:
+        self._new = False
+        return {"ok": True}
 
     def repair_game(self, version: str, variant: str) -> dict:
         return self._fixed("repair")
@@ -696,6 +703,26 @@ def browse_scenario(api: Fixture, js, expect) -> None:
     js("el('content-panel').querySelector('[data-type=shader]').click()")
     expect("another type starts clean", f"{rows} === 0 && el('content-more').hidden && el('content-category').options.length === 2")
     js("el('content-panel').querySelector('[data-type=mod]').click()")
+
+
+def guide_scenario(api: Fixture, js, expect) -> None:
+    now = "el('guide').querySelector('.is-now .guide__name')?.textContent"
+    expect("no guide for someone who knows the way", "el('guide').hidden")
+    api._new = True
+    js("esc(); window.__maestro.account.onSignedOut({})")
+    js("Maestro.refreshVersions()")
+    expect("a new install starts with signing in", f"!el('guide').hidden && {now} === 'Sign in' && el('guide-sign-in')")
+    expect("the guide stays on the page", "el('guide').getBoundingClientRect().top > 0")
+    js("window.__maestro.account.onSignedIn({username:'Alpha',uuid:'alpha'})")
+    expect("then the version", f"{now} === 'Pick a version' && el('guide').innerText.includes('1.21.1')")
+    js("el('guide-choose').focus(); press('guide-choose')")
+    expect("the list opens from it", "!el('version-menu').hidden")
+    js("press('version-toggle'); el('guide-keep').focus(); press('guide-keep')")
+    expect("then Play, with the focus on it", f"{now} === 'Play' && document.activeElement.id === 'guide-play'")
+    js("press('guide-skip')")
+    expect("Skip ends it", "el('guide').hidden")
+    if api._new:
+        raise AssertionError("Skip was not remembered")
 
 
 def crash_scenario(api: Fixture, js, expect) -> None:
@@ -1190,6 +1217,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         shortcut_scenario(api, js, expect)
         options_scenario(api, js, expect)
         pack_scenario(api, js, expect)
+        guide_scenario(api, js, expect)
         crash_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)

@@ -246,7 +246,7 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     expect("server sharing turns on", "el('friends-share').getAttribute('aria-checked') === 'true'")
     time.sleep(0.4)  # The colour fades in.
     expect("every switch is green exactly when it is on", "(all => all.length >= 3 && all.every(s => "
-           "(getComputedStyle(s.querySelector('.x-switch, .settings-panel__switch')).backgroundColor === 'rgb(92, 184, 92)')"
+           "(getComputedStyle(s.querySelector('.x-switch, .settings-panel__switch')).backgroundColor === 'rgb(52, 199, 89)')"
            " === (s.getAttribute('aria-checked') === 'true')))(Array.from(document.querySelectorAll('[role=switch]')))")
     js("press('friends-tab-add'); el('friends-input').value='bad'; press('friends-send')")
     expect("a bad code is explained and kept", "el('friends-panel').innerText.includes(\"isn't a friend code\") && el('friends-input').value === 'bad'")

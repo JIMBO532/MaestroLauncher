@@ -25,6 +25,7 @@
   --blue: #2b4fd6;
   --blue-lift: #3a60ea;      /* hover only */
   --green: #5cb85c;          /* state only */
+  --switch-on: #34c759;      /* on/off switches: the iPhone's green */
 
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --fast: 90ms;
@@ -561,7 +562,7 @@ html, body {
 }
 
 .settings-panel__toggle-row[aria-checked="true"] .settings-panel__switch {
-  background: var(--green);
+  background: var(--switch-on);
 }
 
 .settings-panel__toggle-row[aria-checked="true"] .settings-panel__switch::after {

@@ -256,11 +256,32 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     expect("the invite sound turns off", "el('friends-sound').getAttribute('aria-checked') === 'false'")
     if api._friend_calls[-1] != ("sound", "alpha", False):
         raise AssertionError(f"The sound switch did something else: {api._friend_calls[-1]}")
-    # The colour fades in, but Windows pauses that while the window is covered.
-    js("document.getAnimations().forEach(a => a instanceof CSSTransition && a.finish())")
-    expect("every switch is green exactly when it is on", "(all => all.length >= 4 && all.every(s => "
-           "(getComputedStyle(s.querySelector('.x-switch, .settings-panel__switch')).backgroundColor === 'rgb(52, 199, 89)')"
-           " === (s.getAttribute('aria-checked') === 'true')))(Array.from(document.querySelectorAll('[role=switch]')))")
+    # Every switch there is, both ways round, in every theme. The colour fades in,
+    # but Windows pauses that while the window is covered.
+    js("""window.switchFaults = () => {
+        const root = document.documentElement, theme = root.dataset.theme, faults = [];
+        const all = Array.from(document.querySelectorAll('[role=switch]'));
+        const themes = Array.from(document.querySelectorAll('[data-theme-option]')).map(o => o.dataset.themeOption);
+        for (const name of themes) {
+            root.dataset.theme = name;
+            for (const s of all) {
+                const was = s.getAttribute('aria-checked');
+                for (const on of ['true', 'false']) {
+                    s.setAttribute('aria-checked', on);
+                    document.getAnimations().forEach(a => a instanceof CSSTransition && a.finish());
+                    const track = s.querySelector('.x-switch, .settings-panel__switch');
+                    const green = track && getComputedStyle(track).backgroundColor === 'rgb(52, 199, 89)';
+                    if (green !== (on === 'true')) faults.push([name, s.id || s.className, on]);
+                }
+                s.setAttribute('aria-checked', was);
+            }
+        }
+        if (theme) root.dataset.theme = theme; else delete root.dataset.theme;
+        const where = id => all.some(s => el(id).contains(s));
+        if (themes.length < 2 || !['settings-panel', 'mods-panel', 'friends-panel'].every(where)) faults.push('not all covered');
+        return faults;
+    }; void 0""")
+    expect("every switch in Settings, Mods and Friends is green exactly when it is on, in every theme", "!switchFaults().length")
     js("press('friends-tab-add'); el('friends-input').value='bad'; press('friends-send')")
     expect("a bad code is explained and kept", "el('friends-panel').innerText.includes(\"isn't a friend code\") && el('friends-input').value === 'bad'")
     js("el('friends-input').value='MF-FGHJK-67890'; press('friends-send')")

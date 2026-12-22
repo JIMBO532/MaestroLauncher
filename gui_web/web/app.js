@@ -1958,12 +1958,80 @@
   var copyLogButtons = document.querySelectorAll('[data-action="copy-logs"]');
   var COPY_LOGS_LABEL = "Copy logs for help";
 
+  var crashWhy = document.getElementById("crash-why");
+  var crashFix = document.getElementById("crash-fix");
+  var crashFound = null;
+
+  // One button for the cause app.py found (core/crashhelp.py names them).
+  // Each gives a promise of {ok, error, text}, or nothing when it only opens something.
+  var CRASH_FIXES = {
+    memory: {
+      label: function (found) { return "Give it " + formatGb(found.memoryMb); },
+      run: function (found, request) {
+        if (request.instanceMemory) return bridge.set_instance_memory(request.version, request.variant, found.memoryMb);
+        setRamValue(found.memoryMb);
+        writeLocal("maestro.memoryMb", String(found.memoryMb));
+        return Promise.resolve({ ok: true });
+      },
+      done: function (found) { return "Memory set to " + formatGb(found.memoryMb) + ". Press Play to try again."; }
+    },
+    missing: {
+      label: function () { return "Install missing mod"; },
+      run: function (found, request) { return bridge.install_missing_mods(request.version, request.variant, null); }
+    },
+    mods: {
+      label: function () { return "Open Mods"; },
+      run: function (found, request) {
+        window.Maestro.selectInstance(request);
+        if (document.getElementById("mods-panel").hidden) document.getElementById("mods-toggle").click();
+      }
+    },
+    repair: {
+      label: function () { return "Repair"; },
+      run: function (found, request) { startRepair(request.version, request.variant); }
+    },
+    java: {
+      label: function () { return "Use Minecraft's own Java"; },
+      run: function (found, request) { return bridge.choose_instance_java(request.version, request.variant, true); },
+      done: function () { return "Java is back to Automatic. Press Play to try again."; }
+    },
+    javaOptions: {
+      label: function () { return "Remove Java options"; },
+      run: function (found, request) { return bridge.set_instance_java_options(request.version, request.variant, "", 0); },
+      done: function () { return "Java options removed. Press Play to try again."; }
+    },
+    config: {
+      label: function () { return "Reset that file"; },
+      run: function () { return bridge.crash_reset_config(); },
+      done: function (found, result) { return result.text; }
+    }
+  };
+
+  crashFix.addEventListener("click", function () {
+    var found = crashFound, fix = found && CRASH_FIXES[found.fix];
+    if (!fix) return;
+    crashDialog.hidden = true;
+    var work = fix.run(found, found.request);
+    if (!work) return;
+    work.then(function (result) {
+      if (!result || !result.ok) holdStatus((result && result.error) || "That did not work. Please try again.", "error");
+      else if (fix.done) holdStatus(fix.done(found, result), "ok");
+    });
+  });
+
   function showCrash(payload) {
+    crashFound = payload;
+    crashWhy.textContent = payload.why || "";
+    crashWhy.hidden = !payload.why;
     crashMessage.textContent = payload.message;
+    crashMessage.classList.toggle("report__hint", !!payload.why);
+    var fix = CRASH_FIXES[payload.fix];
+    crashFix.hidden = !fix;
+    if (fix) crashFix.textContent = fix.label(payload);
     crashOpenReport.hidden = !payload.hasReport;
     document.getElementById("crash-badmod").hidden = !payload.findBadMod;
     crashDialog.hidden = false;
-    crashCopyLogs.focus();
+    (fix ? crashFix : crashCopyLogs).focus();
   }
 
   function setCopyLogsSaving(saving) {

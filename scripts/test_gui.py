@@ -939,6 +939,16 @@ elif mode == "silent":
     crash("Initializing game", announce=False)
 elif mode == "bare":
     sys.exit(255)
+elif mode == "missing":
+    print("[main/ERROR]: Incompatible mods found!\\nMore details:\\n"
+          "\\t - Mod 'Lamp Mod' (lamp) 1.0 requires any version of rope-lib, which is missing!", flush=True)
+    sys.exit(1)
+elif mode == "memory":
+    print("java.lang.OutOfMemoryError: Java heap space", flush=True)
+    sys.exit(1)
+elif mode == "config":
+    print("Could not read " + str(Path("config", "lamp.json").resolve()) + "\\ncom.google.gson.JsonSyntaxException: java.io.EOFException", flush=True)
+    sys.exit(1)
 elif mode in ("late", "quit"):
     print("[Render thread/INFO]: Sound engine started", flush=True)
     time.sleep(1.5)
@@ -1093,7 +1103,34 @@ def test_game_crash() -> None:
                 and "old" not in errors[0].split("Log:")[0],
                 repr(errors),
             )
+            errors = play("26.3-missing", "missing")
+            card = window.pushed("play.onCrashed(")
+            check(
+                "[missing] the card says which mod is missing and offers to install it",
+                len(card) == 1 and "Lamp Mod can't run without rope-lib" in card[0] and '"fix": "missing"' in card[0]
+                and '"version": "26.3-missing"' in card[0] and len(errors) == 1,
+                repr(card),
+            )
+            patch(web.preflight, "memory_status", lambda: (16384, 9000))
+            play("26.3-memory", "memory")
+            card = window.pushed("play.onCrashed(")
+            check("[memory] the card offers 2 GB more", len(card) == 1 and '"memoryMb": 4096' in card[0] and '"fix": "memory"' in card[0], repr(card))
+            patch(web.preflight, "memory_status", lambda: (4096, 2000))
+            play("26.3-memory", "memory")
+            card = window.pushed("play.onCrashed(")
+            check("[memory] and says so when the PC has no more", len(card) == 1 and "no more to give" in card[0] and '"fix": ""' in card[0], repr(card))
+            damaged = instance("26.3-config") / "config" / "lamp.json"
+            damaged.parent.mkdir(parents=True)
+            damaged.write_text("{", encoding="utf-8")
+            check("nothing to reset before", api.crash_reset_config()["ok"] is False)
+            play("26.3-config", "config")
+            card = window.pushed("play.onCrashed(")
+            check("[config] the card offers to reset the damaged file", '"fix": "config"' in card[0] and str(temp).replace("\\", "") not in card[0].replace("\\", "").split('"why"')[1], repr(card))
+            check("[config] which moves only that file", api.crash_reset_config()["ok"] is True and not damaged.exists()
+                  and damaged.with_name("lamp.json.damaged1").exists() and api.crash_reset_config()["ok"] is False)
+            errors = play("26.3-bare", "bare")
             bare_card = window.pushed("play.onCrashed(")
+            check("[bare] an unknown cause is not guessed at", '"why"' not in bare_card[0], repr(bare_card))
             check(
                 "[bare] the crash card still offers Copy logs, but no older crash report",
                 len(bare_card) == 1 and '"hasReport": false' in bare_card[0] and not opened,

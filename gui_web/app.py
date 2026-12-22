@@ -61,6 +61,7 @@ from core import (
     backups,
     badmod,
     browse,
+    crashhelp,
     dependencies,
     disk,
     gameoptions,
@@ -829,6 +830,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         self._last_launch: Optional[dict] = None
         # The crash report of the last game that died, for "Open crash report".
         self._crash_report: Optional[Path] = None
+        self._crash_config: Optional[Path] = None
         # The icon beside the clock; none before there is a window.
         self._tray: Optional[tray.Tray] = None
         # The instance a desktop shortcut asked for, until the page takes it.
@@ -2193,7 +2195,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         started: bool,
     ) -> dict:
         """Put why the game died in the status line, as an error. Returns
-        ``{"message": str, "report": Optional[Path]}`` for the help card.
+        ``{"message": str, "report": Optional[Path], "game": game}`` for the help card.
 
         ``detail`` is the report path the log named (``outcome="crashed"``)
         or the exit code (``"exited"``). A game that exits without logging
@@ -2208,7 +2210,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             LOG.exception("Describing how %s stopped failed", profile_id)
             message = f"Minecraft {profile_id} stopped. Log: {game.log_path}"
             self._failed(message)
-            return {"message": message, "report": None}
+            return {"message": message, "report": None, "game": game}
 
     def _describe_game_death(
         self,
@@ -2244,7 +2246,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                 f"(exit code {detail}). Log: {game.log_path}"
             )
         self._failed(message)
-        return {"message": message, "report": report}
+        return {"message": message, "report": report, "game": game}
 
     def _offer_help(self, crash: Optional[dict]) -> None:
         """Show the crash card: what happened, "Copy logs for help" and, when
@@ -2259,8 +2261,61 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             "play",
             "onCrashed",
             {"message": crash.get("message") or "Minecraft stopped unexpectedly.", "hasReport": report is not None,
-             "findBadMod": self._can_find_bad_mod()},
+             "findBadMod": self._can_find_bad_mod(), **self._crash_help(crash)},
         )
+
+    def _crash_help(self, crash: dict) -> dict:
+        """What the crash card says in plain words, and the button that goes with it."""
+        self._crash_config = None
+        context = self._last_launch
+        if not context or "history" not in context or crash.get("game") is None:
+            return {}
+        version, variant = context["history"]
+        game = crash["game"]
+        try:
+            prefs = profiles.settings(data_dir(), context["directory"], version, variant)
+            found = crashhelp.diagnose(
+                game.log_path, crash.get("report"), context["gameDirectory"], game.pid,
+                own_java=bool(context.get("java")), java_options=bool(prefs["javaOptions"]), modded=context["variant"] != "vanilla",
+            )
+        except Exception:  # noqa: BLE001 -- the card without it still helps
+            LOG.exception("Reading why the game stopped failed")
+            return {}
+        if found is None:
+            return {}
+        LOG.info("The game stopped because: %s", found.id)
+        fix, memory = found.fix, 0
+        if fix == crashhelp.MEMORY:
+            memory = self._more_memory(context["memoryMb"])
+            fix = fix if memory else ""
+        self._crash_config = found.config
+        text = found.text if fix or found.fix != crashhelp.MEMORY else f"{found.text} This PC has no more to give it. Lower the render distance, or use fewer mods."
+        return {"why": text, "fix": fix, "memoryMb": memory,
+                "request": {"version": version, "variant": variant, "instanceMemory": bool(prefs["memoryMb"])}}
+
+    @staticmethod
+    def _more_memory(current: int) -> int:
+        """2 GB more than it had, as long as Windows keeps enough. 0 when there is no more."""
+        status = preflight.memory_status()
+        if status is None:
+            return 0
+        most = min(status[0] - preflight.WINDOWS_COMFORT_MB, profiles.MAX_MEMORY_MB)
+        wanted = min(current + 2048, most - most % 512)
+        return wanted if wanted >= current + 512 else 0
+
+    def crash_reset_config(self) -> dict:
+        """Move the damaged settings file the crash card named out of the way, and only that."""
+        config = self._crash_config
+        if config is None:
+            return {"ok": False, "error": "Nothing to reset any more."}
+        if self._game_running():
+            return {"ok": False, "error": "Close Minecraft first."}
+        try:
+            crashhelp.set_aside(config)
+        except OSError as exc:
+            return {"ok": False, "error": f"Could not move {config.name}. {disk.explain(exc)}"}
+        self._crash_config = None
+        return {"ok": True, "text": f"Moved {config.name} out of the way. Press Play to try again."}
 
     def open_crash_report(self) -> dict:
         """Open the last crash report the launcher found, and only that."""

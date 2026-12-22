@@ -2021,6 +2021,13 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
 
 .report__actions [hidden] { display: none; }
 
+#crash-why { font-size: 13.5px; }
+#crash-message.report__hint { font-size: 11.5px; color: var(--muted); }
+.report__fix:not([hidden]) { flex: none; align-self: flex-start; margin-top: 12px; }
+#crash .report__card { width: min(620px, calc(100vw - 48px)); max-width: none; }
+#crash .report__actions { flex-wrap: wrap; }
+.report__fix { background: var(--blue); border-color: transparent; color: #fff; }
+.report__fix:hover { background: var(--blue-lift); }
 #crash .report__summary { overflow-wrap: anywhere; user-select: text; }
 
 .checklist {

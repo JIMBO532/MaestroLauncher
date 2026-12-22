@@ -55,6 +55,7 @@ class Fixture:
         self._options = {"tray": False, "snapshots": False, "discord": False}
         self._wanted = self._icon = None
         self._lookups = []
+        self._fixes, self._crashing = [], False
         self._window_size = self._java_options = ""
         self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []
@@ -279,7 +280,22 @@ class Fixture:
         self._undo = 0
         return {"ok": True, "text": "Put back 1 mod: fixture-old.jar."}
 
+    def repair_game(self, version: str, variant: str) -> dict:
+        return self._fixed("repair")
+
+    def choose_instance_java(self, version: str, variant: str, reset: bool = False) -> dict:
+        return self._fixed("java" if reset else "picker")
+
+    def crash_reset_config(self) -> dict:
+        return {**self._fixed("config"), "text": "Moved lamp.json."}
+
+    def _fixed(self, name: str) -> dict:
+        self._fixes.append(name)
+        return {"ok": True}
+
     def install_missing_mods(self, version: str, variant: str, join: dict) -> dict:
+        if self._crashing:
+            return self._fixed("missing")
         self._send("job", "onBusy", True)
         self._send("preflight", "onFixed", {"version": version, "variant": variant, "join": join})
         return self._send("job", "onBusy", False)
@@ -359,7 +375,7 @@ class Fixture:
         if options.startswith("-Xmx"):
             return {"ok": False, "error": "Leave out -Xmx."}
         self._java_options = options
-        return {"ok": True}
+        return self._fixed("options") if self._crashing else {"ok": True}
 
     def friends_send_mods(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
         return {**self._friends_change("mods", uuid, friend_id, version, variant), "message": "3 mods"}
@@ -680,6 +696,38 @@ def browse_scenario(api: Fixture, js, expect) -> None:
     js("el('content-panel').querySelector('[data-type=shader]').click()")
     expect("another type starts clean", f"{rows} === 0 && el('content-more').hidden && el('content-category').options.length === 2")
     js("el('content-panel').querySelector('[data-type=mod]').click()")
+
+
+def crash_scenario(api: Fixture, js, expect) -> None:
+    def crash(fix: str, **more: object) -> None:
+        js("esc(); window.__maestro.play.onCrashed(%s)" % json.dumps(
+            {"message": "Minecraft crashed. Log: x", "hasReport": False, "findBadMod": False, "why": "<b>Why</b> it stopped.", "fix": fix,
+             "memoryMb": 4096, "request": {"version": "1.21.1", "variant": "optimized", "instanceMemory": False}, **more}))
+
+    api._crashing = True
+    crash("")
+    expect("a cause without a button", "el('crash-why').textContent === '<b>Why</b> it stopped.' && el('crash-fix').hidden")
+    crash("nonsense")
+    expect("an unknown fix shows no button", "el('crash-fix').hidden")
+    for fix, label in (("memory", "Give it 4.0 GB"), ("missing", "Install missing mod"), ("repair", "Repair"), ("java", "Use Minecraft's own Java"),
+                       ("javaOptions", "Remove Java options"), ("config", "Reset that file"), ("mods", "Open Mods")):
+        crash(fix)
+        expect(f"{fix} has a button", f"el('crash-fix').textContent === {json.dumps(label)} && document.activeElement.id === 'crash-fix'")
+        js("window.had = Maestro.memoryMb(); press('crash-fix'); window.gave = window.gave || Maestro.memoryMb()")
+        expect(f"{fix} closes the card", "el('crash').hidden")
+    expect("Mods is open", "!el('mods-panel').hidden")
+    crash("missing", hasReport=True, findBadMod=True)
+    expect("every button stays inside the card", "[...el('crash').querySelectorAll('button')].every(function (b) { return b.getBoundingClientRect().right <="
+           " el('crash').firstElementChild.getBoundingClientRect().right; })")
+    js("esc()")
+    expect("more memory was set", "window.gave === 4096")
+    js("el('ram-slider').value = '3072'; el('ram-slider').dispatchEvent(new Event('input')); el('ram-slider').dispatchEvent(new Event('change'))")
+    if api._fixes != ["missing", "repair", "java", "options", "config"]:
+        raise AssertionError(f"Wrong fixes: {api._fixes}")
+    js("esc(); window.__maestro.play.onCrashed({message: 'It stopped.', hasReport: false, findBadMod: false}); ")
+    expect("no cause, no words", "el('crash-why').hidden && el('crash-fix').hidden && document.activeElement.id === 'crash-copy-logs'")
+    js("esc()")
+    api._crashing = False
 
 
 def badmod_scenario(api: Fixture, js, expect) -> None:
@@ -1142,6 +1190,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         shortcut_scenario(api, js, expect)
         options_scenario(api, js, expect)
         pack_scenario(api, js, expect)
+        crash_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")

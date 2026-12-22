@@ -248,7 +248,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Keep running in the system tray
 - [x] Snapshots, off by default
 - [x] Window size, fullscreen and Java options
-- [ ] Plain-language crash help with one-click fixes
+- [x] Plain-language crash help with one-click fixes
 - [ ] First-start guide
 
 ## M17 — More loaders and languages

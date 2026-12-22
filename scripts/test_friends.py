@@ -181,6 +181,7 @@ def test_addresses() -> None:
         "::1", "::", "fe80::1", "fe80::1%eth0", "fd00::1", "::ffff:127.0.0.1", "::ffff:8.8.8.8",
         "64:ff9b::7f00:1", "2002:7f00:1::1", "2001:0:7f00:1::", "[2606:4700:4700::1111]",
         "localhost", "a.localhost", "minecraft", "nas.local", "box.lan", "pc.home", "x.home.arpa",
+        "pc.fritz.box", "fritz.box", "nas.localdomain", "192.168.1.1.", "10.255.255.255", "172.31.255.255",
         "-demo.example.com", "--demo", "--server", "play.-x.com", "a b.example.com", " play.example.com",
         "play.example.com\n", "play.example.com\x00", "\tplay.example.com", 'a".example.com',
         "a'.example.com", "<img src=x>.example.com", "play.example.com/x", "u@example.com",

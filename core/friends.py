@@ -96,7 +96,8 @@ _LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_\-]{0,61}[a-z0-9_])?")
 # spellings of loopback addresses, such as "127.1" and "0x7f.1".
 _TLD_RE = re.compile(r"[a-z]{2,63}|xn--[a-z0-9\-]{1,58}[a-z0-9]")
 _LOCAL_SUFFIXES = (
-    "local", "localhost", "lan", "internal", "intranet", "home", "corp", "private", "home.arpa",
+    "local", "localhost", "localdomain", "lan", "internal", "intranet", "home", "corp", "private", "home.arpa",
+    "fritz.box",  # What the most common home router in Europe calls everything behind it.
 )
 _GLOBAL_IPV6 = ipaddress.ip_network("2000::/3")
 

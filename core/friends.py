@@ -304,10 +304,17 @@ def build_presence(status: str, activity: Activity, share_server: bool) -> dict[
 
 # Whole lines only, from the game's own threads. Chat is logged on the same
 # threads but always behind a "[CHAT]" marker, so it can never match.
-_LOG_PREFIX = r"\[\d\d:\d\d:\d\d\] \[(?:Render thread|Client thread|main|Server Connector #\d+|Server thread)/INFO\]: "
+_LOG_THREAD = r"\[\d\d:\d\d:\d\d\] \[(?:Render thread|Client thread|main|Server Connector #\d+|Server thread)/"
+_LOG_PREFIX = _LOG_THREAD + r"INFO\]: "
 _CONNECTING_RE = re.compile(_LOG_PREFIX + r"Connecting to (\S{1,255}), (\d{1,5})")
 _WORLD_OPEN_RE = re.compile(_LOG_PREFIX + r"Starting integrated minecraft server version .*")
 _WORLD_CLOSED_RE = re.compile(_LOG_PREFIX + r"Stopping singleplayer server as player logged out")
+# Every version logs a server that could not be reached; only 1.20.2 and newer log
+# being disconnected by one.
+_SERVER_LOST_RE = re.compile(
+    _LOG_THREAD + r"(?:ERROR\]: Couldn't connect to server|WARN\]: Client disconnected with reason: .*)"
+)
+_QUITTING_RE = re.compile(_LOG_PREFIX + r"Stopping!")
 _LOG_CHUNK = 1024 * 1024
 
 
@@ -353,7 +360,9 @@ class LogFollower:
                 self.server = None
         elif _WORLD_OPEN_RE.fullmatch(line):
             self.kind, self.server = SINGLEPLAYER, None
-        elif _WORLD_CLOSED_RE.fullmatch(line):
+        elif _WORLD_CLOSED_RE.fullmatch(line) or _QUITTING_RE.fullmatch(line):
+            self.kind, self.server = PLAYING, None
+        elif self.kind == MULTIPLAYER and _SERVER_LOST_RE.fullmatch(line):
             self.kind, self.server = PLAYING, None
 
 

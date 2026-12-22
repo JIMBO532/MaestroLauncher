@@ -302,6 +302,49 @@ def test_log(folder: Path) -> None:
     check("an endless line is not hoarded", len(follower._partial) <= 1024 * 1024)
 
 
+def test_leaving(folder: Path) -> None:
+    """The exact lines Minecraft 1.8.9 to 26.3 log, taken from those versions."""
+    print("\nLeaving a server, version by version\n")
+    serial = iter(range(1000))
+
+    def follow(*lines: str, join: "tuple[str, int] | None" = None) -> friends.LogFollower:
+        path = folder / f"game-{next(serial)}.log"
+        path.write_text("".join(f"[12:00:00] {line}\n" for line in lines), encoding="utf-8")
+        follower = friends.LogFollower(path, join)
+        follower.poll()
+        return follower
+
+    for version, game, connector in (
+        ("1.8.9", "Client thread", "Server Connector #1"), ("1.12.2", "main", "Server Connector #1"),
+        ("1.16.5", "Render thread", "Server Connector #1"), ("1.21.11", "Render thread", "Server Connector #2"),
+    ):
+        first, second = f"[{game}/INFO]: Connecting to a.example.net, 25565", f"[{game}/INFO]: Connecting to b.example.net, 25570"
+        failed = f"[{connector}/ERROR]: Couldn't connect to server"
+        check(f"{version}: joining is seen", follow(first).server == ("a.example.net", 25565))
+        gone = follow(first, failed, "java.net.ConnectException: Connection refused")
+        check(f"{version}: a server that could not be reached is not kept", (gone.kind, gone.server) == ("playing", None),
+              repr((gone.kind, gone.server)))
+        check(f"{version}: trying another server after that works", follow(first, failed, second).server == ("b.example.net", 25570))
+        check(f"{version}: switching servers follows the last one", follow(first, second).server == ("b.example.net", 25570))
+        closing = follow(first, f"[{game}/INFO]: Stopping!")
+        check(f"{version}: closing the game leaves the server", (closing.kind, closing.server) == ("playing", None))
+        world = follow(first, "[Server thread/INFO]: Starting integrated minecraft server version " + version)
+        check(f"{version}: a world opened after a server is single-player", (world.kind, world.server) == ("singleplayer", None))
+
+    joined = "[Render thread/INFO]: Connecting to a.example.net, 25565"
+    for reason in ("Timed out", "You are banned: \u00a7creason, with [brackets]", ""):
+        gone = follow(joined, f"[Render thread/WARN]: Client disconnected with reason: {reason}")
+        check(f"1.20.2+: a kick is seen ({reason[:9]!r})", (gone.kind, gone.server) == ("playing", None))
+    check("a launcher Join that fails is not kept",
+          follow("[Server Connector #1/ERROR]: Couldn't connect to server", join=("a.example.net", 25565)).server is None)
+    for line in ("[Render thread/INFO]: [CHAT] Client disconnected with reason: hi", "[Render thread/INFO]: [CHAT] Stopping!",
+                 "[Render thread/WARN]: [CHAT] Couldn't connect to server"):
+        check(f"chat cannot fake leaving ({line[24:44]})", follow(joined, line).server == ("a.example.net", 25565))
+    world = follow("[Server thread/INFO]: Starting integrated minecraft server version 1.21.1",
+                   "[Render thread/WARN]: Client disconnected with reason: Quitting")
+    check("only a server can be left that way", world.kind == "singleplayer")
+
+
 def test_matching() -> None:
     print("\nMatching a friend's version\n")
 
@@ -750,6 +793,7 @@ def main() -> int:
         for part in ("log", "store", "service", "pace", "invites", "switch", "offline"):
             (root / part).mkdir()
         test_log(root / "log")
+        test_leaving(root / "log")
         test_store(root / "store")
         for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"),
                            (test_invites, "invites"), (test_switching, "switch")):

@@ -243,7 +243,8 @@ def test_mod_manager(tmp: Path) -> None:
 
     # Check for updates.
     real_check = modmanager.check_updates
-    modmanager.check_updates = lambda inst, mc, loader="fabric": [
+    asked = []
+    modmanager.check_updates = lambda inst, mc, loader="fabric", allow_prerelease=False: asked.append(allow_prerelease) or [
         modmanager.ModUpdate("sodium.jar", True, modmanager.UPDATE_AVAILABLE, "x", new_version_number="0.7.0", new_file_name="sodium-0.7.jar"),
         modmanager.ModUpdate("other.jar", True, modmanager.UP_TO_DATE, "y"),
         modmanager.ModUpdate("mine.jar", True, modmanager.UNTRACKED, "z"),
@@ -254,6 +255,12 @@ def test_mod_manager(tmp: Path) -> None:
         updates = window.pushed("modManager.onUpdates")
         check("updates pushed", updates and updates[-1]["available"][0]["newVersion"] == "0.7.0"
               and updates[-1]["upToDate"] == 1 and updates[-1]["untracked"] == 1, str(updates))
+
+        api.mods_check_updates("1.21.1", "fabric", True)
+        wait_threads("maestro-mods-check")
+        api.mods_check_updates("1.21.1", "fabric", "yes")
+        wait_threads("maestro-mods-check")
+        check("betas only when the switch says so", asked == [False, True, False], str(asked))
 
         def offline_check(*_a, **_k):
             raise modmanager.ModManagerUnavailable("offline")
@@ -271,13 +278,14 @@ def test_mod_manager(tmp: Path) -> None:
     # Update all: success, cancel, offline, crash.
     real_update = modmanager.update_all
 
-    def good_update(inst, mc, loader="fabric", on_progress=None, cancel_event=None):
+    def good_update(inst, mc, loader="fabric", on_progress=None, cancel_event=None, allow_prerelease=False):
+        asked.append(allow_prerelease)
         on_progress(installer.Progress("Updating sodium.jar", 1, 1))
         return modmanager.UpdateSummary(
             updated=[("sodium.jar", "sodium-0.7.jar")], up_to_date=["a.jar"], skipped=["mine.jar"]
         )
 
-    def slow_update(inst, mc, loader="fabric", on_progress=None, cancel_event=None):
+    def slow_update(inst, mc, loader="fabric", on_progress=None, cancel_event=None, allow_prerelease=False):
         if not cancel_event.wait(5):
             raise AssertionError("never cancelled")
         raise modmanager.ModManagerCancelled("cancelled")
@@ -293,6 +301,9 @@ def test_mod_manager(tmp: Path) -> None:
         check("update all starts", api.mods_update_all("1.21.1", "fabric").get("ok"))
         wait_threads("maestro-mods-update")
         done = window.pushed("modManager.onUpdateDone")
+        api.mods_update_all("1.21.1", "fabric", True)
+        wait_threads("maestro-mods-update")
+        check("update all passes the beta choice on", asked[-2:] == [False, True], str(asked))
         check("update summary", done and "1 updated" in done[-1]["text"] and "1 up to date" in done[-1]["text"]
               and "1 skipped" in done[-1]["text"], str(done[-1:]))
         check("progress pushed", window.pushed("modManager.onProgress"))
@@ -412,7 +423,7 @@ def test_packs(tmp: Path) -> None:
 
         seen_dirs: list[Path] = []
 
-        def fake_download(version, directory, on_progress=None, cancel_event=None):
+        def fake_download(version, directory, on_progress=None, cancel_event=None, allow_prerelease=False):
             seen_dirs.append(Path(directory))
             target = Path(directory) / version.file_name
             target.write_bytes(b"pack")

@@ -364,13 +364,34 @@
   var updateButton = h("button", { class: "x-button x-button--primary", type: "button", text: "Update all", onclick: updateAll });
   var importButton = h("button", { class: "x-button x-button--wide", type: "button", text: "Import modpack…", onclick: function () { showModsView("import"); } });
 
+  // Off unless asked for: Update all otherwise keeps stable mods on stable builds.
+  var BETA_KEY = "maestro.modBetas";
+  function wantsBetas() {
+    try { return window.localStorage.getItem(BETA_KEY) === "1"; } catch (e) { return false; }
+  }
+  var betaToggle = h("button", {
+    class: "x-switch-row", id: "mods-betas", type: "button", role: "switch", "aria-checked": String(wantsBetas()),
+    title: "Mods that already are a beta get newer betas either way"
+  }, [
+    h("span", { text: "Include beta versions when updating" }),
+    h("span", { class: "x-switch", "aria-hidden": "true" })
+  ]);
+  betaToggle.addEventListener("click", function () {
+    var on = betaToggle.getAttribute("aria-checked") !== "true";
+    betaToggle.setAttribute("aria-checked", String(on));
+    try { window.localStorage.setItem(BETA_KEY, on ? "1" : "0"); } catch (e) { /* this session only */ }
+  });
+  function includeBetas() {
+    return betaToggle.getAttribute("aria-checked") === "true";
+  }
+
   var modsListView = h("div", { class: "x-view" }, [
     h("div", { class: "x-toolbar" }, [refreshModsButton, checkButton, updateButton]),
     modsMessage,
     modsProgress.node,
     modsSummary,
     modsList,
-    h("div", { class: "x-footer" }, [importButton])
+    h("div", { class: "x-footer" }, [betaToggle, importButton])
   ]);
 
   /* --- modpack import view --- */
@@ -579,7 +600,7 @@
     modsSummary.hidden = true;
     checkButton.disabled = true;
     setMessage(modsMessage, "Checking Modrinth for updates…", "info");
-    bridge.mods_check_updates(mods.selection.version, mods.selection.variant).then(function (r) {
+    bridge.mods_check_updates(mods.selection.version, mods.selection.variant, includeBetas()).then(function (r) {
       if (!r || !r.ok) {
         checkButton.disabled = false;
         setMessage(modsMessage, (r && r.error) || "Couldn't check for updates.", "error");
@@ -599,7 +620,7 @@
     // A worker can finish before pywebview resolves the start request.
     setModsControls(false);
     modsProgress.show("Starting…", 0);
-    bridge.mods_update_all(mods.selection.version, mods.selection.variant).then(function (r) {
+    bridge.mods_update_all(mods.selection.version, mods.selection.variant, includeBetas()).then(function (r) {
       if (!r || !r.ok) {
         modsProgress.hide();
         setModsControls(true);

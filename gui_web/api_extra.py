@@ -376,7 +376,8 @@ class ExtraApi:
         LOG.info("Mod %s deleted from %s (recycled=%s)", file_name, instance, recycled)
         return {"ok": True, "recycled": recycled}
 
-    def mods_check_updates(self, version: str, variant: str) -> dict:
+    def mods_check_updates(self, version: str, variant: str, prerelease: bool = False) -> dict:
+        """``prerelease`` is the panel's "Include beta versions" switch."""
         key = f"{version}|{variant}"
         try:
             target = self._x_resolve_instance(version, variant, self._x_game_dir())
@@ -386,16 +387,18 @@ class ExtraApi:
             if self._x_mods_checking:
                 return {"ok": False, "error": "Already checking for updates."}
             self._x_mods_checking = True
-        result = self._spawn("maestro-mods-check", self._x_check_updates_worker, target, key)
+        result = self._spawn("maestro-mods-check", self._x_check_updates_worker, target, key, prerelease is True)
         if not result["ok"]:
             with self._x_lock:
                 self._x_mods_checking = False
         result["key"] = key
         return result
 
-    def _x_check_updates_worker(self, target: dict, key: str) -> None:
+    def _x_check_updates_worker(self, target: dict, key: str, prerelease: bool = False) -> None:
         try:
-            updates = modmanager.check_updates(target["instance"], target["minecraft"], MOD_LOADER)
+            updates = modmanager.check_updates(
+                target["instance"], target["minecraft"], MOD_LOADER, allow_prerelease=prerelease,
+            )
         except modmanager.ModManagerUnavailable:
             self._push(
                 "modManager",
@@ -433,7 +436,7 @@ class ExtraApi:
             },
         )
 
-    def mods_update_all(self, version: str, variant: str) -> dict:
+    def mods_update_all(self, version: str, variant: str, prerelease: bool = False) -> dict:
         key = f"{version}|{variant}"
         if not self._claim():
             return {"ok": False, "error": BUSY_MESSAGE}
@@ -451,7 +454,7 @@ class ExtraApi:
         cancel = threading.Event()
         self._x_mods_cancel = cancel
         result = self._start_job(
-            "maestro-mods-update", self._x_update_all_worker, target, key, cancel,
+            "maestro-mods-update", self._x_update_all_worker, target, key, cancel, prerelease is True,
             finish=self._x_finish_update,
         )
         result["key"] = key
@@ -460,7 +463,9 @@ class ExtraApi:
     def _x_finish_update(self) -> None:
         self._x_mods_cancel = None
 
-    def _x_update_all_worker(self, target: dict, key: str, cancel: threading.Event) -> None:
+    def _x_update_all_worker(
+        self, target: dict, key: str, cancel: threading.Event, prerelease: bool = False,
+    ) -> None:
         self._status(f"Updating mods for {target['title']}...")
         try:
             summary = modmanager.update_all(
@@ -469,6 +474,7 @@ class ExtraApi:
                 MOD_LOADER,
                 on_progress=self._x_progress("modManager"),
                 cancel_event=cancel,
+                allow_prerelease=prerelease,
             )
         except modmanager.ModManagerCancelled:
             summary = modmanager.UpdateSummary(cancelled=True)

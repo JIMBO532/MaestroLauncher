@@ -44,6 +44,7 @@ class Fixture:
         self._friend_calls = []
         self._exact = False
         self._invite_error = ""
+        self._betas = []
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
         self._window.evaluate_js(f"window.__maestro.{channel}.{event}({json.dumps(payload)})")
@@ -124,7 +125,8 @@ class Fixture:
             "mods": [{"fileName": "fixture.jar", "enabled": True, "name": "Fixture", "version": "1"}],
         })
 
-    def mods_update_all(self, version: str, variant: str) -> dict:
+    def mods_update_all(self, version: str, variant: str, betas: bool) -> dict:
+        self._betas.append(betas)
         return self._send("modManager", "onUpdateDone", {
             "key": f"{version}|{variant}", "text": "Updated fixture", "updated": ["Fixture"],
         })
@@ -425,6 +427,11 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         expect("mod list", "el('mods-panel').textContent.includes('Fixture')")
         js("btn('mods-panel','Update all').click()")
         expect("summary survives refresh", "el('mods-panel').querySelector('.x-summary').innerText.includes('Updated fixture')")
+        js("press('mods-betas'); btn('mods-panel','Update all').click()")
+        expect("betas are opt-in and remembered", "localStorage.getItem('maestro.modBetas') === '1'"
+               " && el('mods-panel').querySelector('.x-summary').offsetWidth")
+        if api._betas != [False, True]:
+            raise AssertionError(f"Wrong beta choice: {api._betas}")
         js("window.__maestro.preflight.onResult({checks:[],blocked:true}); window.__maestro.job.onBusy(false)")
         expect("blocked launch disabled", "el('preflight-launch').disabled")
         expect("modal covers open panel",

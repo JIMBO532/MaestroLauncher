@@ -90,6 +90,7 @@ from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
 from gui_web.api_mods import ModsApi
+from gui_web.api_storage import StorageApi
 from gui_web.api_worlds import WorldsApi
 
 
@@ -745,7 +746,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     return versions, warning
 
 
-class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, FriendsApi):
+class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled

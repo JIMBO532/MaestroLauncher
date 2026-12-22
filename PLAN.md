@@ -235,7 +235,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Delete an instance without touching shared worlds
 - [x] Restore a world backup, protecting the current world first
 - [x] Worlds tab: back up, restore, duplicate, delete, play
-- [ ] Storage cleaner
+- [x] Storage cleaner
 - [ ] Screenshot gallery
 - [ ] Instance icons and desktop shortcuts
 

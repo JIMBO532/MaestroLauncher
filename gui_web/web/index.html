@@ -250,6 +250,7 @@
     <div class="settings-nav" role="group" aria-label="Settings sections">
       <button type="button" data-section="appearance" aria-pressed="true">Appearance</button>
       <button type="button" data-section="game" aria-pressed="false">Game</button>
+      <button type="button" data-section="storage" aria-pressed="false">Storage</button>
       <button type="button" data-section="support" aria-pressed="false">Support</button>
     </div>
     <div class="settings-panel__scroll">
@@ -303,6 +304,8 @@
       <div class="settings-panel__section" data-page="game" hidden>
         <button class="settings-panel__item" id="open-instance-folder" type="button" data-action="open-instance-folder">Open mods folder</button>
       </div>
+
+      <div class="settings-panel__section s-view" id="storage-view" data-page="storage" hidden></div>
 
       <div class="settings-panel__section" data-page="support" hidden>
         <div class="settings-panel__section-label">Troubleshooting</div>
@@ -543,6 +546,7 @@
 <script src="badmod.js"></script>
 <script src="extra.js"></script>
 <script src="worlds.js"></script>
+<script src="storage.js"></script>
 <script src="instances.js"></script>
 <script src="friends.js"></script>
 <script src="activity.js"></script>

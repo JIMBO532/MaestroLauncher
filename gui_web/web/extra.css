@@ -544,6 +544,14 @@
 .i-form .i-row:last-child { justify-content: flex-end; }
 .i-panel .x-hint { font-size: 12px; line-height: 1.4; }
 .i-panel .x-item { padding: 8px; }
+.s-view:not([hidden]) { display: grid; gap: 8px; padding: 8px 14px 14px; }
+.s-view + .settings-panel__section { margin-top: 0; border-top: 0; }
+.s-totals { display: grid; gap: 7px; }
+.s-total { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; font-size: 12px; }
+.s-size { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.s-bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.s-bar > span { display: block; height: 100%; background: var(--blue-lift); }
+
 .i-world, .i-ask { flex-wrap: wrap; row-gap: 7px; }
 .i-world .x-item__main, .i-ask .x-item__main { flex-basis: 100%; }
 .i-buttons { display: flex; flex-wrap: wrap; gap: 6px; }

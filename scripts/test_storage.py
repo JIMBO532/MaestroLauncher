@@ -165,5 +165,40 @@ class Storage(Base):
             storage.clean(empty, ["logs"])
 
 
+class FromTheLauncher(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        from gui_web import app
+        self.api = app.Api()
+        self.api._directory = self.game
+        self.api._push = Mock()
+        self.api._spawn = lambda name, fn, *args: fn(*args) or {"ok": True}
+
+    def pushed(self, event: str) -> dict:
+        self.assertFalse(self.api._busy)
+        return [call.args[2] for call in self.api._push.call_args_list if call.args[1] == event][-1]
+
+    def test_scan_and_clean(self) -> None:
+        self.api.storage_scan(3, "1.20.1")
+        self.assertEqual({item["id"] for item in self.pushed("onReport")["items"] if not item["usedBy"]}, {"logs", "java:java-runtime-alpha"})
+        self.assertTrue(self.api.storage_clean(["logs", "version:1.20.1"], 3, "1.20.1")["ok"])
+        self.assertIn("freed", self.pushed("onCleaned")["message"])
+        self.assertTrue((self.game / "versions" / "1.20.1").exists())
+        self.api.storage_clean(["version:1.20.1"], 3, "1.21.1")
+        self.assertIn("Recycle Bin", self.pushed("onCleaned")["message"])
+        self.api.storage_scan("many")
+        self.assertIn("Choose how many", self.pushed("onReport")["error"])
+        for bad in ([], None, "logs", [5]):
+            self.assertFalse(self.api.storage_clean(bad)["ok"])
+        self.check_precious()
+
+    def test_refused_while_a_game_runs(self) -> None:
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api.storage_clean(["logs"], 3, "")
+        self.assertIn("Close Minecraft first", self.pushed("onCleaned")["error"])
+        self.assertTrue(self.log.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

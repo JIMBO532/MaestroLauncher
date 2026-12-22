@@ -49,6 +49,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
+        self._scans, self._cleaned = [], []
         self._steps, self._world_actions, self._running = [], [], False
         self._worlds = [
             {"root": "own", "folder": "Home", "name": "<b>Home</b>", "size": 5000000, "version": "1.21.1", "lastPlayed": 1700000000,
@@ -164,6 +165,18 @@ class Fixture:
         self._world_actions.append((action, root, folder, backup, copy))
         ok = action != "duplicate"
         return self._send("worlds", "onComplete", {"version": version, "variant": variant, "ok": ok, "message": "Done here", "error": "Full disk"})
+
+    def storage_scan(self, keep: int, version: str) -> dict:
+        self._scans.append((keep, version))
+        items = [{"id": "version:1.8", "label": "<b>1.8</b>", "size": 50 * 1048576, "count": 2, "usedBy": ""},
+                 {"id": "logs", "label": "Logs", "size": 1048576, "count": 9, "usedBy": ""},
+                 {"id": "java:x", "label": "Java (x)", "size": 9, "count": 1, "usedBy": "Used by Minecraft 1.21.1"}]
+        return self._send("storage", "onReport", {"keep": keep, "items": items[2 if self._cleaned else 0:],
+                                                  "totals": [{"label": "Worlds", "size": 3 * 1048576}, {"label": "Logs", "size": 1048576}]})
+
+    def storage_clean(self, ids: list, keep: int, version: str) -> dict:
+        self._cleaned.append((ids, keep))
+        return self._send("storage", "onCleaned", {"ok": True, "message": "51.0 MB freed."})
 
     def instance_contents(self, version: str, variant: str) -> dict:
         return {"ok": True, "worlds": ["<b>Home</b>", "Farm"], "mods": 1, "size": 3 * 1048576}
@@ -637,6 +650,23 @@ def worlds_scenario(api: Fixture, js, expect) -> None:
     js("esc()")
 
 
+def storage_scenario(api: Fixture, js, expect) -> None:
+    text = "el('storage-view').innerText"
+    js("esc(); press('settings-toggle'); document.querySelector('[data-section=storage]').click()")
+    expect("storage measured", f"{text}.includes('Worlds') && {text}.includes('<b>1.8</b>') && {text}.includes('Used by Minecraft') && el('storage-clean').disabled")
+    js("el('storage-keep').value = '5'; el('storage-keep').dispatchEvent(new Event('change'))")
+    expect("backups to keep", "el('storage-keep') && el('storage-keep').value === '5'")
+    js("document.querySelectorAll('#storage-view input').forEach(box => box.click()); press('storage-clean')")
+    expect("cleaning asks again", "el('storage-clean').textContent === 'Press again to delete'")
+    if api._cleaned:
+        raise AssertionError("Cleaned after one press")
+    js("press('storage-clean')")
+    expect("cleaned and measured again", f"{text}.includes('51.0 MB freed') && {text}.includes('Nothing to clean up')")
+    if api._cleaned != [(["version:1.8", "logs"], 5)] or {scan[0] for scan in api._scans} != {3, 5} or not api._scans[0][1]:
+        raise AssertionError(f"Wrong storage calls: {api._cleaned} {api._scans}")
+    js("document.querySelector('[data-section=appearance]').click(); esc()")
+
+
 def pack_scenario(api: Fixture, js, expect) -> None:
     js("esc(); Maestro.selectInstance({variant:'pack:pack-example', version:'1.20.1'}); press('instances-toggle')")
     expect("a modpack can be updated", "el('instance-pack-update')")
@@ -925,6 +955,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         needs_scenario(api, js, expect)
         undo_scenario(api, js, expect)
         worlds_scenario(api, js, expect)
+        storage_scenario(api, js, expect)
         pack_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)

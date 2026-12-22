@@ -145,7 +145,13 @@ class Fixture:
                     "name": name, "label": name + " · " + version, "loader": loader}
             result["entry"] = item
             self._instances = [item]
+        if action == "delete":
+            self._instances = []
+            result["deleted"] = True
         return self._send("instances", "onComplete", result)
+
+    def instance_contents(self, version: str, variant: str) -> dict:
+        return {"ok": True, "worlds": ["<b>Home</b>", "Farm"], "mods": 1, "size": 3 * 1048576}
 
     def set_instance_memory(self, version: str, variant: str, amount: int) -> dict:
         self._preferences[variant] = amount
@@ -832,6 +838,18 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
             raise AssertionError("Selecting an instance started a game")
         js("press('instance-backup')")
         expect("backup completed before acceptance", "el('instances-panel').innerText.includes('Fixture saved')")
+        kept = list(api._instances)
+        js("esc(); Maestro.selectInstance({variant: 'instance:' + 'a'.repeat(32), version: '1.21.1'}); press('instances-toggle')")
+        expect("an instance can be deleted", "el('instance-delete') && el('instance-delete').offsetWidth")
+        js("press('instance-delete')")
+        expect("says what goes", "el('instances-panel').innerText.includes('2 worlds (<b>Home</b>, Farm), 1 mod, its settings. 3.0 MB')"
+               " && document.activeElement.id === 'instance-cancel' && !el('instance-save').disabled")
+        js("press('instance-save')")
+        expect("another version is selected", "Maestro.selection().variant === 'optimized' && el('instance-select')"
+               " && !Maestro.instanceChoices().private.some(i => i.variant.startsWith('instance:'))")
+        api._instances = kept
+        js("Maestro.refreshVersions()")
+        expect("versions listed again", "Maestro.instanceChoices().private.some(i => i.variant.startsWith('instance:'))")
         js("esc(); press('version-toggle'); el('version-list').querySelector('[data-variant^=\"instance:\"]').click()")
         expect("private version picked", "Maestro.selection().variant.startsWith('instance:')")
         js("""window.__maestro.preflight.onResult({checks:[{status:'warn',title:'RAM',detail:'Fixture',fix:'auto_fix_ram'}],

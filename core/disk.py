@@ -129,10 +129,15 @@ _FOF_SILENT = 0x0004
 _FOF_NOCONFIRMATION = 0x0010
 _FOF_ALLOWUNDO = 0x0040
 _FOF_NOERRORUI = 0x0400
+_FOF_WANTNUKEWARNING = 0x4000
 
 
-def recycle(path: Path) -> bool:
-    """Send a file or folder to the Recycle Bin. True if it is gone afterwards."""
+def recycle(path: Path, *, ask_before_erasing: bool = False) -> bool:
+    """Send a file or folder to the Recycle Bin. True if it is gone afterwards.
+
+    Windows silently erases what does not fit in the bin. ``ask_before_erasing``
+    has it ask first, for things nobody can download again.
+    """
     if os.name != "nt":
         return False
     try:
@@ -146,6 +151,8 @@ def recycle(path: Path) -> bool:
     op.pFrom = str(path.resolve()) + "\0"
     op.pTo = None
     op.fFlags = _FOF_ALLOWUNDO | _FOF_NOCONFIRMATION | _FOF_SILENT | _FOF_NOERRORUI
+    if ask_before_erasing:
+        op.fFlags |= _FOF_WANTNUKEWARNING
     try:
         result = shell32.SHFileOperationW(ctypes.byref(op))
     except OSError:

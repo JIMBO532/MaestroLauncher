@@ -2988,6 +2988,15 @@
         releases: (versionsData || []).map(function (row) { return row.version; })
       };
     },
+    // The selected instance was deleted: another selection, and a word about it.
+    forgetInstance: function (text) {
+      var gone = currentSelection;
+      packsData = packsData.filter(function (row) { return row.variant !== gone.variant; });
+      renderVersions(); // Picks another one: this one is no longer listed.
+      applyFilter();
+      if (currentSelection) selectVariant(currentSelection.version, currentSelection.variant);
+      flashStatus(text);
+    },
     selectInstance: function (entry, updated) {
       if (updated && VARIANTS.indexOf(entry.variant) === -1) {
         packsData = [entry].concat(packsData.filter(function (row) { return row.variant !== entry.variant; }));

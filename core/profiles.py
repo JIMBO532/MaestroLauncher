@@ -110,6 +110,15 @@ def set_java(data: Path, game: Path, version: str, variant: str, selected: Optio
         _store(path, records)
 
 
+def forget(data: Path, game: Path, version: str, variant: str) -> None:
+    """The settings and play history of an instance that was deleted."""
+    with _LOCK:
+        path = _file(data, game)
+        records = _load(path)
+        if records.pop(_key(version, variant), None) is not None:
+            _store(path, records)
+
+
 def recent(data: Path, game: Path) -> list[dict]:
     result = []
     with _LOCK:

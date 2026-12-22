@@ -112,6 +112,11 @@
 .x-button--primary { background: var(--blue); border-color: var(--blue); }
 .x-button--primary:hover { background: var(--blue-lift); border-color: var(--blue-lift); }
 
+.x-button--danger { background: #b3261e; border-color: #b3261e; }
+.x-button--danger:hover { background: #c9362d; border-color: #c9362d; }
+.x-button--danger:disabled:hover { background: #b3261e; }
+.i-warning { color: #ffb4a9; }
+
 .x-button--strong { background: rgba(255, 255, 255, 0.9); border-color: transparent; color: #0a0a0a; }
 .x-button--strong:hover { background: #fff; border-color: transparent; }
 

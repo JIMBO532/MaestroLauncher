@@ -10,7 +10,7 @@ from typing import Optional
 
 import webview
 
-from core import backups, badmod, installer, instances, mrpack, packupdate, preflight, profiles
+from core import backups, badmod, installer, instances, mrpack, packupdate, preflight, profiles, removal, servers
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -101,7 +101,7 @@ class InstanceApi:
         self, action: str, version: str, variant: str, name: str = "", loader: str = "",
     ) -> dict:
         """Jobs may copy a large library. Notify the panel even on failure."""
-        if action not in ("create", "duplicate", "rename", "export", "backup"):
+        if action not in ("create", "duplicate", "rename", "export", "backup", "delete"):
             return {"ok": False, "error": "Choose an instance action and try again."}
         if not self._claim():
             return {"ok": False, "error": BUSY_MESSAGE}
@@ -116,7 +116,7 @@ class InstanceApi:
             self._status({
                 "create": "Creating a new instance…", "duplicate": "Copying mods and packs…",
                 "rename": "Saving the instance name…", "export": "Exporting mods and packs…",
-                "backup": "Looking for worlds…",
+                "backup": "Looking for worlds…", "delete": "Moving to the Recycle Bin…",
             }[action])
             result = self._run_instance_action(directory, action, version, variant, name, loader)
         except (InstanceError, LaunchError) as exc:
@@ -141,6 +141,8 @@ class InstanceApi:
             raise InstanceError("Close Minecraft first, then try this instance action again.")
         if action in ("duplicate", "export") and badmod.active(source.folder):
             raise InstanceError(badmod.BUSY)
+        if action == "delete":
+            return self._delete_instance(directory, source, version, variant)
         if action == "rename":
             item = instances.rename(directory, variant, name)
             return {"ok": True, "entry": item.entry(), "message": f"Renamed to {item.name}."}
@@ -164,6 +166,36 @@ class InstanceApi:
             raise InstanceError("There are no worlds to back up here yet. Pick another instance.")
         self._show_instance_file(saved[-1])
         return {"ok": True, "message": "Worlds backed up and verified in maestro-backups."}
+
+    def instance_contents(self, version: str, variant: str) -> dict:
+        """What Delete would take, for the question before it."""
+        directory = self._x_game_dir()
+        try:
+            source = self._instance_source(directory, version, variant)
+            found = removal.contents(source)
+        except (InstanceError, LaunchError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001 -- the page must never see a traceback
+            LOG.exception("Could not read what is in the instance.")
+            return {"ok": False, "error": IO_MESSAGE}
+        return {"ok": True, "worlds": list(found.worlds), "mods": found.mods, "size": found.size}
+
+    def _delete_instance(self, directory: Path, source: Source, version: str, variant: str) -> dict:
+        removal.delete(source)
+        # The files are gone. What is left are notes about them, and a note must not turn this into a failure.
+        try:
+            profiles.forget(self._x_data_dir(), directory, version, variant)
+        except (InstanceError, OSError):
+            LOG.warning("Could not clean up the settings of a deleted instance.", exc_info=True)
+        if not source.shared:
+            try:
+                for entry in servers.load_servers(self._x_data_dir()):
+                    if entry.variant == variant:
+                        servers.update_server(self._x_data_dir(), entry.id, version=version, variant=source.loader)
+            except (servers.ServerError, OSError):
+                LOG.warning("Could not move saved servers off a deleted instance.", exc_info=True)
+        kept = " Your shared worlds and packs are still there." if source.shared else ""
+        return {"ok": True, "deleted": not source.shared, "message": f"{source.name} is in the Recycle Bin.{kept}"}
 
     # -- updating an imported modpack ---------------------------------------------
 

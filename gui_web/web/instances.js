@@ -86,6 +86,7 @@
     title.textContent = snapshot.name + " · " + snapshot.loader + " · " + snapshot.version;
     title.title = title.textContent;
     if (view === "pack") renderPackUpdate();
+    else if (view === "delete") renderDelete();
     else if (editing) renderForm();
     else if (view === "launch") renderLaunch();
     else if (view === "packs") renderPacks();
@@ -147,7 +148,8 @@
       ]) : "",
       row([button("instance-duplicate", "Duplicate", function () { edit("duplicate"); }), rename,
            button("instance-export", "Export", function () { edit("export"); }),
-           button("instance-open", "Open folder", function () { openFolder("instance"); })]),
+           button("instance-open", "Open folder", function () { openFolder("instance"); }),
+           button("instance-delete", "Delete…", function () { edit("delete"); })]),
       h("div", { class: "i-block" }, [
         h("div", { class: "x-label", text: "World backups" }),
         hint("A verified ZIP is saved locally before a detected world format upgrade."),
@@ -198,6 +200,37 @@
     ]);
     body.append(form);
     if (!exporting) { input.focus(); input.select(); }
+  }
+
+  function renderDelete() {
+    var shown = snapshot;
+    var what = hint("Looking at what is in it…");
+    var confirm = button("instance-save", "Move to Recycle Bin", function () { submit("delete"); });
+    confirm.classList.add("x-button--danger");
+    confirm.disabled = true;
+    body.append(h("div", { class: "i-form" }, [
+      h("div", { class: "i-heading", text: "Delete " + snapshot.name + "?" }),
+      what,
+      hint(snapshot.shared
+        ? "Your worlds, resource packs, shaders and screenshots are shared by all built-in versions. They stay. Playing this version again starts with fresh mods."
+        : "Other instances and the shared worlds stay. You can restore it from the Recycle Bin."),
+      row([button("instance-cancel", "Cancel", function () { show("manage"); }), confirm])
+    ]));
+    document.getElementById("instance-cancel").focus();
+    ui.api().instance_contents(snapshot.version, snapshot.variant).then(function (found) {
+      if (snapshot !== shown || view !== "delete") return;
+      if (!found || !found.ok) return fail(found && found.error);
+      var worlds = found.worlds;
+      var parts = [];
+      if (worlds.length) {
+        parts.push((worlds.length > 1 ? worlds.length + " worlds (" : "the world ") + worlds.slice(0, 5).join(", ") +
+                   (worlds.length > 5 ? "…" : "") + (worlds.length > 1 ? ")" : ""));
+      }
+      parts.push(found.mods + (found.mods === 1 ? " mod" : " mods"), "its settings");
+      what.textContent = "This deletes " + parts.join(", ") + ". " + (found.size / 1048576).toFixed(1) + " MB in total.";
+      what.classList.toggle("i-warning", worlds.length > 0);
+      confirm.disabled = false;
+    });
   }
 
   function renderPackUpdate() {
@@ -299,6 +332,7 @@
         return;
       }
       view = "manage";
+      if (result.deleted) return m.forgetInstance(result.message);
       if (result.entry) {
         m.selectInstance(result.entry, true);
         if (result.action === "pack" && !panel.hidden) load(result.message);

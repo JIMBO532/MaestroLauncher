@@ -59,6 +59,7 @@ from core import (
     accounts,
     auth,
     backups,
+    badmod,
     browse,
     dependencies,
     disk,
@@ -1746,6 +1747,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
     def _require_idle(self, instance: Path) -> None:
         if self._instance_running(instance):
             raise InstallError("Close Minecraft first, then try changing this instance again.")
+        if badmod.active(instance):
+            raise InstallError(badmod.BUSY)
 
     def _shared_data_running(self, directory: Path) -> bool:
         """A different built-in version can still be using the same packs or saves."""
@@ -2158,6 +2161,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
     def _offer_help(self, crash: Optional[dict]) -> None:
         """Show the crash card: what happened, "Copy logs for help" and, when
         there is one, "Open crash report". Nothing when the game was quit."""
+        if self._ask_about_test(crash is not None):
+            return
         if crash is None:
             return
         report = crash.get("report")
@@ -2165,7 +2170,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
         self._push(
             "play",
             "onCrashed",
-            {"message": crash.get("message") or "Minecraft stopped unexpectedly.", "hasReport": report is not None},
+            {"message": crash.get("message") or "Minecraft stopped unexpectedly.", "hasReport": report is not None,
+             "findBadMod": self._can_find_bad_mod()},
         )
 
     def open_crash_report(self) -> dict:
@@ -2430,7 +2436,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
         Only when the skip list says Sodium could not be added before -- a
         Sodium someone removed on purpose is left removed.
         """
-        if installer.sodium_jars(instance / "mods"):
+        if installer.sodium_jars(instance / "mods") or badmod.active(instance):
             return
         if not any(item.project_id == installer.SODIUM_PROJECT for item in mods.load_skipped(instance)):
             return
@@ -2977,6 +2983,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
             version_id, plain_variant, instance, base, pinned = self._target_details(version, variant, directory)
             if self._instance_running(instance):
                 raise LaunchError("Close Minecraft first, then click Repair again.")
+            if badmod.active(instance):
+                raise LaunchError(badmod.BUSY)
         except LaunchError as exc:
             self._release()
             return {"ok": False, "error": str(exc)}

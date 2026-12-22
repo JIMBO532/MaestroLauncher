@@ -368,10 +368,22 @@
       <p class="report__hint">Click Copy logs for help, then paste into Discord (Ctrl+V) for whoever helps you. Login details are removed from the file automatically.</p>
       <div class="report__actions">
         <button class="settings-panel__mini-button" id="crash-open-report" type="button" hidden>Open crash report</button>
+        <button class="settings-panel__mini-button" id="crash-badmod" type="button" hidden>Find the bad mod</button>
         <span class="report__spacer"></span>
         <button class="settings-panel__mini-button" id="crash-close" type="button">Close</button>
         <button class="report__close" id="crash-copy-logs" type="button" data-action="copy-logs">Copy logs for help</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Find the bad mod: half the mods off, play, answer, repeat. Closing the
+       window keeps the search; only Stop ends it and puts the mods back. -->
+  <div class="report" id="badmod" role="dialog" aria-modal="true" aria-labelledby="badmod-title" hidden>
+    <div class="report__card">
+      <div class="report__title" id="badmod-title">Find the bad mod</div>
+      <p class="report__summary" id="badmod-message"></p>
+      <p class="report__hint" id="badmod-hint"></p>
+      <div class="report__actions" id="badmod-actions"></div>
     </div>
   </div>
 
@@ -528,6 +540,7 @@
 
 <script src="app.js"></script>
 <script src="browse.js"></script>
+<script src="badmod.js"></script>
 <script src="extra.js"></script>
 <script src="instances.js"></script>
 <script src="friends.js"></script>

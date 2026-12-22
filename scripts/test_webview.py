@@ -49,6 +49,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
+        self._steps = []
         self._pack_news, self._pack_updates = [], []
         self._undo = 0
         self._big = self._servers = None
@@ -112,6 +113,17 @@ class Fixture:
             "recent": [{"version": version, "variant": "optimized", "lastPlayed": 1000000, "seconds": 3900}],
             "packs": {"resourcepacks": [{"name": "Fixture.zip", "enabled": self._shown}], "shaderpacks": []},
         }
+
+    def badmod_state(self, version: str, variant: str) -> dict:
+        return {"ok": True, "active": False}
+
+    def badmod_step(self, action: str, version: str = "", variant: str = "") -> dict:
+        self._steps.append((action, version, variant))
+        state = {"version": "1.21.1", "variant": "optimized", "stage": "testing", "round": 1, "roundsLeft": 3, "total": 5,
+                 "off": 2, "suspects": ["<b>Lamp</b>"], "asking": False, "crashed": False}
+        if action in ("stop", "disable"):
+            return {"ok": True, "text": "Your mods are back as they were."}
+        return self._send("badmod", "onState", {**state, "stage": "found" if action == "crashed" else "testing"})
 
     def pack_versions(self, version: str, variant: str) -> dict:
         return self._send("instances", "onPackVersions", {"variant": variant, "versions": self._pack_news})
@@ -527,6 +539,38 @@ def browse_scenario(api: Fixture, js, expect) -> None:
     js("el('content-panel').querySelector('[data-type=mod]').click()")
 
 
+def badmod_scenario(api: Fixture, js, expect) -> None:
+    text = "el('badmod').innerText"
+    plays = len(api._plays)
+    js("esc(); window.__maestro.play.onCrashed({message: 'It stopped.', hasReport: false, findBadMod: false})")
+    expect("no mods, no bad mod", "el('crash-badmod').hidden")
+    js("window.__maestro.play.onCrashed({message: 'It stopped.', hasReport: false, findBadMod: true})")
+    js("press('crash-badmod')")
+    expect("the search opens from the crash", f"el('crash').hidden && {text}.includes('2 of 5 mods are off') && {text}.includes('At most 3 more tests')")
+    js("btn('badmod', 'Start test').click()")
+    expect("a test starts the game", "el('badmod').hidden")
+    end = time.monotonic() + 5
+    while len(api._plays) == plays and time.monotonic() < end:
+        time.sleep(0.05)
+    if api._plays[plays][:2] != ("1.21.1", "optimized"):
+        raise AssertionError(f"Wrong test launch: {api._plays[plays:]}")
+    js("esc(); window.__maestro.badmod.onState({version:'1.21.1',variant:'optimized',stage:'testing',round:1,roundsLeft:3,total:5,off:2,suspects:[],asking:true,crashed:true})")
+    expect("asks how it went", f"{text}.includes('Did Minecraft crash') && document.activeElement.textContent === 'It crashed'")
+    js("document.activeElement.click()")
+    expect("names the mod as text", f"{text}.includes('<b>Lamp</b> causes the crash')")
+    js("esc()")
+    expect("Escape keeps the search", "el('badmod').hidden")
+    js("press('mods-toggle')")
+    expect("Mods can start or go on", "!el('mods-badmod').hidden && !el('mods-badmod').disabled")
+    js("press('mods-badmod')")
+    expect("reopened from Mods", "!el('badmod').hidden && !el('mods-panel').hidden")
+    js("btn('badmod', 'Stop').click()")
+    expect("stopping closes it", "el('badmod').hidden && !el('mods-panel').hidden")
+    if [step[0] for step in api._steps] != ["start", "start", "crashed", "start", "stop"]:
+        raise AssertionError(f"Wrong steps: {api._steps}")
+    js("esc()")
+
+
 def pack_scenario(api: Fixture, js, expect) -> None:
     js("esc(); Maestro.selectInstance({variant:'pack:pack-example', version:'1.20.1'}); press('instances-toggle')")
     expect("a modpack can be updated", "el('instance-pack-update')")
@@ -803,6 +847,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         needs_scenario(api, js, expect)
         undo_scenario(api, js, expect)
         pack_scenario(api, js, expect)
+        badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")
         expect("theme saved", "document.documentElement.dataset.theme === 'slate' && localStorage.getItem('maestro.theme') === 'slate'")

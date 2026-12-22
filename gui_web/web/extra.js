@@ -369,6 +369,19 @@
   var refreshModsButton = h("button", { class: "x-button", type: "button", text: "Refresh", onclick: function () { loadMods(); } });
   var checkButton = h("button", { class: "x-button", type: "button", text: "Check for updates", onclick: checkUpdates });
   var updateButton = h("button", { class: "x-button x-button--primary", type: "button", text: "Update all", onclick: updateAll });
+  var badmodButton = h("button", {
+    class: "x-button", id: "mods-badmod", type: "button", text: "Find the bad mod", hidden: true,
+    title: "Switches half of your mods off at a time until the one that crashes is found",
+    onclick: function () {
+      setModsControls(false);
+      window.__maestro.badmod.open(mods.selection).then(function (r) {
+        setModsControls(true);
+        if (r && r.ok) loadMods();
+        else setMessage(modsMessage, (r && r.error) || "Could not start looking.", "error");
+      });
+    }
+  });
+  window.addEventListener("maestro-mods-changed", function () { if (!modsPanel.hidden) loadMods(); });
   var undoButton = h("button", {
     class: "x-button", id: "mods-undo", type: "button", text: "Undo last update", hidden: true,
     title: "Puts back the versions the last Update all replaced", onclick: undoUpdate
@@ -397,7 +410,7 @@
   }
 
   var modsListView = h("div", { class: "x-view" }, [
-    h("div", { class: "x-toolbar" }, [refreshModsButton, checkButton, updateButton, undoButton]),
+    h("div", { class: "x-toolbar" }, [refreshModsButton, checkButton, updateButton, undoButton, badmodButton]),
     modsMessage,
     modsProgress.node,
     modsSummary,
@@ -500,7 +513,7 @@
   }
 
   function setModsControls(enabled) {
-    [refreshModsButton, checkButton, updateButton, undoButton].forEach(function (b) {
+    [refreshModsButton, checkButton, updateButton, undoButton, badmodButton].forEach(function (b) {
       b.disabled = !enabled;
     });
   }
@@ -685,6 +698,8 @@
       clear(modsList);
       setModsControls(true);
       undoButton.hidden = !payload.undo;
+      badmodButton.hidden = !payload.mods.some(function (mod) { return mod.enabled; }) && !payload.badmod;
+      badmodButton.textContent = payload.badmod ? "Go on finding the bad mod" : "Find the bad mod";
       var notes = [];
       if (payload.running) notes.push("Minecraft is running with these mods. Close it to change them.");
       if (payload.offline) notes.push(payload.offlineMessage);
@@ -709,7 +724,7 @@
     onError: function (payload) {
       if (payload.key !== mods.key) return;
       clear(modsList);
-      undoButton.hidden = true;
+      undoButton.hidden = badmodButton.hidden = true;
       setModsControls(false);
       refreshModsButton.disabled = false;
       modsTitle.textContent = payload.vanilla ? "Vanilla" : "";

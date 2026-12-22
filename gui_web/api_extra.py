@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from core import installer, instances, modmanager, modundo, mrpack, servers
+from core import badmod, installer, instances, modmanager, modundo, mrpack, servers
 from core.installer import Progress
 
 # A child of the launcher's "maestro" logger, so it lands in launcher.log.
@@ -298,6 +298,7 @@ class ExtraApi:
             "offline": offline,
             "offlineMessage": OFFLINE_MODS_MESSAGE if offline else "",
             "running": self._x_game_running_in(instance),
+            "badmod": badmod.active(instance),
             "undo": len(undo.mods) if (undo := modundo.last_update(instance)) else 0,
             "mods": [
                 {
@@ -321,6 +322,8 @@ class ExtraApi:
         instance: Path = target["instance"]
         if self._x_game_running_in(instance):
             raise _Refusal(RUNNING_MESSAGE)
+        if badmod.active(instance):
+            raise _Refusal(badmod.BUSY)
         return instance
 
     def mods_set_enabled(self, version: str, variant: str, file_name: str, enabled: bool) -> dict:
@@ -439,6 +442,8 @@ class ExtraApi:
             target = self._x_resolve_instance(version, variant, self._x_game_dir())
             if self._x_game_running_in(target["instance"]):
                 raise _Refusal(RUNNING_MESSAGE)
+            if badmod.active(target["instance"]):
+                raise _Refusal(badmod.BUSY)
         except _Refusal as exc:
             self._release()
             return {"ok": False, "error": str(exc)}

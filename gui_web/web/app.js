@@ -861,6 +861,7 @@
   function offerSkippedMods() {
     if (!currentSelection || !hasBridge()) return;
     bridge.check_skipped(currentSelection.version, currentSelection.variant);
+    window.__maestro.badmod.onSelected(currentSelection);
   }
 
   function markSelected() {
@@ -1920,6 +1921,7 @@
 
   var crashDialog = document.getElementById("crash");
   var crashMessage = document.getElementById("crash-message");
+  var badmodDialog = document.getElementById("badmod");
   var crashOpenReport = document.getElementById("crash-open-report");
   var crashClose = document.getElementById("crash-close");
   var crashCopyLogs = document.getElementById("crash-copy-logs");
@@ -1933,6 +1935,7 @@
   function showCrash(payload) {
     crashMessage.textContent = payload.message;
     crashOpenReport.hidden = !payload.hasReport;
+    document.getElementById("crash-badmod").hidden = !payload.findBadMod;
     crashDialog.hidden = false;
     crashCopyLogs.focus();
   }
@@ -2033,6 +2036,7 @@
     // Equal z-index: the last visible dialog in the DOM is on top.
     // Consume this key before extra.js can close the panel underneath.
     if (!supportDialog.hidden) supportDialog.hidden = true;
+    else if (!badmodDialog.hidden) badmodDialog.hidden = true; // The search stays as it is.
     else if (!crashDialog.hidden) crashDialog.hidden = true;
     else if (!preflightDialog.hidden) closePreflight();
     else if (!reportDialog.hidden) closeReport();

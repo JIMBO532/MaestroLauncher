@@ -23,7 +23,7 @@ from core.dependencies import Jar
 
 RECORD = "maestro-badmod.json"
 OFF = ".disabled"
-BUSY = "You are looking for a bad mod in this instance. Finish or cancel that first, so your mods can be put back as they were."
+BUSY = "You are looking for a bad mod in this instance. Open Mods and finish that first, so your mods can be put back as they were."
 
 TESTING = "testing"  # start the game, then answer
 FOUND = "found"

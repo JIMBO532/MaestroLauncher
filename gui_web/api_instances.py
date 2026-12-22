@@ -10,7 +10,7 @@ from typing import Optional
 
 import webview
 
-from core import backups, installer, instances, mrpack, packupdate, preflight, profiles
+from core import backups, badmod, installer, instances, mrpack, packupdate, preflight, profiles
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -139,6 +139,8 @@ class InstanceApi:
         source = self._instance_source(directory, version, variant, pin=action in ("duplicate", "export"))
         if self._instance_running(source.folder) or (source.shared and self._shared_data_running(directory)):
             raise InstanceError("Close Minecraft first, then try this instance action again.")
+        if action in ("duplicate", "export") and badmod.active(source.folder):
+            raise InstanceError(badmod.BUSY)
         if action == "rename":
             item = instances.rename(directory, variant, name)
             return {"ok": True, "entry": item.entry(), "message": f"Renamed to {item.name}."}
@@ -225,6 +227,8 @@ class InstanceApi:
         try:
             if self._instance_running(pack.directory):
                 raise InstanceError("Close Minecraft first, then update the modpack.")
+            if badmod.active(pack.directory):
+                raise InstanceError(badmod.BUSY)
             self._status(f"Updating {pack.name}…")
             progress = self._reporter()
             with tempfile.TemporaryDirectory(prefix="maestro-pack-", ignore_cleanup_errors=True) as work:

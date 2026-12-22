@@ -7,7 +7,7 @@ import re
 import webbrowser
 from typing import Optional
 
-from core import browse, dependencies, installer, markdown, modundo
+from core import badmod, browse, dependencies, installer, markdown, modmanager, modundo
 from core.installer import InstallError
 from core.mods import ModError
 from core.modundo import UndoError
@@ -19,6 +19,81 @@ _PROJECT = re.compile(r"[\w!@$()`.+,\"\-']{1,64}", re.ASCII)  # Modrinth's own r
 
 class ModsApi:
     """Mixed into app.Api. Only version and selection IDs cross the bridge."""
+
+    # -- find the bad mod ------------------------------------------------------
+
+    def _can_find_bad_mod(self) -> bool:
+        """The game that just stopped had mods to suspect."""
+        last = self._last_launch
+        try:
+            return bool(last and last["variant"] != "vanilla"
+                        and any(path.suffix == ".jar" for path in modmanager._scan(last["gameDirectory"])))
+        except (OSError, modmanager.ModManagerError):
+            return False
+
+    def _ask_about_test(self, crashed: bool) -> bool:
+        """The game that just stopped was a test: ask how it went instead of showing the crash card."""
+        last = self._last_launch
+        state = badmod.load(last["gameDirectory"]) if last and "history" in last else None
+        if state is None or state.stage != badmod.TESTING:
+            return False
+        self._push_badmod(state, last["history"], asking=True, crashed=crashed)
+        return True
+
+    def _push_badmod(self, state: badmod.State, selection: tuple[str, str], **extra) -> None:
+        self._push("badmod", "onState", {
+            "version": selection[0], "variant": selection[1], "stage": state.stage, "round": state.round,
+            "roundsLeft": state.rounds_left, "total": state.total, "off": len(state.switched_off),
+            "suspects": list(state.names), "asking": False, "crashed": False, **extra,
+        })
+
+    def badmod_state(self, version: str, variant: str) -> dict:
+        """Asked whenever a selection is made: a search left open is offered again, never forgotten."""
+        try:
+            instance = self._x_resolve_instance(version, variant, self._x_game_dir())["instance"]
+        except Exception:  # noqa: BLE001 -- Vanilla has no mods, a pack may be gone
+            return {"ok": True, "active": False}
+        state = badmod.load(instance)
+        if state and not self._instance_running(instance):
+            self._push_badmod(state, (version, variant), resumed=True)
+        return {"ok": True, "active": state is not None}
+
+    def badmod_step(self, action: str, version: str = "", variant: str = "") -> dict:
+        """"start" (or go on), "crashed", "worked", "stop", or "disable" the mods found and stop.
+
+        Without a version it is about the game that just stopped."""
+        if action not in ("start", "crashed", "worked", "stop", "disable"):
+            return {"ok": False, "error": "Choose what happened first."}
+        if not version and self._last_launch and "history" in self._last_launch:
+            version, variant = self._last_launch["history"]
+        if not self._claim():
+            return {"ok": False, "error": BUSY_MESSAGE}
+        try:
+            instance = self._x_resolve_instance(version, variant, self._x_game_dir())["instance"]
+            if self._instance_running(instance):
+                raise _Refusal("Close Minecraft first, then answer.")
+            if action in ("stop", "disable"):
+                return {"ok": True, "text": self._end_badmod(instance, action == "disable")}
+            state = badmod.start(instance) if action == "start" else badmod.answer(instance, action == "crashed")
+            self._push_badmod(state, (version, variant))
+            return {"ok": True}
+        except (_Refusal, badmod.BadModError, modmanager.ModManagerError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 -- the launcher must not stay locked
+            LOG.exception("Finding the bad mod failed at %s", action)
+            return {"ok": False, "error": UNEXPECTED.format(detail=exc)}
+        finally:
+            self._release()
+
+    @staticmethod
+    def _end_badmod(instance, disable: bool) -> str:
+        found = badmod.load(instance)
+        badmod.finish(instance)
+        if not disable or not found:
+            return "Your mods are back as they were."
+        for name in found.suspects:
+            modmanager.set_enabled(instance, name, False)
+        return f"{', '.join(found.names)} is off. Your other mods are back as they were."
 
     # -- browsing Modrinth -----------------------------------------------------
 

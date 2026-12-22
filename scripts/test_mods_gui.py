@@ -239,5 +239,80 @@ class UndoButton(ModsCase):
         self.assertFalse(self.api._busy)
 
 
+class FindingTheBadMod(ModsCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.folder.mkdir(exist_ok=True)
+        for number in range(6):
+            (self.folder / f"m{number}.jar").write_bytes(jar(f"m{number}"))
+        self.before = self.names()
+        self.at = VERSION, self.variant
+        self.api._last_launch = {"gameDirectory": self.item.directory, "variant": "fabric", "history": self.at}
+
+    def step(self, action: str, *at: str) -> dict:
+        result = self.api.badmod_step(action, *at)
+        self.assertFalse(self.api._busy)
+        return result
+
+    def stop_game(self, crashed: bool) -> None:
+        self.api._offer_help({"message": "It stopped.", "report": None} if crashed else None)
+
+    def find(self, bad: str) -> dict:
+        self.assertTrue(self.step("start")["ok"])
+        for _ in range(9):
+            if self.pushed("onState")[-1]["stage"] != "testing":
+                break
+            crashed = f"{bad}.jar" in self.names()
+            self.stop_game(crashed)
+            self.assertEqual({key: self.pushed("onState")[-1][key] for key in ("asking", "crashed")}, {"asking": True, "crashed": crashed})
+            self.assertTrue(self.step("crashed" if crashed else "worked")["ok"])
+        return self.pushed("onState")[-1]
+
+    def test_from_the_crash_window_to_the_answer(self) -> None:
+        self.stop_game(True)
+        self.assertTrue(self.pushed("onCrashed")[0]["findBadMod"])
+        found = self.find("m4")
+        self.assertEqual((found["stage"], found["suspects"], found["version"], found["variant"]), ("found", ["M4"], *self.at))
+        self.assertEqual(self.names(), self.before)
+        self.assertEqual(len(self.pushed("onCrashed")), 1, "a test asks, it does not show the crash window")
+        self.assertIn("M4 is off", self.step("disable", *self.at)["text"])
+        self.assertEqual(self.names(), self.before - {"m4.jar"} | {"m4.jar.disabled"})
+        self.stop_game(True)
+        self.assertEqual(len(self.pushed("onCrashed")), 2, "the search is over")
+
+    def test_mods_are_left_alone_meanwhile_and_stop_puts_them_back(self) -> None:
+        self.step("start")
+        during = self.names()
+        self.assertNotEqual(during, self.before)
+        for refused in (self.api.mods_set_enabled(*self.at, "m0.jar", False), self.api.mods_undo_update(*self.at),
+                        self.api.mods_update_all(*self.at), self.api.repair_game(*self.at)):
+            self.assertIn("bad mod", refused["error"])
+        self.api.instance_action("duplicate", *self.at, "Copy")
+        self.assertIn("bad mod", self.pushed("onComplete")[-1]["error"])
+        self.assertEqual(self.names(), during)
+        self.assertTrue(self.api.badmod_state(*self.at)["active"])
+        self.assertTrue(self.pushed("onState")[-1]["resumed"])
+        self.assertTrue(self.step("stop", *self.at)["ok"])
+        self.assertEqual(self.names(), self.before)
+        self.assertFalse(self.api.badmod_state(*self.at)["active"])
+
+    def test_refusals(self) -> None:
+        self.assertFalse(self.step("explode")["ok"])
+        self.assertFalse(self.step("crashed", *self.at)["ok"])
+        self.assertFalse(self.step("start", VERSION, "vanilla")["ok"])
+        self.assertFalse(self.step("start", VERSION, "pack:../../x")["ok"])
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api._running_instance = self.item.directory
+        self.assertIn("Close Minecraft", self.step("start", *self.at)["error"])
+        self.assertEqual(self.names(), self.before)
+        self.api._last_launch["variant"] = "vanilla"
+        self.api._game = None
+        self.stop_game(True)
+        self.assertFalse(self.pushed("onCrashed")[-1]["findBadMod"])
+        self.stop_game(False)
+        self.assertEqual(len(self.pushed("onCrashed")), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

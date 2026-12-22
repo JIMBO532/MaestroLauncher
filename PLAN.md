@@ -194,3 +194,12 @@ Requested 2026-12-17. Code signing is out of scope.
 - [x] Add background themes, dimming and reduced motion
 - [x] Show download sizes, session activity and release notes with offline feedback
 - [x] Polish the desktop layout, keyboard navigation and version picker performance
+
+## M12 — Friends
+
+- [x] Engine: per-account identity, heartbeats, Away detection, strict address checks (`core/friends.py`, `core/idle.py`)
+- [x] Service for Cloudflare Workers + D1, tested locally (`backend/`, setup steps in `wrangler.toml`)
+- [x] Friends tab: status, requests by code, privacy choices, Join with version matching
+- [x] Remove joined servers and friend codes from support bundles
+- [ ] Deploy the service and set `SERVICE_URL` in `gui_web/api_friends.py` (the tab stays unavailable until then)
+- [ ] Live check with two PCs and two accounts: add, Online/Away/Offline, Appear offline, share, Join on 1.20+ and an older version

@@ -25,7 +25,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
-WORK = Path(tempfile.gettempdir()) / "maestro-run-tests"
+# In full: GitHub gives a short name (RUNNER~1), and the launcher answers with the long one.
+WORK = Path(tempfile.gettempdir()).resolve() / "maestro-run-tests"
 TIMEOUT = 30 * 60
 WORKERS = max(2, min(6, (os.cpu_count() or 4) // 2))
 

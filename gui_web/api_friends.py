@@ -59,13 +59,16 @@ class FriendsApi:
     _f_launched: Optional[_Launched] = None
 
     def _friends_init(self) -> None:
-        self._f_invites: set[tuple[str, int]] = set()
+        # Kept for as long as the launcher runs: the list is empty while offline or
+        # on another account, and its invites are not news again afterwards.
+        self._f_alerted: set[tuple[str, int]] = set()
         self._friends = FriendsService(self._x_data_dir, service_url(), self._friends_activity, self._friends_changed)
 
     def _friends_changed(self, state: dict) -> None:
         self._push("friends", "onState", state)
         invites = {(invite["id"], invite["at"]) for invite in state["invites"]}
-        fresh, self._f_invites = invites - self._f_invites, invites
+        fresh = invites - self._f_alerted
+        self._f_alerted |= invites
         if fresh and self._window is not None:
             dialogs.flash(self._window)
 

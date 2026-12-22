@@ -259,6 +259,10 @@ def test_invite(tmp: Path, mock: MockService) -> None:
         lists(invites=[{"id": BOB, "name": "Bob", "at": 1000, "activity": server}])
         check("an invite reaches the page and blinks the taskbar once",
               api.friends_open()["state"]["invites"][0]["name"] == "Bob" and len(flashes) == 1, repr(flashes))
+        state = api.friends_open()["state"]
+        api._friends_changed({**state, "connected": False, "invites": []})
+        api._friends_changed(state)
+        check("and not again when the connection comes back", len(flashes) == 1, repr(len(flashes)))
         check("a running game is explained", "already running" in api.friends_invite_plan("u4", BOB, 1000, "1.21.4", "vanilla")["error"])
         api._game = None
         plan = api.friends_invite_plan("u4", BOB, 1000, "1.21.4", "vanilla")

@@ -240,14 +240,13 @@
 
   /* --------------------------------------------------------------- invites */
 
-  var inviteDialog = document.getElementById("invite");
-  var inviteCard = document.getElementById("invite-card");
+  var inviteCard = document.getElementById("invite");
+  var inviteWhere = document.getElementById("invite-where");
   var inviteProblem = document.getElementById("invite-problem");
   var inviteJoin = document.getElementById("invite-join");
   var invite = null;
   var inviteShownAt = 0;
   var answering = false;
-  var focusBefore = null;
   var answered = {}; // So a list that was already on its way can't bring one back.
 
   function sameInvite(a, b) { return a.id === b.id && a.at === b.at; }
@@ -258,23 +257,14 @@
     if (answering) return;
     var waiting = state.invites.filter(function (other) { return !answered[other.id + other.at]; });
     if (invite && waiting.some(function (other) { return sameInvite(invite, other); })) return;
-    var wasOpen = !!invite;
     invite = waiting[0] || null;
-    inviteDialog.hidden = !invite;
-    if (!invite) {
-      if (wasOpen && focusBefore && focusBefore.isConnected) focusBefore.focus();
-      focusBefore = null;
-      return;
-    }
-    document.getElementById("invite-title").textContent = invite.name + " invited you to play";
-    document.getElementById("invite-where").textContent = invite.activity;
+    // The keyboard focus stays where it is: whoever is typing keeps typing.
+    inviteCard.hidden = !invite;
+    if (!invite) return;
+    document.getElementById("invite-title").textContent = invite.name + " invited you";
+    inviteWhere.textContent = inviteWhere.title = invite.activity;
     inviteProblem.textContent = "";
     inviteShownAt = Date.now();
-    var others = Array.from(document.querySelectorAll(".report:not([hidden])")).some(function (node) { return node !== inviteDialog; });
-    if (others) return;
-    // Focus the card, not a button: a key pressed as this appears must not answer it.
-    if (!wasOpen) focusBefore = document.activeElement;
-    inviteCard.focus();
   }
 
   // A click already on its way when the invite appeared was meant for something else.
@@ -316,7 +306,8 @@
     }, function () { failed("Couldn't join. Try again."); });
   }
 
-  inviteDialog.addEventListener("click", function (event) { event.stopPropagation(); });
+  // Answering, or just touching, the card does not close an open panel.
+  inviteCard.addEventListener("click", function (event) { event.stopPropagation(); });
   document.getElementById("invite-later").addEventListener("click", function () { if (!tooSoon()) dismissInvite(); });
   inviteJoin.addEventListener("click", function () { if (!tooSoon()) acceptInvite(); });
 

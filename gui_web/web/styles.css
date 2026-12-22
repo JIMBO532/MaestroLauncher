@@ -561,7 +561,7 @@ html, body {
 }
 
 .settings-panel__toggle-row[aria-checked="true"] .settings-panel__switch {
-  background: rgba(255, 255, 255, 0.4);
+  background: var(--green);
 }
 
 .settings-panel__toggle-row[aria-checked="true"] .settings-panel__switch::after {

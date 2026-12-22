@@ -244,6 +244,10 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     expect("server sharing starts off", "el('friends-share').getAttribute('aria-checked') === 'false'")
     js("press('friends-share')")
     expect("server sharing turns on", "el('friends-share').getAttribute('aria-checked') === 'true'")
+    time.sleep(0.4)  # The colour fades in.
+    expect("every switch is green exactly when it is on", "(all => all.length >= 3 && all.every(s => "
+           "(getComputedStyle(s.querySelector('.x-switch, .settings-panel__switch')).backgroundColor === 'rgb(92, 184, 92)')"
+           " === (s.getAttribute('aria-checked') === 'true')))(Array.from(document.querySelectorAll('[role=switch]')))")
     js("press('friends-tab-add'); el('friends-input').value='bad'; press('friends-send')")
     expect("a bad code is explained and kept", "el('friends-panel').innerText.includes(\"isn't a friend code\") && el('friends-input').value === 'bad'")
     js("el('friends-input').value='MF-FGHJK-67890'; press('friends-send')")
@@ -295,21 +299,31 @@ def invite_scenario(api: Fixture, js, expect) -> None:
 
     js("el('play-button').focus()")
     arrive(("b", "Bob", 1), ("c", "Cat", 2))
-    expect("an invite pops up", "!el('invite').hidden && el('invite-title').textContent === 'Bob invited you to play'"
+    expect("an invite pops up", "!el('invite').hidden && el('invite-title').textContent === 'Bob invited you'"
            " && el('invite-where').textContent.includes('play.example.net')")
-    expect("no button is focused by surprise", "document.activeElement.id === 'invite-card'")
     js("el('invite-join').click()")
     time.sleep(0.6)
     expect("a click already under way does not accept it", "!el('invite').hidden && el('preflight').hidden")
+    expect("the keyboard focus is left alone", "document.activeElement.id === 'play-button'")
+    expect("it blocks nothing", "['play-button','version-toggle','friends-toggle','about-toggle','account-toggle'].every(id => {"
+           " const r = rect(id); return el(id).contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })")
+    expect("bottom right, clear of the dock and the rail", "(r => r.right <= innerWidth && r.bottom <= innerHeight"
+           " && r.left > innerWidth / 2 && r.top >= document.querySelector('.dock').getBoundingClientRect().bottom"
+           " && r.top >= rect('about-toggle').bottom)(rect('invite'))")
+    js("press('friends-toggle'); el('invite').click()")
+    expect("a panel opens beside it and stays", "!el('friends-panel').hidden && !el('invite').hidden")
     arrive(("c", "Cat", 2), ("b", "Bob", 1))
     expect("a second invite waits its turn", "el('invite-title').textContent.startsWith('Bob')")
     js("esc()")
-    expect("Escape is Not now, and the next one follows", "!el('invite').hidden && el('invite-title').textContent.startsWith('Cat')")
+    expect("Escape is for panels, not the invite", "el('friends-panel').hidden && !el('invite').hidden")
+    js("press('invite-later')")
+    expect("Not now closes it, and the next one follows", "!el('invite').hidden && el('invite-title').textContent.startsWith('Cat')")
     arrive(("b", "Bob", 1), ("c", "Cat", 2))
-    api._invite_error = "Minecraft is already running."
+    api._invite_error = "Minecraft is already running. Close it, then join your friend."
     time.sleep(0.6)
     js("el('invite-join').click()")
-    expect("a problem is shown in place", "!el('invite').hidden && el('invite-problem').textContent.includes('already running')")
+    expect("a problem is shown in place", "!el('invite').hidden && el('invite-problem').textContent.includes('already running')"
+           " && rect('invite').top >= document.querySelector('.dock').getBoundingClientRect().bottom")
     api._invite_error, api._exact = "", False
     js("el('invite-join').click()")
     expect("another version asks in the Friends tab", "el('invite').hidden && !el('friends-panel').hidden"
@@ -323,9 +337,9 @@ def invite_scenario(api: Fixture, js, expect) -> None:
     if api._plays[-1][3] != {"host": "play.example.net", "port": 25565}:
         raise AssertionError(f"Wrong invited Join: {api._plays[-1]}")
     arrive(("c", "Cat", 10))
-    expect("a pre-flight question stays on top", "!el('invite').hidden && document.activeElement.id !== 'invite-card'")
+    expect("a pre-flight question stays on top", "el('preflight').contains(document.elementFromPoint("
+           "rect('invite-join').left + 5, rect('invite-join').top + 5))")
     js("esc()")
-    expect("and closes first", "el('preflight').hidden && !el('invite').hidden")
     arrive()
     expect("an invite that ends closes itself", "el('invite').hidden")
 

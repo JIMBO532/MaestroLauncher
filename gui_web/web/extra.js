@@ -304,7 +304,7 @@
         var entry = panels[name];
         if (entry.panel.hidden) return;
         if (entry.panel.contains(event.target) || entry.toggle.contains(event.target)) return;
-        if (event.target.closest(".report")) return;
+        if (event.target.closest(".report, .invite")) return;
         closePanel(name);
       });
     },

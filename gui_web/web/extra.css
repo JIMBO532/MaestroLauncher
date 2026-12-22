@@ -401,7 +401,7 @@
   transition: transform var(--base) var(--ease);
 }
 
-[aria-checked="true"] > .x-switch { background: rgba(255, 255, 255, 0.4); }
+[aria-checked="true"] > .x-switch { background: var(--green); }
 [aria-checked="true"] > .x-switch::after { transform: translateX(14px); }
 
 .x-switch-row {

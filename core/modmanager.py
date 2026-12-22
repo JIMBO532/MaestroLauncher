@@ -62,7 +62,7 @@ UPDATE_AVAILABLE = "update_available"
 UP_TO_DATE = "up_to_date"
 UNTRACKED = "untracked"
 
-DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_ATTEMPTS = 5
 
 
 class ModManagerError(RuntimeError):
@@ -556,7 +556,11 @@ def download_verified(
         if cancel_event is not None and cancel_event.is_set():
             raise ModManagerCancelled("Cancelled.")
         if attempt:
-            time.sleep(min(8.0, 1.5 * (2 ** (attempt - 1))) + random.random() * 0.5)
+            pause = min(12.0, 1.5 * (2 ** (attempt - 1))) + random.random() * 0.5
+            if cancel_event is None:
+                time.sleep(pause)
+            elif cancel_event.wait(pause):
+                raise ModManagerCancelled("Cancelled.")
         digest = hashlib.sha512() if sha512 else hashlib.sha1()
         written = 0
         try:

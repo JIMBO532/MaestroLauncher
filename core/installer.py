@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import minecraft_launcher_lib as mll
-import requests
 
+from core import net
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
 
@@ -309,8 +309,8 @@ def install_version(
         mll.install.install_minecraft_version(version_id, str(path), callback=callback)
     except mll.exceptions.VersionNotFound as exc:
         raise InstallError(f"Minecraft version '{version_id}' does not exist.") from exc
-    except requests.RequestException as exc:
-        # Checked before OSError, which it subclasses: "failed writing game
+    except net.NETWORK_ERRORS as exc:
+        # Checked before OSError, which requests' errors subclass: "failed writing game
         # files" sent people looking at their disk when the network dropped.
         raise InstallError(
             f"Could not download Minecraft {version_id} -- check your internet "

@@ -126,6 +126,10 @@ def recent(data: Path, game: Path) -> list[dict]:
     return sorted(result, key=lambda row: row["lastPlayed"], reverse=True)
 
 
+# Longer than any pause between two checkpoints of a game that is running.
+ASLEEP_SECONDS = 300
+
+
 @dataclass
 class Session:
     """Track only games that reached the main menu. Wall clock for dates, monotonic for duration."""
@@ -136,10 +140,17 @@ class Session:
     started: float
     date: int
     saved: int = -1
+    seen: float = -1.0
 
     def checkpoint(self, *, final: bool = False) -> None:
         with _LOCK:
-            elapsed = max(0, int(time.monotonic() - self.started))
+            now = time.monotonic()
+            # Asked every other second, so a long gap is the PC having slept.
+            gap = now - (self.seen if self.seen >= 0 else self.started)
+            if self.seen >= 0 and gap > ASLEEP_SECONDS:
+                self.started += gap
+            self.seen = now
+            elapsed = max(0, int(now - self.started))
             if self.saved >= 0 and (elapsed <= self.saved or (not final and elapsed - self.saved < 60)):
                 return
             path = _file(self.data, self.game)

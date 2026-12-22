@@ -37,6 +37,8 @@ from typing import Callable, Optional
 import minecraft_launcher_lib as mll
 import requests
 
+from core import net  # noqa: F401 -- gives mll's connections a time limit
+
 # Must match the redirect URI registered on the Azure app exactly, including the
 # path and the lack of a trailing slash.
 DEFAULT_REDIRECT_URI = "http://localhost:8000/callback"

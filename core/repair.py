@@ -33,7 +33,7 @@ from typing import Optional
 import minecraft_launcher_lib as mll
 import requests
 
-from core import installer, mods, preflight
+from core import installer, mods, net, preflight
 from core.installer import InstallError, Progress, ProgressCallback
 
 SNAPSHOT_FOLDERS = ("versions", "libraries", "assets", "runtime")
@@ -230,7 +230,7 @@ class _MllCallback:
 def _network_words(exc: BaseException) -> str:
     return (
         "Check that this PC is connected to the internet, then click Repair again."
-        if isinstance(exc, (requests.RequestException, OSError))
+        if isinstance(exc, (*net.NETWORK_ERRORS, OSError))
         else "Click Repair again; if it keeps failing, send the log bundle to whoever "
         "set up the launcher."
     )
@@ -262,7 +262,7 @@ def _verify_vanilla(
             "A file downloaded during the repair arrived damaged. This is usually a "
             "flaky connection; click Repair again."
         ) from exc
-    except (requests.RequestException, OSError) as exc:
+    except (*net.NETWORK_ERRORS, OSError) as exc:
         raise RepairError(
             f"The repair could not download Minecraft {minecraft_version}'s files "
             f"({exc.__class__.__name__}). {_network_words(exc)}"

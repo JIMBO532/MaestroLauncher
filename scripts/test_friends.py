@@ -792,6 +792,18 @@ def test_pace(mock: MockService, folder: Path) -> None:
     rig.watching = True
     check("looking at the launcher checks at once", wait_for(lambda: len(mock.syncs()) == count + 1))
     check("and then about every ten seconds", not syncs_after(fast - 2) and syncs_after(3))
+    rig.watching = False
+    count = len(mock.syncs())
+    mock.fail = (503, b"{}")
+    rig.later(9 * 3600)  # The PC slept, and its Wi-Fi is not back yet.
+    check("after a night asleep one check goes out, not a burst", wait_for(lambda: len(mock.syncs()) == count + 1)
+          and not syncs_after(5) and len(mock.syncs()) == count + 1)
+    check("and last night's friends are not shown as online", not service.state()["connected"]
+          and [f["status"] for f in service.state()["friends"]] == ["offline"])
+    mock.fail = None
+    check("it is back within half a minute of the Wi-Fi", syncs_after(26) and wait_for(lambda: service.state()["connected"]))
+    rig.watching = True
+    syncs_after(fast + 1)
     rig.idle = friends.WATCHING_IDLE_SECONDS + 1
     check("a launcher left in front counts as the background", not syncs_after(fast + 1))
     rig.idle = friends.AWAY_AFTER_SECONDS + 1

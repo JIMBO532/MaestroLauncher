@@ -63,7 +63,7 @@ CHUNK_SIZE = 1 << 16
 
 # A failed download is tried this many times in all, waiting a little longer
 # before each retry.
-DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_ATTEMPTS = 5
 DOWNLOAD_RETRY_DELAY_S = 1.5
 
 # Where a project's file belongs inside the game directory, by project type.
@@ -141,14 +141,22 @@ class ModFile:
 
 
 _session: Optional[requests.Session] = None
+_session_used = 0.0
+# An open connection left alone this long may have died without a word, most of all
+# while the PC slept. A new one costs less than waiting for a dead one to time out.
+IDLE_CONNECTION_SECONDS = 60.0
 
 
 def _get_session() -> requests.Session:
-    global _session
+    global _session, _session_used
+    now = time.monotonic()
     if _session is None:
         session = requests.Session()
         session.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
         _session = session
+    elif now - _session_used > IDLE_CONNECTION_SECONDS:
+        _session.close()  # Only closes what is idle; the session itself stays usable.
+    _session_used = now
     return _session
 
 
@@ -455,7 +463,7 @@ def download_file(
             partial.unlink(missing_ok=True)
             if attempt == DOWNLOAD_ATTEMPTS:
                 raise ModUnavailable(str(exc)) from exc
-            time.sleep(DOWNLOAD_RETRY_DELAY_S * attempt)
+            time.sleep(DOWNLOAD_RETRY_DELAY_S * 2 ** (attempt - 1))
 
     try:
         partial.replace(destination)

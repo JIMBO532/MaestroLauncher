@@ -67,6 +67,7 @@ from core import (
     migration,
     mods,
     mrpack,
+    net,
     preflight,
     profiles,
     repair,
@@ -393,7 +394,7 @@ def _is_network_failure(exc: BaseException) -> bool:
     current: Optional[BaseException] = exc
     offline_type = getattr(auth, "AuthOffline", None)
     while current is not None and id(current) not in seen:
-        if isinstance(current, requests.RequestException):
+        if isinstance(current, net.NETWORK_ERRORS):
             return True
         if offline_type is not None and isinstance(current, offline_type):
             return True

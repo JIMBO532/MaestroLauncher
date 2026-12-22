@@ -560,7 +560,7 @@ def test_store(folder: Path) -> None:
     check("nothing saved means off", friends.load_profile(folder, "u1") == friends.Profile())
     secret = friends.new_secret()
     check("secrets are long and unique", len(secret) >= 46 and secret != friends.new_secret())
-    saved = friends.Profile(True, "away", True, True, "ABCDE12345", secret)
+    saved = friends.Profile(True, "away", True, True, "ABCDE12345", secret, invite_sound=False)
     friends.save_profile(folder, "u1", saved)
     friends.save_profile(folder, "u2", friends.Profile(enabled=True, secret=friends.new_secret()))
     raw = friends.store_path(folder).read_text(encoding="utf-8")
@@ -572,6 +572,9 @@ def test_store(folder: Path) -> None:
     check("forgetting one keeps the other", friends.load_profile(folder, "u2") == friends.Profile()
           and friends.load_profile(folder, "u1") == saved)
     data = json.loads(raw)
+    del data["accounts"]["u1"]["invite_sound"]
+    friends.store_path(folder).write_text(json.dumps(data), encoding="utf-8")
+    check("a file from before the sound setting has it on", friends.load_profile(folder, "u1").invite_sound is True)
     data["accounts"]["u1"]["secret_protected"] = "AAAA"
     friends.store_path(folder).write_text(json.dumps(data), encoding="utf-8")
     check("an identity from another PC is refused, not replaced",

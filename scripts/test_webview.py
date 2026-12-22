@@ -34,7 +34,7 @@ class Fixture:
         self._shown = True
         self._friends = {
             "configured": True, "account": {"uuid": "alpha", "name": "Alpha"}, "enabled": False, "mode": "auto",
-            "shareServer": False, "status": "offline", "code": "", "connected": False, "message": "",
+            "shareServer": False, "inviteSound": True, "status": "offline", "code": "", "connected": False, "message": "",
             "friends": [], "requests": [], "sent": [], "blocked": [], "invites": [],
         }
         self._friend_calls = []
@@ -173,6 +173,9 @@ class Fixture:
     def friends_set_share(self, uuid: str, share: bool) -> dict:
         return self._friends_change("share", uuid, share, shareServer=share)
 
+    def friends_set_invite_sound(self, uuid: str, on: bool) -> dict:
+        return self._friends_change("sound", uuid, on, inviteSound=on)
+
     def friends_add(self, uuid: str, code: str) -> dict:
         if code == "bad":
             return {"ok": False, "error": "That isn't a friend code."}
@@ -244,9 +247,14 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     expect("server sharing starts off", "el('friends-share').getAttribute('aria-checked') === 'false'")
     js("press('friends-share')")
     expect("server sharing turns on", "el('friends-share').getAttribute('aria-checked') === 'true'")
+    expect("the invite sound starts on", "el('friends-sound').getAttribute('aria-checked') === 'true'")
+    js("press('friends-sound')")
+    expect("the invite sound turns off", "el('friends-sound').getAttribute('aria-checked') === 'false'")
+    if api._friend_calls[-1] != ("sound", "alpha", False):
+        raise AssertionError(f"The sound switch did something else: {api._friend_calls[-1]}")
     # The colour fades in, but Windows pauses that while the window is covered.
     js("document.getAnimations().forEach(a => a instanceof CSSTransition && a.finish())")
-    expect("every switch is green exactly when it is on", "(all => all.length >= 3 && all.every(s => "
+    expect("every switch is green exactly when it is on", "(all => all.length >= 4 && all.every(s => "
            "(getComputedStyle(s.querySelector('.x-switch, .settings-panel__switch')).backgroundColor === 'rgb(52, 199, 89)')"
            " === (s.getAttribute('aria-checked') === 'true')))(Array.from(document.querySelectorAll('[role=switch]')))")
     js("press('friends-tab-add'); el('friends-input').value='bad'; press('friends-send')")

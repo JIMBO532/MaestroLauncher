@@ -489,6 +489,7 @@ class Profile:
     registered: bool = False
     code: str = ""
     secret: str = field(default="", repr=False)
+    invite_sound: bool = True
 
 
 def store_path(data_directory: Path | str) -> Path:
@@ -540,6 +541,7 @@ def load_profile(data_directory: Path | str, uuid: str) -> Profile:
         registered=record.get("registered") is True,
         code=_matching(_CODE_RE, record.get("code")),
         secret=secret,
+        invite_sound=record.get("invite_sound") is not False,
     )
 
 
@@ -553,7 +555,7 @@ def save_profile(data_directory: Path | str, uuid: str, profile: Optional[Profil
             record: dict[str, Any] = {
                 "enabled": profile.enabled, "mode": profile.mode,
                 "share_server": profile.share_server, "registered": profile.registered,
-                "code": profile.code,
+                "code": profile.code, "invite_sound": profile.invite_sound,
             }
             if profile.secret:
                 try:
@@ -772,7 +774,7 @@ class FriendsService:
             session = self._session
             state: dict[str, Any] = {
                 "configured": valid_service_url(self._url),
-                "account": None, "enabled": False, "mode": "auto", "shareServer": False,
+                "account": None, "enabled": False, "mode": "auto", "shareServer": False, "inviteSound": True,
                 "status": "offline", "code": "", "connected": False, "message": "",
                 **{name: [] for name in _LISTS}, "invites": [],
             }
@@ -790,6 +792,7 @@ class FriendsService:
                 "enabled": profile.enabled,
                 "mode": profile.mode,
                 "shareServer": profile.share_server,
+                "inviteSound": profile.invite_sound,
                 "status": "offline" if not fresh or session.status == "hidden" else session.status,
                 "code": format_code(profile.code),
                 "connected": fresh,
@@ -855,6 +858,12 @@ class FriendsService:
 
     def set_share_server(self, uuid: str, share: bool) -> dict[str, Any]:
         return self._choose(uuid, share_server=bool(share))
+
+    def set_invite_sound(self, uuid: str, on: bool) -> dict[str, Any]:
+        """Only about this PC, so unlike the others nothing has to be sent."""
+        with self._cond:
+            self._save(self._require(uuid), invite_sound=bool(on))
+        return self._changed()
 
     def _choose(self, uuid: str, **changes: Any) -> dict[str, Any]:
         with self._cond:

@@ -26,6 +26,11 @@ LOG = logging.getLogger(__name__)
 
 _IS_WINDOWS = sys.platform == "win32"
 
+try:
+    import winsound
+except ImportError:
+    winsound = None  # type: ignore[assignment]
+
 MB_OKCANCEL = 0x00000001
 MB_ICONWARNING = 0x00000030
 MB_SETFOREGROUND = 0x00010000
@@ -146,6 +151,20 @@ def flash(window: "webview.Window") -> None:
     if hwnd is not None:
         info = _FlashInfo(ctypes.sizeof(_FlashInfo), hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0)
         _user32.FlashWindowEx(ctypes.byref(info))
+
+
+def chime() -> None:
+    """Play Windows' own notification sound once, without waiting for it.
+
+    A game in fullscreen covers everything else, the taskbar and Windows'
+    notifications included. Silent when the player's sound scheme is.
+    """
+    if winsound is None:
+        return
+    try:
+        winsound.PlaySound("Notification.Default", winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+    except RuntimeError:
+        LOG.info("The notification sound could not be played.")
 
 
 def confirm(window: "webview.Window", title: str, message: str) -> bool:

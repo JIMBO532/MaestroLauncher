@@ -34,6 +34,9 @@ from core.friends import Activity  # noqa: E402
 from gui_web import api_friends  # noqa: E402
 from test_friends import BOB, MockService, wait_for  # noqa: E402
 
+CAT = "d" * 64
+CHIME = api_friends.dialogs.chime
+
 _passed = 0
 _failed = 0
 
@@ -128,6 +131,11 @@ def test_accounts_and_actions(tmp: Path, mock: MockService) -> None:
     real, web.copy_text_to_clipboard = web.copy_text_to_clipboard, lambda text: bool(copied.append(text)) or True
     check("nothing to copy before there is a code", not api.friends_copy_code()["ok"])
     api._set_account(account("u1", "Alice"))
+    check("invites make a sound until that is turned off", api.friends_open()["state"]["inviteSound"]
+          and api.friends_set_invite_sound("u1", False)["state"]["inviteSound"] is False
+          and friends.load_profile(api._x_data_dir(), "u1").invite_sound is False
+          and api.friends_set_invite_sound("u1", True)["state"]["inviteSound"] is True)
+    check("another account can't be changed by a late click", api.friends_set_invite_sound("u2", False)["ok"] is False)
     check("the code is copied", api.friends_copy_code()["ok"] and copied == ["MF-ABCDE-12345"])
     web.copy_text_to_clipboard = real
     api._friends_close()
@@ -284,6 +292,65 @@ def test_invite(tmp: Path, mock: MockService) -> None:
     api._friends_close()
 
 
+def test_chime(tmp: Path) -> None:
+    """A game in fullscreen hides the card and the taskbar; only a sound gets through."""
+    print("\nThe sound for an invite\n")
+    api, _window = make_api(tmp)
+    now, front, chimes = [1000.0], [False], []
+    api._f_clock = lambda: now[0]
+    dialogs, idle = api_friends.dialogs, api_friends.idle
+    real = dialogs.flash, dialogs.chime, idle.in_front
+    dialogs.flash, dialogs.chime, idle.in_front = lambda _w: None, lambda: chimes.append(now[0]), lambda: front[0]
+    serial = iter(range(1, 1000))
+
+    def arrives(sender: str = BOB, wait: float = 600.0, **more) -> int:
+        """How many sounds one new invite makes."""
+        now[0] += wait
+        before = len(chimes)
+        state = {"friends": [{"id": BOB}, {"id": CAT}], "blocked": [], "mode": "auto", "inviteSound": True,
+                 "invites": [{"id": sender, "name": "Bob", "at": next(serial)}], **more}
+        for _poll in range(3):
+            api._friends_changed(state)
+        return len(chimes) - before
+
+    try:
+        check("an invite makes one sound, however often it is polled", arrives() == 1)
+        check("not when the launcher is what they are looking at", front.__setitem__(0, True) or arrives() == 0)
+        front[0] = False
+        check("not when the sound is off", arrives(inviteSound=False) == 0)
+        check("not while appearing offline", arrives(mode="hidden") == 0)
+        check("not for someone blocked", arrives(blocked=[{"id": BOB}]) == 0)
+        check("not for someone who is no friend", arrives("e" * 64) == 0)
+        check("Away still hears it", arrives(mode="away") == 1)
+        check("a friend pressing Invite again and again is one sound", arrives(wait=31.0) == 0 and arrives(CAT, wait=5.0) == 0)
+        check("later it sounds again", arrives(wait=61.0) == 1)
+        dialogs.chime = lambda: 1 / 0
+        api._friends_changed({"friends": [], "blocked": [], "mode": "auto", "inviteSound": True, "invites": []})
+    finally:
+        dialogs.flash, dialogs.chime, idle.in_front = real
+    api._friends_close()
+
+    played: list[tuple] = []
+
+    class Quiet:
+        SND_ALIAS, SND_ASYNC, SND_NODEFAULT = 0x10000, 1, 2
+
+        @staticmethod
+        def PlaySound(sound, flags) -> None:
+            played.append((sound, flags))
+            raise RuntimeError("Failed to play sound")
+
+    saved, dialogs.winsound = dialogs.winsound, Quiet
+    try:
+        CHIME()
+        dialogs.winsound = None
+        CHIME()
+    finally:
+        dialogs.winsound = saved
+    check("it is Windows' own notification sound, and never waits or fails",
+          len(played) == 1 and played[0][0] == "Notification.Default" and played[0][1] & 0x10003 == 0x10003, repr(played))
+
+
 def test_wiring() -> None:
     print("\nWiring\n")
     page = ROOT / "gui_web" / "web"
@@ -303,6 +370,7 @@ def test_wiring() -> None:
 
 def main() -> int:
     mock = MockService()
+    api_friends.dialogs.chime = lambda: None  # No sounds from a test run.
     os.environ["MAESTRO_FRIENDS_URL"] = mock.url
     try:
         with tempfile.TemporaryDirectory(prefix="maestro-gui-friends-", ignore_cleanup_errors=True) as name:
@@ -313,6 +381,7 @@ def main() -> int:
             test_join(Path(name) / "c", mock)
             test_invite(Path(name) / "c", mock)
             os.environ.pop("MAESTRO_FRIENDS_URL")
+            test_chime(Path(name) / "b")
             test_unset(Path(name) / "a")
         test_wiring()
     finally:

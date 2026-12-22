@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from core import connections, instances, launch
+from core import connections, idle, instances, launch
 from core.friends import (
     MULTIPLAYER,
     Activity,
@@ -33,6 +34,9 @@ LOG = logging.getLogger("maestro.friends")
 SERVICE_URL = "https://maestro-friends.maestrolauncher.workers.dev"
 
 PACK_PREFIX = "pack:"
+
+# However often friends press Invite, it does not sound more often than this.
+CHIME_GAP_SECONDS = 60.0
 
 
 def service_url() -> str:
@@ -62,6 +66,8 @@ class FriendsApi:
         # Kept for as long as the launcher runs: the list is empty while offline or
         # on another account, and its invites are not news again afterwards.
         self._f_alerted: set[tuple[str, int]] = set()
+        self._f_clock: Callable[[], float] = time.monotonic
+        self._f_chimed_at: Optional[float] = None
         self._friends = FriendsService(self._x_data_dir, service_url(), self._friends_activity, self._friends_changed)
 
     def _friends_changed(self, state: dict) -> None:
@@ -71,6 +77,18 @@ class FriendsApi:
         self._f_alerted |= invites
         if fresh and self._window is not None:
             dialogs.flash(self._window)
+        if fresh:
+            self._friends_chime(state, {sender for sender, _at in fresh})
+
+    def _friends_chime(self, state: dict, senders: set[str]) -> None:
+        """A sound for someone in a fullscreen game, who can't see the launcher."""
+        known = {friend["id"] for friend in state["friends"]} - {person["id"] for person in state["blocked"]}
+        if not state["inviteSound"] or state["mode"] == "hidden" or not senders & known or idle.in_front():
+            return
+        now = self._f_clock()
+        if self._f_chimed_at is None or now - self._f_chimed_at >= CHIME_GAP_SECONDS:
+            self._f_chimed_at = now
+            dialogs.chime()
 
     def _friends_close(self) -> None:
         """The window closed: tell friends now rather than after the timeout."""
@@ -130,6 +148,9 @@ class FriendsApi:
 
     def friends_set_share(self, uuid: str, share: bool) -> dict:
         return self._friends_answer(lambda: self._friends.set_share_server(uuid, share is True))
+
+    def friends_set_invite_sound(self, uuid: str, on: bool) -> dict:
+        return self._friends_answer(lambda: self._friends.set_invite_sound(uuid, on is True))
 
     def friends_add(self, uuid: str, code: str) -> dict:
         return self._friends_answer(lambda: self._friends.add(uuid, code))

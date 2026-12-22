@@ -82,10 +82,16 @@
     id: "friends-share", class: "x-switch-row", type: "button", role: "switch", "aria-checked": "false",
     onclick: function () { choose("friends_set_share", share.getAttribute("aria-checked") !== "true"); }
   }, [h("span", { text: "Share current server with friends" }), h("span", { class: "x-switch", "aria-hidden": "true" })]);
+  var sound = h("button", {
+    id: "friends-sound", class: "x-switch-row", type: "button", role: "switch", "aria-checked": "true",
+    onclick: function () { choose("friends_set_invite_sound", sound.getAttribute("aria-checked") !== "true"); }
+  }, [h("span", { text: "Play a sound when a friend invites you" }), h("span", { class: "x-switch", "aria-hidden": "true" })]);
   var blocked = h("div", { class: "f-group", id: "friends-blocked" });
   var privacyView = h("div", { class: "x-scroll i-body" }, [
     share,
     h("div", { class: "x-hint", text: "Lets all your friends see and join the server you're on. When it's off, only someone you invite sees it. If a server runs at someone's home, its address can show where they connect from. Addresses on your own network and single-player worlds are never shared." }),
+    sound,
+    h("div", { class: "x-hint", text: "So you notice an invite while Minecraft is in fullscreen. Silent while you appear offline." }),
     blocked,
     h("div", { class: "i-block" }, [
       h("div", { class: "x-row i-row" }, [
@@ -200,6 +206,7 @@
 
     if (document.activeElement !== mode) mode.value = state.mode;
     share.setAttribute("aria-checked", state.shareServer ? "true" : "false");
+    sound.setAttribute("aria-checked", state.inviteSound ? "true" : "false");
     code.textContent = state.code || "Connecting…";
     copy.disabled = !state.code;
 
@@ -321,6 +328,7 @@
     if (!state) return;
     mode.value = state.mode;
     share.setAttribute("aria-checked", state.shareServer ? "true" : "false");
+    sound.setAttribute("aria-checked", state.inviteSound ? "true" : "false");
   }
 
   // Privacy choices never wait behind another action.

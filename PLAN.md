@@ -204,3 +204,54 @@ Requested 2026-12-17. Code signing is out of scope.
 - [x] Remove joined servers and friend codes from support bundles
 - [x] Deploy the service and set `SERVICE_URL` in `gui_web/api_friends.py`
 - [ ] Live check with two PCs and two accounts: add, Online/Away/Offline, Appear offline, share, invite, Join on 1.20+ and an older version
+
+## M13 — Bug hunt, reliability and CI
+
+Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of scope.
+
+- [ ] CI runs every headless test script before a release, not only six
+- [ ] A test reproduces a mod installed without the mod it requires
+- [ ] Update all stays on stable releases unless the installed file is already a beta or alpha
+- [ ] No button or input stays disabled after a failed or rejected call
+- [ ] Leftover `.candidate-*` folders from killed mod installs are removed safely
+- [ ] Friends stays well inside the free tier with 100 players in the background for 8 hours a day
+- [ ] Friends, login checks, idle time and downloads survive sleep and wake
+- [ ] Hotel Wi-Fi pages, proxies and stalled connections give a clear error, never a bad file
+- [ ] Full disk, locked files, OneDrive, removed monitors and 150-200% scaling
+- [ ] Day-long sessions, 300+ mods, 100+ servers and large worlds stay responsive
+- [ ] Upgrades from 1.5, 1.6 and 1.7 keep settings, accounts, servers and instances
+
+## M14 — Mods and packs
+
+- [ ] Install required mods automatically, with a preview and rollback
+- [ ] Check for missing required mods before Play, with Install missing
+- [ ] Undo last update
+- [ ] Mod browser: Load more, sorting, categories and mod details
+- [ ] Update an imported modpack, keeping worlds, settings and added mods
+- [ ] Find the bad mod: guided halving after a crash, original mods always restored
+
+## M15 — Worlds, instances and storage
+
+- [ ] Delete an instance without touching shared worlds
+- [ ] Restore a world backup, protecting the current world first
+- [ ] Worlds tab: back up, restore, duplicate, delete, play
+- [ ] Storage cleaner
+- [ ] Screenshot gallery
+- [ ] Instance icons and desktop shortcuts
+
+## M16 — Friends extras and everyday use
+
+- [ ] "Friend is online" notification, off by default
+- [ ] Nicknames and favourites, kept on this PC only
+- [ ] Discord status, off by default
+- [ ] Same mods as my friend
+- [ ] Keep running in the system tray
+- [ ] Snapshots, off by default
+- [ ] Window size, fullscreen and Java options
+- [ ] Plain-language crash help with one-click fixes
+- [ ] First-start guide
+
+## M17 — More loaders and languages
+
+- [ ] Forge, NeoForge and Quilt, as far as `minecraft-launcher-lib` supports them
+- [ ] Greek and other languages, with English as the fallback

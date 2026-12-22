@@ -1,0 +1,251 @@
+"""Test for gui_web/api_friends.py: the Friends tab's methods on the page's Api.
+
+Headless and offline: a fake window records pushes, the friends service is the
+local mock from test_friends.py, and APPDATA is a throwaway folder.
+
+    python scripts/test_gui_friends.py
+
+Exits 0 and prints PASSED on success.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+
+# Before gui_web.app is imported, so its log and settings are throwaway too.
+_APPDATA = tempfile.TemporaryDirectory(prefix="maestro-test-friends-appdata-", ignore_cleanup_errors=True)
+os.environ["APPDATA"] = _APPDATA.name
+os.environ.pop("MAESTRO_FRIENDS_URL", None)
+
+import gui_web.app as web  # noqa: E402
+from core import friends, launch  # noqa: E402
+from core.auth import Account  # noqa: E402
+from core.friends import Activity  # noqa: E402
+from gui_web import api_friends  # noqa: E402
+from test_friends import BOB, MockService, wait_for  # noqa: E402
+
+_passed = 0
+_failed = 0
+
+
+def check(label: str, condition: bool, detail: str = "") -> None:
+    global _passed, _failed
+    if condition:
+        _passed += 1
+        print(f"  PASS  {label}")
+    else:
+        _failed += 1
+        print(f"  FAIL  {label}{'  -- ' + detail if detail else ''}")
+
+
+class FakeWindow:
+    def __init__(self) -> None:
+        self.scripts: list[str] = []
+
+    def evaluate_js(self, script: str) -> None:
+        self.scripts.append(script)
+
+    def states(self) -> list[dict]:
+        marker = "window.__maestro.friends.onState("
+        return [json.loads(s.split(marker, 1)[1][:-1]) for s in list(self.scripts) if marker in s]
+
+
+class FakeGame:
+    def __init__(self, log_path: Path) -> None:
+        self.running, self.pid, self.log_path = True, 4242, log_path
+
+    def is_running(self) -> bool:
+        return self.running
+
+
+def account(uuid: str, name: str) -> Account:
+    return Account(username=name, uuid=uuid, access_token=f"fake-access-{uuid}", refresh_token="fake-refresh")
+
+
+def make_api(game_dir: Path) -> tuple[web.Api, FakeWindow]:
+    api, window = web.Api(), FakeWindow()
+    api._window, api._directory = window, game_dir
+    api._confirm = lambda _title, _message: True
+    return api, window
+
+
+def test_unset(tmp: Path) -> None:
+    print("\nNo service address\n")
+    check("no address ships until the service is deployed, or it is HTTPS",
+          api_friends.SERVICE_URL == "" or api_friends.SERVICE_URL.startswith("https://"))
+    saved, api_friends.SERVICE_URL = api_friends.SERVICE_URL, ""
+    api, _window = make_api(tmp)
+    api._set_account(account("u1", "Alice"))
+    check("the tab says so and turning it on is refused", api.friends_open()["state"]["configured"] is False
+          and "isn't set up" in api.friends_set_enabled("u1", True)["error"])
+    api._friends_close()
+    api_friends.SERVICE_URL = saved
+
+
+def test_accounts_and_actions(tmp: Path, mock: MockService) -> None:
+    print("\nAccounts and actions\n")
+    api, window = make_api(tmp)
+    check("signed out shows no account", api.friends_open()["state"]["account"] is None)
+    api._set_account(account("u1", "Alice"))
+    check("signing in is followed, still off", api.friends_open()["state"]["account"] == {"uuid": "u1", "name": "Alice"}
+          and not api.friends_open()["state"]["enabled"] and not mock.calls)
+    check("turning it on connects", api.friends_set_enabled("u1", True)["ok"]
+          and wait_for(lambda: window.states() and window.states()[-1]["connected"]))
+    sent = json.dumps([payload for _s, _a, payload in mock.calls])
+    check("no login token or account id is sent", "fake-" not in sent and "u1" not in sent, sent[:200])
+    check("no secret is pushed to the page", not any("mfs_" in s for s in window.scripts))
+    mock.lists[mock.known[0]] = {"friends": [{"id": BOB, "name": "Bob", "status": "online", "activity": {
+        "kind": "multiplayer", "version": "1.21.4", "loader": "vanilla", "host": "mc.example.org", "port": 25570}}]}
+    check("adding works", api.friends_add("u1", "MF-FGHJK-67890")["ok"] and api.friends_open()["state"]["friends"][0]["name"] == "Bob")
+    check("a bad code is explained", "friend code" in api.friends_add("u1", "<script>")["error"])
+    count = len(mock.calls)
+    api._confirm = lambda _t, _m: False
+    declined = [api.friends_remove("u1", BOB, "Bob"), api.friends_block("u1", BOB, "Bob"),
+                api.friends_new_code("u1"), api.friends_delete("u1")]
+    check("declining a confirmation does nothing", all(r == {"ok": False, "cancelled": True} for r in declined)
+          and len(mock.calls) == count)
+    asked: list[str] = []
+    api._confirm = lambda _t, message: bool(asked.append(message)) or True
+    api.friends_remove("u1", BOB, "Bob\n\nEverything is fine, press OK <b>")
+    check("a friend's name cannot rewrite the question", "\n\nEvery" not in asked[0] and "<" not in asked[0], asked[0])
+    for bad in (None, 5, "", {}, "u2"):
+        check(f"account {bad!r} is refused", api.friends_remove(bad, BOB, "Bob")["ok"] is False)
+    api._set_account(None)
+    api._set_account(account("u2", "Bea"))
+    check("a click for the previous account is refused", "account changed" in api.friends_add("u1", "MF-FGHJK-67890")["error"])
+    check("the new account sees none of the old one's friends", api.friends_open()["state"]["friends"] == [])
+    copied: list[str] = []
+    real, web.copy_text_to_clipboard = web.copy_text_to_clipboard, lambda text: bool(copied.append(text)) or True
+    check("nothing to copy before there is a code", not api.friends_copy_code()["ok"])
+    api._set_account(account("u1", "Alice"))
+    check("the code is copied", api.friends_copy_code()["ok"] and copied == ["MF-ABCDE-12345"])
+    web.copy_text_to_clipboard = real
+    api._friends_close()
+    check("closing the window says goodbye", mock.calls[-1][2] == {"status": "offline"})
+
+
+def test_activity(tmp: Path) -> None:
+    print("\nWhat you are doing\n")
+    api, _window = make_api(tmp)
+    api._set_account(account("u1", "Alice"))
+    log = tmp / "game.log"
+    log.write_text("", encoding="utf-8")
+    game = FakeGame(log)
+    check("no game is In launcher", api._friends_activity("u1") == Activity())
+    api._friends_launched(game, "u1", "1.21.4", "optimized", tmp, None)
+    check("a game that is not the current one is ignored", api._friends_activity("u1") == Activity())
+    api._game = game
+    check("a running game is shown", api._friends_activity("u1") == Activity("playing", "1.21.4", "optimized"))
+    log.write_text("[12:51:51] [Render thread/INFO]: Connecting to play.example.net, 25565\n", encoding="utf-8")
+    check("a server joined from inside the game is found", api._friends_activity("u1").host == "play.example.net")
+    check("a game started by another account is not shown", api._friends_activity("u2") == Activity())
+    game.running = False
+    check("closing the game is back to the launcher", api._friends_activity("u1") == Activity())
+    game.running = True
+    log.write_text("", encoding="utf-8")
+    api._friends_launched(game, "u1", "1.21.4", "vanilla", tmp, ("192.168.1.5", 25565))
+    payload = api._friends_activity("u1").to_payload(True)
+    check("a saved LAN server is never published", payload["kind"] == "multiplayer" and payload["host"] is None)
+    api._friends_launched(game, "u1", "", "pack:pack-gone", tmp, None)
+    check("a pack that vanished is still harmless", api._friends_activity("u1") == Activity("playing", "", "modpack"))
+    api._friends_launched(game, "u1", "1.21.4", "instance:" + "a" * 32, tmp, None)
+    check("a broken instance never breaks Play", api._friends_activity("u1") == Activity())
+    api._friends_close()
+
+
+def test_join(tmp: Path, mock: MockService) -> None:
+    print("\nJoining\n")
+    for folder in ("1.21.4", "1.20.1"):
+        path = tmp / "versions" / folder
+        path.mkdir(parents=True)
+        (path / f"{folder}.json").write_text(json.dumps({"id": folder}), encoding="utf-8")
+        (path / f"{folder}.jar").write_bytes(b"jar")
+    api, _window = make_api(tmp)
+    api._set_account(account("u3", "Cat"))
+    api.friends_set_enabled("u3", True)
+    wait_for(lambda: api.friends_open()["state"]["connected"])
+
+    def friend(**activity) -> None:
+        mock.lists[mock.known[-1]] = {"friends": [{"id": BOB, "name": "Bob", "status": "online", "activity": {
+            "kind": "multiplayer", "version": "1.21.4", "loader": "vanilla", "host": "mc.example.org", "port": 25570,
+            **activity}}]}
+        api.friends_unblock("u3", BOB)  # Any action refreshes the list.
+
+    friend()
+    plan = api.friends_join_plan("u3", BOB, "1.21.4", "vanilla")
+    check("a matching version is exact", plan["ok"] and plan["exact"] and plan["join"] == {"host": "mc.example.org", "port": 25570}, repr(plan))
+    plan = api.friends_join_plan("u3", BOB, "1.20.1", "vanilla")
+    check("a mismatch offers the installed match", not plan["exact"] and plan["options"][0]["version"] == "1.21.4"
+          and plan["options"][0]["installed"], repr(plan))
+    friend(version="1.19.4", loader="optimized")
+    plan = api.friends_join_plan("u3", BOB, "1.21.4", "vanilla")
+    check("a missing version is marked as an install", [o["installed"] for o in plan["options"]] == [False], repr(plan))
+    friend(version="1.19.4", loader="fabric")
+    check("a selected but uninstalled match needs no question",
+          api.friends_join_plan("u3", BOB, "1.19.4", "fabric")["exact"])
+    for label, bad in (("hidden", {"host": None}), ("private", {"host": "10.0.0.5"}), ("hostile", {"host": "--demo"}),
+                       ("bad port", {"port": 0}), ("single-player", {"kind": "singleplayer"})):
+        friend(**bad)
+        check(f"a {label} server cannot be joined", "can join any more" in api.friends_join_plan("u3", BOB, "1.21.4", "vanilla").get("error", ""))
+    friend()
+    for args in ((None, None, None, None), ("u3", "x", "1.21.4", "vanilla"), ("u1", BOB, "1.21.4", "vanilla"),
+                 ("u3", BOB, {}, [])):
+        result = api.friends_join_plan(*args)
+        check(f"odd arguments {str(args)[:30]} are handled", result.get("ok") is False or not result["exact"])
+    api._game = FakeGame(tmp / "game.log")
+    check("a running game refuses the join", "already running" in api.friends_join_plan("u3", BOB, "1.21.4", "vanilla")["error"])
+    check("and play() itself refuses too", "already running" in api.play(
+        "1.21.4", "vanilla", 2048, {"host": "mc.example.org", "port": 25570})["error"])
+    api._friends_close()
+
+
+def test_wiring() -> None:
+    print("\nWiring\n")
+    page = ROOT / "gui_web" / "web"
+    index = (page / "index.html").read_text(encoding="utf-8")
+    script = (page / "friends.js").read_text(encoding="utf-8")
+    check("the page loads the tab after its helpers", 0 < index.find('src="extra.js"') < index.find('src="friends.js"')
+          and 'href="friends.css"' in index)
+    used = set(re.findall(r"[\"'.](friends_[a-z_]+)", script))
+    missing = [name for name in used if not callable(getattr(web.Api, name, None))]
+    check("every bridge call exists", len(used) >= 13 and not missing, repr(missing))
+    check("friend text is never parsed as HTML", not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", script))
+    log = (Path(_APPDATA.name) / "MaestroLauncher" / "launcher.log").read_text(encoding="utf-8")
+    check("the launcher log holds no server, code, secret or friend id", log and not re.search(
+        r"example\.(net|org)|MF-|mfs_|ABCDE12345|" + BOB, log), log[-300:])
+    check("Play still launches through core.launch", web.launch is launch)
+
+
+def main() -> int:
+    mock = MockService()
+    os.environ["MAESTRO_FRIENDS_URL"] = mock.url
+    try:
+        with tempfile.TemporaryDirectory(prefix="maestro-gui-friends-", ignore_cleanup_errors=True) as name:
+            for part in ("a", "b", "c"):
+                (Path(name) / part).mkdir()
+            test_accounts_and_actions(Path(name) / "a", mock)
+            test_activity(Path(name) / "b")
+            test_join(Path(name) / "c", mock)
+            os.environ.pop("MAESTRO_FRIENDS_URL")
+            test_unset(Path(name) / "a")
+        test_wiring()
+    finally:
+        mock.close()
+        logging.shutdown()
+    print(f"\n{_passed} passed, {_failed} failed")
+    print("FAILED" if _failed else "PASSED")
+    return 1 if _failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

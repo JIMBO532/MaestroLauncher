@@ -32,6 +32,13 @@ class Fixture:
         self._instances = []
         self._preferences = {}
         self._shown = True
+        self._friends = {
+            "configured": True, "account": {"uuid": "alpha", "name": "Alpha"}, "enabled": False, "mode": "auto",
+            "shareServer": False, "status": "offline", "code": "", "connected": False, "message": "",
+            "friends": [], "requests": [], "sent": [], "blocked": [],
+        }
+        self._friend_calls = []
+        self._exact = False
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
         self._window.evaluate_js(f"window.__maestro.{channel}.{event}({json.dumps(payload)})")
@@ -136,6 +143,55 @@ class Fixture:
     def servers_ping(self) -> dict:
         return self._send("serverList", "onPing", {"results": {"local": {"online": True}}})
 
+    def _friends_change(self, *call, **changes) -> dict:
+        self._friend_calls.append(call)
+        self._friends = {**self._friends, **changes}
+        self._send("friends", "onState", self._friends)
+        return {"ok": True, "state": self._friends}
+
+    def friends_open(self) -> dict:
+        return {"ok": True, "state": self._friends}
+
+    def friends_set_enabled(self, uuid: str, enabled: bool) -> dict:
+        hostile = '<img src=x onerror="window.pwned=1">'
+        return self._friends_change(
+            "enabled", uuid, enabled, enabled=enabled, connected=True, status="online", code="MF-ABCDE-12345",
+            friends=[
+                {"id": "b", "name": "Bob", "status": "online", "joinable": True, "kind": "multiplayer",
+                 "activity": "Playing on a-really-long-server-name.play.example.net:25570 · 1.20.1 (Fabric)"},
+                {"id": "c", "name": hostile, "status": "away", "joinable": False, "kind": "singleplayer",
+                 "activity": "Playing single-player " + hostile},
+                {"id": "d", "name": "Dee", "status": "offline", "joinable": False, "kind": "", "activity": ""},
+            ],
+            requests=[{"id": "e", "name": hostile}],
+        )
+
+    def friends_set_mode(self, uuid: str, mode: str) -> dict:
+        return self._friends_change("mode", uuid, mode, mode=mode)
+
+    def friends_set_share(self, uuid: str, share: bool) -> dict:
+        return self._friends_change("share", uuid, share, shareServer=share)
+
+    def friends_add(self, uuid: str, code: str) -> dict:
+        if code == "bad":
+            return {"ok": False, "error": "That isn't a friend code."}
+        return self._friends_change("add", uuid, code, sent=[{"id": "f", "name": "Fay"}])
+
+    def friends_respond(self, uuid: str, friend_id: str, accept: bool) -> dict:
+        return self._friends_change("respond", uuid, friend_id, accept, requests=[])
+
+    def friends_block(self, uuid: str, friend_id: str, name: str) -> dict:
+        return self._friends_change("block", uuid, friend_id, name, blocked=[{"id": friend_id, "name": "Blocked"}])
+
+    def friends_join_plan(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
+        self._friend_calls.append(("plan", uuid, friend_id, version, variant))
+        return {
+            "ok": True, "name": "Bob", "exact": self._exact, "message": "Your friend is playing Fabric 1.20.1.",
+            "join": {"host": "play.example.net", "port": 25565},
+            "options": [{"version": "1.20.1", "variant": "fabric", "label": "Fabric 1.20.1", "installed": self._exact},
+                        {"version": "1.20.1", "variant": "pack:pack-example", "label": "Example", "installed": True}],
+        }
+
     def play(self, version: str, variant: str, memory: int, join: dict, accept: bool) -> dict:
         self._plays.append((version, variant, memory, join, accept))
         if accept:
@@ -144,6 +200,66 @@ class Fixture:
             "checks": [{"status": "warn", "title": "RAM", "detail": "Fixture"}],
             "blocked": False, "request": {"version": version, "variant": variant, "join": join},
         })
+
+
+def friends_scenario(api: Fixture, js, expect) -> None:
+    """The Friends tab: off by default, untrusted names, privacy choices, Join."""
+    js("press('friends-toggle')")
+    expect("Friends is off until turned on", "el('friends-enable').offsetWidth && !el('friends-mode').offsetWidth")
+    expect("rail fits seven items", "document.querySelector('.rail').getBoundingClientRect().top > rect('account-toggle').bottom"
+           " && document.querySelector('.rail').getBoundingClientRect().bottom < innerHeight")
+    js("press('friends-enable')")
+    expect("friends listed", "el('friends-list').querySelectorAll('.x-item').length === 3")
+    expect("every status has a word", "['Online','Away','Offline'].every(w => el('friends-list').innerText.includes(w))")
+    expect("friend text is never markup", "!window.pwned && !el('friends-panel').querySelector('img')"
+           " && el('friends-list').innerText.includes('<img')")
+    expect("only a shared server can be joined", "Array.from(el('friends-list').querySelectorAll('button'))"
+           ".filter(b => b.textContent === 'Join').length === 1")
+    expect("long activity never scrolls sideways", "(v => v.scrollWidth === v.clientWidth)(el('friends-list').parentNode)"
+           " && Array.from(el('friends-list').querySelectorAll('button')).every(b => "
+           "b.getBoundingClientRect().right < rect('friends-panel').right)")
+    expect("requests raise the badge", "!el('friends-badge').hidden && el('friends-toggle').getAttribute('aria-label').includes('1 new')")
+    js("el('friends-list').querySelector('[data-id=d] button').focus()")
+    js("__maestro.friends.onState({...%s, friends:[{id:'d',name:'Dee',status:'online',activity:'In launcher'}]})"
+       % json.dumps(api._friends))
+    expect("a refresh keeps keyboard focus", "document.activeElement.closest('[data-id=d]')")
+    js("btn('friends-panel','Accept').click()")
+    expect("request accepted", "el('friends-badge').hidden && !el('friends-requests').offsetWidth")
+    js("el('friends-mode').value='hidden'; el('friends-mode').dispatchEvent(new Event('change'))")
+    expect("Appear offline is shown", "el('friends-panel').innerText.includes('Appearing offline')")
+    js("press('friends-tab-privacy')")
+    expect("server sharing starts off", "el('friends-share').getAttribute('aria-checked') === 'false'")
+    js("press('friends-share')")
+    expect("server sharing turns on", "el('friends-share').getAttribute('aria-checked') === 'true'")
+    js("press('friends-tab-add'); el('friends-input').value='bad'; press('friends-send')")
+    expect("a bad code is explained and kept", "el('friends-panel').innerText.includes(\"isn't a friend code\") && el('friends-input').value === 'bad'")
+    js("el('friends-input').value='MF-FGHJK-67890'; press('friends-send')")
+    expect("request sent", "el('friends-sent').innerText.includes('Fay') && el('friends-input').value === ''")
+    js("el('friends-input').value='half typed'; __maestro.friends.onState({...%s, message:\"Can't reach it\"})" % json.dumps(api._friends))
+    expect("typing survives a refresh", "el('friends-input').value === 'half typed' && el('friends-panel').innerText.includes(\"Can't reach\")")
+    plays = len(api._plays)
+    js("press('friends-tab-friends'); btn('friends-panel','Join').click()")
+    expect("a mismatch asks first", "btn('friends-panel','Install Fabric 1.20.1 and join') && btn('friends-panel','Join with Example')")
+    if len(api._plays) != plays:
+        raise AssertionError("A mismatched version was launched without asking")
+    expect("join view stays inside the panel", "Array.from(el('friends-join-options').children).every(b => "
+           "b.getBoundingClientRect().right <= rect('friends-panel').right)")
+    js("btn('friends-panel','Cancel').click()")
+    expect("cancelling goes back", "el('friends-list').offsetWidth && !el('friends-join-options').offsetWidth")
+    api._exact = True
+    js("btn('friends-panel','Join').click()")
+    expect("a match goes straight to pre-flight", "el('friends-panel').hidden && !el('preflight').hidden")
+    if api._plays[-1][:2] + api._plays[-1][3:] != ("1.20.1", "fabric", {"host": "play.example.net", "port": 25565}, False):
+        raise AssertionError(f"Wrong Join: {api._plays[-1]}")
+    js("esc()")
+    js("press('friends-toggle')")
+    js("__maestro.friends.onState({...%s, account:{uuid:'beta',name:'Beta'}, enabled:false, friends:[]})" % json.dumps(api._friends))
+    expect("another account starts clean", "el('friends-enable').offsetWidth && el('friends-input').value === ''"
+           " && !el('friends-panel').innerText.includes('Bob')")
+    if any(call[1] != "alpha" for call in api._friend_calls):
+        raise AssertionError(f"A call named the wrong account: {api._friend_calls}")
+    js("esc()")
+    expect("friends Escape", "el('friends-panel').hidden && document.activeElement.id === 'friends-toggle'")
 
 
 def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
@@ -252,6 +368,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
                 or api._plays[-1][3] != {"host": "example.invalid", "port": 25577}):
             raise AssertionError("Instance RAM fix lost the Join selection")
         js("esc()")
+        friends_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")
         expect("theme saved", "document.documentElement.dataset.theme === 'slate' && localStorage.getItem('maestro.theme') === 'slate'")
         js("press('motion-toggle')")

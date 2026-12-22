@@ -1,0 +1,343 @@
+/* Friends: who is online, and joining them. Everything shown comes from other
+   people's launchers, so it only ever reaches the page as text (ui.h). */
+(function () {
+  "use strict";
+  var ui = window.MaestroPanels;
+  var h = ui.h;
+  var STATUS_LABELS = { online: "Online", away: "Away", offline: "Offline" };
+  var state = null;
+  var shown = "";
+  var view = "friends";
+  var plan = null;
+  var working = false;
+  var pushes = 0;
+
+  function api() {
+    var bridge = ui.api();
+    return bridge && bridge.friends_open ? bridge : null;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function button(text, onclick, extra) {
+    return h("button", { type: "button", class: "x-button" + (extra ? " " + extra : ""), text: text, onclick: onclick });
+  }
+  function say(text, tone) { ui.setMessage(note, text, tone); }
+
+  /* ------------------------------------------------------------- structure */
+
+  var subtitle = h("div", { class: "x-panel__subtitle" });
+  var note = h("div", { class: "x-note", role: "status", hidden: true });
+  var problem = h("div", { class: "x-note", role: "status", "data-tone": "warn", hidden: true });
+  var tabs = h("div", { class: "i-tabs", role: "group", "aria-label": "Friends sections" });
+  var tabButtons = {};
+  [["friends", "Friends"], ["add", "Add"], ["privacy", "Privacy"]].forEach(function (item) {
+    tabButtons[item[0]] = h("button", {
+      type: "button", class: "x-button", id: "friends-tab-" + item[0], text: item[1],
+      onclick: function () { say(""); show(item[0]); }
+    });
+    tabs.appendChild(tabButtons[item[0]]);
+  });
+
+  // The controls stay in place while the lists around them refresh, so typing
+  // or an open menu is never interrupted by a friend coming online.
+  var mode = h("select", { id: "friends-mode", class: "x-select" }, [
+    h("option", { value: "auto", text: "Automatic (Away after 10 minutes)" }),
+    h("option", { value: "online", text: "Online" }),
+    h("option", { value: "away", text: "Away" }),
+    h("option", { value: "hidden", text: "Appear offline" })
+  ]);
+  mode.addEventListener("change", function () { choose("friends_set_mode", mode.value); });
+  var requests = h("div", { class: "f-group", id: "friends-requests" });
+  var list = h("div", { class: "f-group", id: "friends-list" });
+  var friendsView = h("div", { class: "x-scroll i-body" }, [
+    h("label", { class: "i-field" }, [h("span", { class: "x-label", text: "Your status" }), mode]),
+    requests, list
+  ]);
+
+  var code = h("output", { class: "f-code", id: "friends-code" });
+  var copy = button("Copy", function () {
+    api().friends_copy_code().then(function (r) {
+      say(r && r.ok ? "Code copied. Send it to a friend." : (r && r.error) || "Couldn't copy the code.", r && r.ok ? "ok" : "error");
+    });
+  });
+  var input = h("input", {
+    id: "friends-input", class: "x-input", type: "text", maxlength: "32", autocomplete: "off",
+    spellcheck: "false", placeholder: "MF-ABCDE-12345"
+  });
+  input.addEventListener("keydown", function (event) { if (event.key === "Enter") add(); });
+  var send = button("Send request", add, "x-button--strong");
+  send.id = "friends-send";
+  var sent = h("div", { class: "f-group", id: "friends-sent" });
+  var addView = h("div", { class: "x-scroll i-body" }, [
+    h("div", { class: "i-field" }, [
+      h("span", { class: "x-label", text: "Your friend code" }),
+      h("div", { class: "x-row" }, [code, copy])
+    ]),
+    h("div", { class: "x-hint", text: "Only give it to people you know. They still need your OK to become a friend." }),
+    h("label", { class: "i-field" }, [h("span", { class: "x-label", text: "Add a friend by their code" }), input]),
+    h("div", { class: "x-row x-row--end" }, [send]),
+    sent
+  ]);
+
+  var share = h("button", {
+    id: "friends-share", class: "x-switch-row", type: "button", role: "switch", "aria-checked": "false",
+    onclick: function () { choose("friends_set_share", share.getAttribute("aria-checked") !== "true"); }
+  }, [h("span", { text: "Share current server with friends" }), h("span", { class: "x-switch", "aria-hidden": "true" })]);
+  var blocked = h("div", { class: "f-group", id: "friends-blocked" });
+  var privacyView = h("div", { class: "x-scroll i-body" }, [
+    share,
+    h("div", { class: "x-hint", text: "Lets friends see and join the server you're on. If a server runs at someone's home, its address can show where they connect from. Addresses on your own network and single-player worlds are never shared." }),
+    blocked,
+    h("div", { class: "i-block" }, [
+      h("div", { class: "x-row i-row" }, [
+        button("New friend code", function () { run("friends_new_code", [], "You have a new friend code."); }),
+        button("Turn off Friends", function () { run("friends_set_enabled", [false], "Friends is off."); }),
+        button("Delete my friends data", function () { run("friends_delete", [], "Your friends data was deleted."); })
+      ])
+    ])
+  ]);
+
+  var joinText = h("p", { class: "f-text" });
+  var joinOptions = h("div", { class: "i-form", id: "friends-join-options" });
+  var joinView = h("div", { class: "x-scroll i-body" }, [
+    joinText, joinOptions, h("div", { class: "x-row x-row--end" }, [button("Cancel", function () { show("friends"); })])
+  ]);
+
+  var introText = h("p", { class: "f-text" });
+  var turnOn = button("Turn on Friends", function () { run("friends_set_enabled", [true]); }, "x-button--strong");
+  turnOn.id = "friends-enable";
+  var reset = button("Delete my friends data", function () { run("friends_delete", [], "Your friends data was deleted."); });
+  var introView = h("div", { class: "x-scroll i-body" }, [introText, h("div", { class: "x-row i-row" }, [turnOn, reset])]);
+
+  var views = { intro: introView, friends: friendsView, add: addView, privacy: privacyView, join: joinView };
+  var toggle = ui.railItem("friends-toggle", "Friends", "friends", "friends-panel");
+  var badge = h("span", { class: "rail__item-badge", id: "friends-badge", hidden: true });
+  toggle.appendChild(badge);
+  var panel = h("section", { class: "x-panel i-panel", id: "friends-panel", hidden: true, "aria-label": "Friends" }, [
+    h("div", { class: "x-panel__header" }, [
+      h("div", { class: "x-panel__heading" }, [h("div", { class: "x-panel__title", text: "Friends" }), subtitle])
+    ]),
+    tabs, problem, note, introView, friendsView, addView, privacyView, joinView
+  ]);
+
+  /* ------------------------------------------------------------- rendering */
+
+  function show(name) {
+    view = name;
+    if (name !== "join") plan = null;
+    var on = !!(state && state.enabled);
+    var current = on ? view : "intro";
+    Object.keys(views).forEach(function (key) { views[key].hidden = key !== current; });
+    tabs.hidden = !on;
+    Object.keys(tabButtons).forEach(function (key) {
+      var pressed = key === view || (view === "join" && key === "friends");
+      tabButtons[key].setAttribute("aria-pressed", pressed ? "true" : "false");
+    });
+  }
+
+  function person(who, meta, status, actions) {
+    return h("div", { class: "x-item", "data-id": who.id }, [
+      h("div", { class: "x-item__main" }, [
+        h("div", { class: "x-item__title" }, [
+          status ? h("span", { class: "x-dot", "data-state": status, "aria-hidden": "true" }) : null,
+          h("span", { class: "x-item__name", text: who.name, title: who.name })
+        ]),
+        meta ? h("div", { class: "x-item__meta", text: meta, title: meta }) : null
+      ]),
+      h("div", { class: "f-actions" }, actions)
+    ]);
+  }
+
+  function group(node, label, people, row) {
+    clear(node);
+    node.hidden = !people.length;
+    if (!people.length) return;
+    node.appendChild(h("div", { class: "x-label", text: label + " (" + people.length + ")" }));
+    people.forEach(function (who) { node.appendChild(row(who)); });
+  }
+
+  function friendRow(friend) {
+    var meta = STATUS_LABELS[friend.status] + (friend.activity ? " · " + friend.activity : "");
+    return person(friend, meta, friend.status, [
+      friend.joinable ? h("button", {
+        type: "button", class: "x-button x-button--primary x-button--small", text: "Join",
+        "aria-label": "Join " + friend.name, onclick: function () { join(friend); }
+      }) : null,
+      ui.iconButton("block", "Block " + friend.name, function () { run("friends_block", [friend.id, friend.name]); }),
+      ui.iconButton("trash", "Remove " + friend.name, function () { run("friends_remove", [friend.id, friend.name]); })
+    ]);
+  }
+
+  function render(next) {
+    var text = JSON.stringify(next);
+    if (text === shown) return;
+    var before = state && state.account && state.account.uuid;
+    shown = text;
+    state = next;
+    if (before !== (state.account && state.account.uuid)) {
+      // Another account: nothing typed or planned for the last one carries over.
+      input.value = "";
+      say("");
+      view = "friends";
+    }
+    subtitle.textContent = state.account ? state.account.name + (state.enabled ? " · " +
+      (state.mode === "hidden" ? "Appearing offline" : state.connected ? STATUS_LABELS[state.status] : "Not connected") : "") : "";
+    ui.setMessage(problem, state.message, "warn");
+    badge.hidden = !state.requests.length;
+    toggle.setAttribute("aria-label", "Friends" + (state.requests.length ? ", " + state.requests.length + " new requests" : ""));
+
+    introText.textContent = !state.configured
+      ? "Friends isn't available in this version of the launcher yet."
+      : !state.account
+        ? "Sign in at the top right to use Friends."
+        : "See when your friends are online and join their server. Friends see your player name, whether you're online, and which version you play. Your current server stays private unless you share it. Nothing is sent until you turn this on.";
+    turnOn.hidden = !state.configured || !state.account;
+    reset.hidden = turnOn.hidden || !state.message;
+
+    if (document.activeElement !== mode) mode.value = state.mode;
+    share.setAttribute("aria-checked", state.shareServer ? "true" : "false");
+    code.textContent = state.code || "Connecting…";
+    copy.disabled = !state.code;
+
+    // Keep the keyboard where it was when a list is rebuilt around it.
+    var focused = document.activeElement;
+    var row = focused && focused.closest ? focused.closest(".x-item[data-id]") : null;
+    var keep = row && panel.contains(row) ? [row.parentNode.id, row.getAttribute("data-id"), focused.getAttribute("aria-label")] : null;
+    group(requests, "Friend requests", state.requests, function (who) {
+      return person(who, "Name not verified", null, [
+        button("Accept", function () { run("friends_respond", [who.id, true]); }, "x-button--strong x-button--small"),
+        button("Decline", function () { run("friends_respond", [who.id, false]); }, "x-button--small"),
+        ui.iconButton("block", "Block " + who.name, function () { run("friends_block", [who.id, who.name]); })
+      ]);
+    });
+    group(list, "Friends", state.friends, friendRow);
+    if (!state.friends.length) {
+      list.hidden = false;
+      list.appendChild(h("div", { class: "x-empty", text: state.connected
+        ? "No friends yet. Open Add to share your code or enter a friend's."
+        : "Your friends show up here once the launcher connects." }));
+    }
+    group(sent, "Waiting for an answer", state.sent, function (who) {
+      return person(who, "", null, [button("Cancel", function () { run("friends_cancel", [who.id]); }, "x-button--small")]);
+    });
+    group(blocked, "Blocked", state.blocked, function (who) {
+      return person(who, "", null, [button("Unblock", function () { run("friends_unblock", [who.id]); }, "x-button--small")]);
+    });
+    if (keep) {
+      Array.from(document.getElementById(keep[0]).querySelectorAll("button")).some(function (node) {
+        if (node.closest(".x-item").getAttribute("data-id") !== keep[1] || node.getAttribute("aria-label") !== keep[2]) return false;
+        node.focus();
+        return true;
+      });
+    }
+    show(view);
+  }
+
+  /* --------------------------------------------------------------- actions */
+
+  // Python pushes every change, so an answer is only news when nothing was
+  // pushed while it was on its way.
+  function settle(seen, r) { if (seen === pushes) render(r.state); }
+
+  function syncControls() {
+    if (!state) return;
+    mode.value = state.mode;
+    share.setAttribute("aria-checked", state.shareServer ? "true" : "false");
+  }
+
+  // Privacy choices never wait behind another action.
+  function choose(name, value) {
+    var bridge = api();
+    var seen = pushes;
+    if (!bridge || !state || !state.account) { syncControls(); return; }
+    say("");
+    bridge[name](state.account.uuid, value).then(function (r) {
+      if (r && r.ok) settle(seen, r);
+      else say((r && r.error) || "Couldn't change that. Try again.", "error");
+      syncControls();
+    }, function () { say("Couldn't change that. Try again.", "error"); syncControls(); });
+  }
+
+  // One at a time, always for the account on screen when the button was pressed.
+  function run(name, args, done) {
+    var bridge = api();
+    if (!bridge) { say("This needs the launcher window, not a plain browser preview.", "error"); return Promise.resolve(null); }
+    if (working || !state || !state.account) return Promise.resolve(null);
+    working = true;
+    var seen = pushes;
+    panel.setAttribute("aria-busy", "true");
+    say("");
+    return bridge[name].apply(bridge, [state.account.uuid].concat(args)).then(function (r) {
+      if (r && r.ok) {
+        settle(seen, r);
+        if (done) say(done, "ok");
+      } else if (r && !r.cancelled) say(r.error || "That didn't work. Try again.", "error");
+      return r;
+    }, function () { say("That didn't work. Try again.", "error"); }).then(function (r) {
+      working = false;
+      panel.removeAttribute("aria-busy");
+      return r;
+    });
+  }
+
+  function add() {
+    if (!input.value.trim()) { input.focus(); return; }
+    send.disabled = true;
+    run("friends_add", [input.value]).then(function (r) {
+      send.disabled = false;
+      if (r && r.ok) { input.value = ""; say("Request sent. They show up once they accept.", "ok"); }
+    });
+  }
+
+  function join(friend) {
+    var bridge = api();
+    var selection = window.Maestro.selection() || {};
+    if (working || !bridge) return;
+    working = true;
+    say("");
+    bridge.friends_join_plan(state.account.uuid, friend.id, selection.version || "", selection.variant || "").then(function (r) {
+      working = false;
+      if (!r || !r.ok) { say((r && r.error) || "Couldn't join. Try again.", "error"); return; }
+      plan = r;
+      if (r.exact) start(r.options[0]);
+      else offer();
+    }, function () {
+      working = false;
+      say("Couldn't join. Try again.", "error");
+    });
+  }
+
+  function offer() {
+    joinText.textContent = "Joining " + plan.name + ". " + plan.message;
+    clear(joinOptions);
+    plan.options.forEach(function (option, index) {
+      var text = option.installed ? "Join with " + option.label : "Install " + option.label + " and join";
+      joinOptions.appendChild(button(text, function () { start(option); }, index ? "" : "x-button--primary"));
+    });
+    show("join");
+    var first = joinView.querySelector("button");
+    if (first) first.focus();
+  }
+
+  // The same path as Play and Servers' Join, pre-flight checklist included.
+  function start(option) {
+    var target = plan.join;
+    show("friends");
+    ui.close("friends");
+    window.Maestro.play({ version: option.version, variant: option.variant, join: target });
+  }
+
+  /* --------------------------------------------------------------- startup */
+
+  function load() {
+    var bridge = api();
+    if (!bridge) return;
+    var seen = pushes;
+    bridge.friends_open().then(function (r) { if (r && r.ok) settle(seen, r); });
+  }
+
+  ui.register("friends", toggle, panel, load);
+  show("friends");
+  window.__maestro.friends = { onState: function (next) { pushes += 1; render(next); } };
+  if (api()) load();
+  else window.addEventListener("pywebviewready", load);
+})();

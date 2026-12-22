@@ -80,6 +80,7 @@ from core.launch import LaunchError
 from core.mods import ModError
 from gui_web import dialogs
 from gui_web.api_extra import ExtraApi
+from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
 
 
@@ -660,7 +661,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     return versions, warning
 
 
-class Api(ExtraApi, InstanceApi):
+class Api(ExtraApi, InstanceApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled
@@ -731,6 +732,7 @@ class Api(ExtraApi, InstanceApi):
         # Exact redaction for launches and skin requests, including after a
         # switch or renewal. Never persist this set or send it to the page.
         self._session_tokens: set[str] = set()
+        self._friends_init()
 
     def bind(self, window: "webview.Window") -> None:
         self._window = window
@@ -1164,6 +1166,7 @@ class Api(ExtraApi, InstanceApi):
         if account is None or self._account is None or account.uuid != self._account.uuid:
             self._pending_skin = None
         self._account = account
+        self._friends.set_account(account.uuid if account else None, account.username if account else "")
         self._account_obtained = time.monotonic() if account and account.access_token else None
         if account and account.access_token and account.access_token != OFFLINE_ACCESS_TOKEN:
             self._session_tokens.add(account.access_token)
@@ -1529,13 +1532,15 @@ class Api(ExtraApi, InstanceApi):
         pre-flight check runs first; warnings stop the launch unless
         ``accept_warnings`` (the checklist's "Launch anyway"), blockers always.
         """
+        # Only whether it is a Join: the address may be a friend's, and this log
+        # goes into support bundles.
         # This entry is logged unconditionally, before any of the checks
         # below, so a press that produces no visible result at all still
         # proves the call reached Python and shows exactly which check (if
         # any) turned it away.
         LOG.info(
             "play() called: version=%r variant=%r memory_mb=%r join=%r accept_warnings=%r",
-            version, variant, memory_mb, join, accept_warnings,
+            version, variant, memory_mb, join is not None, accept_warnings,
         )
         if not _known_variant(variant):
             LOG.warning("play() refused: unknown variant %r.", variant)
@@ -1713,7 +1718,7 @@ class Api(ExtraApi, InstanceApi):
     ) -> None:
         LOG.info(
             "Play worker started: version=%s variant=%s memory_mb=%s join=%s",
-            version, variant, memory_mb, join,
+            version, variant, memory_mb, join is not None,
         )
         account = self._account
         directory = self._directory
@@ -1811,7 +1816,7 @@ class Api(ExtraApi, InstanceApi):
                 directory,
                 game_directory,
                 memory_mb,
-                join,
+                join is not None,
             )
             # Record before launch, since even a failed launch can write logs.
             if account.access_token and account.access_token != OFFLINE_ACCESS_TOKEN:
@@ -1844,6 +1849,7 @@ class Api(ExtraApi, InstanceApi):
             self._failed(f"Could not start the game: {exc}")
             return
 
+        self._friends_launched(game, account.uuid, version, variant, directory, join)
         with self._busy_lock:
             self._game = game
             self._running_instance = game_directory
@@ -3507,6 +3513,7 @@ def create_window() -> "webview.Window":
         js_api=api,
     )
     api.bind(window)
+    window.events.closed += api._friends_close
     _register_content_dropzone(window, api)
     return window
 

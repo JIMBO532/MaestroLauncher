@@ -56,7 +56,7 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          foreach ($suite in 'update','integration','instances') {
+          foreach ($suite in 'update','integration','instances','friends','gui_friends','presence_worker') {
             python -B "scripts/test_$suite.py"
             if ($LASTEXITCODE) { throw "$suite failed" }
           }

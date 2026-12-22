@@ -286,13 +286,15 @@ class LogFollower:
         self._path = Path(path)
         self._offset = 0
         self._partial = b""
+        # The heartbeat and a friend action can both ask at once.
+        self._lock = threading.Lock()
         self.kind = MULTIPLAYER if join else PLAYING
         self.server: Optional[tuple[str, int]] = join
 
     def poll(self) -> None:
         """Read whatever is new. A missing or locked log changes nothing."""
         try:
-            with self._path.open("rb") as handle:
+            with self._lock, self._path.open("rb") as handle:
                 handle.seek(self._offset)
                 while chunk := handle.read(_LOG_CHUNK):
                     self._offset += len(chunk)
@@ -936,6 +938,8 @@ class FriendsService:
 
     def _failed(self, session: _Session, message: str) -> None:
         """Call with _cond held."""
+        if self._session is not session or not session.profile.enabled:
+            return  # Switched or turned off meanwhile; nobody is waiting for it.
         session.failures += 1
         session.error = message
         session.last_try = self._clock()

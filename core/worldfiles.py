@@ -45,6 +45,7 @@ class Archive:
     created: int
     size: int
     worlds: tuple[tuple[str, str, str], ...]  # folder, name, version
+    origin: bytes = b""  # the saves folder it came from; empty in backups made before this was written down
 
 
 def roots(source: Source) -> dict[str, Path]:
@@ -207,7 +208,7 @@ def list_archives(game: Path) -> list[Archive]:
             continue
         try:
             with zipfile.ZipFile(checked_path(game, path)) as archive, tempfile.TemporaryDirectory(prefix="maestro-level-") as temp:
-                inside = []
+                inside, origin = [], archive.comment
                 for world in _entries(archive):
                     info = archive.getinfo(f"{world}/level.dat")
                     level = Path(temp) / "level.dat"
@@ -216,7 +217,7 @@ def list_archives(game: Path) -> list[Archive]:
                     inside.append((world, name, version))
             created = int(datetime.strptime(match[1], "%Y%m%d-%H%M%S").timestamp())
             if inside:
-                found.append(Archive(path.name, created, path.stat().st_size, tuple(inside)))
+                found.append(Archive(path.name, created, path.stat().st_size, tuple(inside), origin))
         except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
             continue
     return found

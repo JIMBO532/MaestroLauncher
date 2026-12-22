@@ -145,6 +145,8 @@ def save(
                 for i, file in enumerate(files):
                     report("Backing up worlds…", i, len(files) + 1)
                     archive.write(file.path, file.name)
+                # Two instances can each have a "New World": storage.py must not count them as one.
+                archive.comment = saves.relative_to(game).as_posix().encode("utf-8", "replace")[:1000]
             report("Verifying world backup…", len(files), len(files) + 1)
             with zipfile.ZipFile(partial) as archive:
                 if archive.testzip() is not None:

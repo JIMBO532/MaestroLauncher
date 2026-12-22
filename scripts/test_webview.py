@@ -29,6 +29,9 @@ from gui_web import placement  # noqa: E402
 WEB = ROOT / "gui_web" / "web"
 
 
+PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+
+
 class Fixture:
     """Deliberately sends completion events before returning job acceptance."""
 
@@ -49,6 +52,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
+        self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []
         self._steps, self._world_actions, self._running = [], [], False
         self._worlds = [
@@ -165,6 +169,22 @@ class Fixture:
         self._world_actions.append((action, root, folder, backup, copy))
         ok = action != "duplicate"
         return self._send("worlds", "onComplete", {"version": version, "variant": variant, "ok": ok, "message": "Done here", "error": "Full disk"})
+
+    def screenshots_list(self, offset: int = 0) -> dict:
+        names = [f"s{n}.png" for n in range(3)]
+        shots = [{"place": "shared", "name": name, "taken": 1700000000, "where": "<b>Valley</b>"} for name in names if name not in self._shots_gone]
+        self._send("screenshots", "onList", {"offset": offset, "total": len(shots), "shots": shots})
+        for shot in shots:
+            self._send("screenshots", "onThumb", {**shot, "image": None if shot["name"] == "s2.png" else PIXEL})
+        return {"ok": True}
+
+    def screenshot_do(self, action: str, place: str, name: str) -> dict:
+        self._shot_calls.append((action, name))
+        if action == "delete":
+            self._shots_gone.append(name)
+        if action == "copy":
+            return {"ok": False, "error": "Clipboard busy"}
+        return {"ok": True, "image": PIXEL}
 
     def storage_scan(self, keep: int, version: str) -> dict:
         self._scans.append((keep, version))
@@ -667,6 +687,29 @@ def storage_scenario(api: Fixture, js, expect) -> None:
     js("document.querySelector('[data-section=appearance]').click(); esc()")
 
 
+def screenshots_scenario(api: Fixture, js, expect) -> None:
+    js("esc(); press('instances-toggle')")
+    expect("instances for screenshots", "el('instance-tab-screenshots')")
+    js("press('instance-tab-screenshots')")
+    expect("small pictures", "document.querySelectorAll('.g-tile img').length === 2 && document.querySelectorAll('.g-tile')[2].innerText === 'Damaged'")
+    js("document.querySelectorAll('.g-tile')[1].click()")
+    expect("the viewer opens", "!el('viewer').hidden && !el('viewer-image').hidden && el('viewer-title').textContent.includes('<b>Valley</b>')"
+           " && !el('viewer-previous').disabled && document.activeElement.id === 'viewer-close'")
+    js("press('viewer-copy')")
+    expect("a failed copy is said", "el('viewer-note').textContent === 'Clipboard busy'")
+    js("key('ArrowLeft')")
+    expect("arrow keys", "el('viewer-previous').disabled && el('viewer-note').textContent === ''")
+    js("press('viewer-delete')")
+    expect("delete asks", "el('viewer-delete').textContent === 'Press again to delete'")
+    js("press('viewer-delete')")
+    expect("deleted and on to the next", "document.querySelectorAll('.g-tile').length === 2 && !el('viewer').hidden && el('viewer-note').textContent.includes('Recycle Bin')")
+    js("esc()")
+    expect("Escape closes only the viewer", "el('viewer').hidden && !el('instances-panel').hidden")
+    if api._shots_gone != ["s0.png"]:
+        raise AssertionError(f"Wrong screenshots deleted: {api._shots_gone}")
+    js("esc()")
+
+
 def pack_scenario(api: Fixture, js, expect) -> None:
     js("esc(); Maestro.selectInstance({variant:'pack:pack-example', version:'1.20.1'}); press('instances-toggle')")
     expect("a modpack can be updated", "el('instance-pack-update')")
@@ -956,6 +999,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         undo_scenario(api, js, expect)
         worlds_scenario(api, js, expect)
         storage_scenario(api, js, expect)
+        screenshots_scenario(api, js, expect)
         pack_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)

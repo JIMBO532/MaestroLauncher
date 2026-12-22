@@ -2035,7 +2035,8 @@
     if (event.key !== "Escape") return;
     // Equal z-index: the last visible dialog in the DOM is on top.
     // Consume this key before extra.js can close the panel underneath.
-    if (!supportDialog.hidden) supportDialog.hidden = true;
+    if (!document.getElementById("viewer").hidden) window.__maestro.screenshots.close();
+    else if (!supportDialog.hidden) supportDialog.hidden = true;
     else if (!badmodDialog.hidden) badmodDialog.hidden = true; // The search stays as it is.
     else if (!crashDialog.hidden) crashDialog.hidden = true;
     else if (!preflightDialog.hidden) closePreflight();

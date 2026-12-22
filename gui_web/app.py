@@ -90,6 +90,7 @@ from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
 from gui_web.api_mods import ModsApi
+from gui_web.api_screenshots import ScreenshotsApi
 from gui_web.api_storage import StorageApi
 from gui_web.api_worlds import WorldsApi
 
@@ -521,6 +522,7 @@ def _same_path(first: Path, second: Path) -> bool:
 # pasting a path nobody can open. Own WinDLL handles, so the argtypes set here
 # cannot leak into the shared ctypes.windll objects other code uses.
 
+CF_DIB = 8
 CF_UNICODETEXT = 13
 CF_HDROP = 15
 _GMEM_MOVEABLE = 0x0002
@@ -595,6 +597,19 @@ def copy_file_to_clipboard(path: Path) -> bool:
         return _clipboard_set(items)
     except Exception:  # noqa: BLE001 -- a clipboard failure has a fallback
         LOG.exception("Putting %s on the clipboard failed", path)
+        return False
+
+
+def copy_image_to_clipboard(bitmap: bytes, png: bytes) -> bool:
+    """A picture, as the bitmap every program takes and the PNG that chat programs prefer."""
+    items = [(CF_DIB, bitmap)]
+    png_format = ctypes.WinDLL("user32").RegisterClipboardFormatW("PNG")
+    if png_format:
+        items.append((png_format, png))
+    try:
+        return _clipboard_set(items)
+    except Exception:  # noqa: BLE001 -- reported to the user by the caller
+        LOG.exception("Putting a picture on the clipboard failed")
         return False
 
 
@@ -746,7 +761,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     return versions, warning
 
 
-class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, FriendsApi):
+class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled

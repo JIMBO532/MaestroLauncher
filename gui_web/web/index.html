@@ -390,6 +390,20 @@
     </div>
   </div>
 
+  <!-- One screenshot, as large as fits. screenshots.js -->
+  <div class="report viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
+    <img class="viewer__image" id="viewer-image" alt="The screenshot" draggable="false" hidden>
+    <div class="viewer__bar">
+      <button class="x-button x-button--small" id="viewer-previous" type="button">Previous</button>
+      <button class="x-button x-button--small" id="viewer-next" type="button">Next</button>
+      <span class="viewer__text"><span id="viewer-title"></span> <span id="viewer-note" role="status"></span></span>
+      <button class="x-button x-button--small" id="viewer-copy" type="button">Copy</button>
+      <button class="x-button x-button--small" id="viewer-folder" type="button">Open folder</button>
+      <button class="x-button x-button--small x-button--danger" id="viewer-delete" type="button">Delete</button>
+      <button class="x-button x-button--small x-button--primary" id="viewer-close" type="button">Close</button>
+    </div>
+  </div>
+
   <!-- Copy logs finished: where the file went, and how to find it. -->
   <div class="report" id="support" role="dialog" aria-modal="true" aria-labelledby="support-title" hidden>
     <div class="report__card">
@@ -546,6 +560,7 @@
 <script src="badmod.js"></script>
 <script src="extra.js"></script>
 <script src="worlds.js"></script>
+<script src="screenshots.js"></script>
 <script src="storage.js"></script>
 <script src="instances.js"></script>
 <script src="friends.js"></script>

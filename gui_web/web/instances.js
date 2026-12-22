@@ -56,7 +56,7 @@
       ]), add
     ]), tabs, note, body
   ]);
-  var views = {manage: "Manage", worlds: "Worlds", launch: "Launch", packs: "Packs", recent: "Recent"};
+  var views = {manage: "Manage", worlds: "Worlds", launch: "Launch", packs: "Packs", screenshots: "Screenshots", recent: "Recent"};
   Object.keys(views).forEach(function (name) {
     tabs.appendChild(button("instance-tab-" + name, views[name], function () { show(name); }));
   });
@@ -88,7 +88,8 @@
     if (view === "pack") renderPackUpdate();
     else if (view === "delete") renderDelete();
     else if (editing) renderForm();
-    else if (view === "worlds") renderWorlds();
+    else if (view === "worlds") renderElsewhere(window.MaestroWorlds);
+    else if (view === "screenshots") renderElsewhere(window.MaestroScreenshots);
     else if (view === "launch") renderLaunch();
     else if (view === "packs") renderPacks();
     else if (view === "recent") renderRecent();
@@ -162,11 +163,12 @@
     if (snapshot.running) message("Close Minecraft before copying or changing files.", "warn");
   }
 
-  function renderWorlds() {
+  function renderElsewhere(owner) {
     var shown = snapshot;
-    window.MaestroWorlds.open({
+    var name = view;
+    owner.open({
       body: body, selection: snapshot, message: message, fail: fail,
-      isOpen: function () { return !panel.hidden && view === "worlds" && snapshot === shown; }
+      isOpen: function () { return !panel.hidden && view === name && snapshot === shown; }
     });
   }
 

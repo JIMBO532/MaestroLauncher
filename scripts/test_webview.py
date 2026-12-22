@@ -52,7 +52,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
-        self._options = {"tray": False, "discord": False}
+        self._options = {"tray": False, "snapshots": False, "discord": False}
         self._wanted = self._icon = None
         self._lookups = []
         self._shots_gone, self._shot_calls = [], []
@@ -108,7 +108,8 @@ class Fixture:
 
     def list_versions(self) -> dict:
         return self._send("versions", "onLoaded", {
-            "versions": [{"version": "1.21.1", "optimizedInstalled": True}],
+            "versions": [*([{"version": "24w14a", "snapshot": True}] if self._options["snapshots"] else []),
+                         {"version": "1.21.1", "optimizedInstalled": True}],
             "instances": self._instances,
             "packs": [{"icon": self._icon, "variant": "pack:pack-example", "label": "Example", "name": "Example",
                        "version": "1.20.1", "loader": "fabric"}],
@@ -770,6 +771,11 @@ def options_scenario(api: Fixture, js, expect) -> None:
         js(f"press('option-{name}')")
         expect(f"{name} turns on and keeps the keyboard", f"el('option-{name}').getAttribute('aria-checked') === 'true' && document.activeElement.id === 'option-{name}'"
                f" && getComputedStyle(el('option-{name}').querySelector('.settings-panel__switch')).backgroundColor === 'rgb(52, 199, 89)'")
+        if name == "snapshots":
+            js("press('version-toggle')")
+            expect("a snapshot has a badge", "document.querySelector('[data-version=\"24w14a\"] .version-menu__snapshot').offsetWidth"
+                   " && !document.querySelector('[data-version=\"1.21.1\"] .version-menu__snapshot')")
+            js("press('version-toggle'); el('settings-panel').hidden && press('settings-toggle')")
         js(f"press('option-{name}')")
         expect(f"{name} turns off", f"el('option-{name}').getAttribute('aria-checked') === 'false'")
     js("esc()")

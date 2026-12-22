@@ -302,6 +302,12 @@ def _write_setting(name: str, value: object) -> bool:
             return False
 
 
+def _known_snapshots() -> list[str]:
+    """The snapshots whose warning about worlds was read."""
+    saved = _read_settings().get("snapshotsKnown")
+    return [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
+
+
 def save_game_folder(directory: Path) -> None:
     """Remember ``directory`` as the game folder. Best-effort: failing to
     write this costs a restart's memory of the choice, nothing more."""
@@ -727,7 +733,7 @@ def _classify_installed(directory: Path) -> dict[str, dict[str, bool]]:
     return result
 
 
-def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
+def _ordered_versions(directory: Path, snapshots: bool = False) -> tuple[list[dict], Optional[str]]:
     """Every version the selector should list, installed ones first.
 
     Offline is survivable: what is already on disk still has something to
@@ -738,7 +744,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
 
     warning: Optional[str] = None
     try:
-        releases = installer.list_releases()
+        releases = installer.list_with_snapshots() if snapshots else installer.list_releases()
     except InstallError as exc:
         if not classified:
             raise
@@ -756,6 +762,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
             "fabricInstalled": classified.get(v, {}).get("fabric", False),
             "optimizedInstalled": classified.get(v, {}).get("optimized", False),
             "vanillaInstalled": classified.get(v, {}).get("vanilla", False),
+            "snapshot": installer.is_snapshot(v),
         }
         for v in order
     ]
@@ -1093,7 +1100,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         # which a migration may be about to write.
         migrated = self._run_migration(directory)
         try:
-            versions, warning = _ordered_versions(directory)
+            versions, warning = _ordered_versions(directory, self._option("snapshots"))
             packs = self._pack_entries(directory)
             named = [self._with_icon(item.entry(), item.directory) for item in instances.list_instances(directory)]
         except InstallError as exc:
@@ -1811,6 +1818,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         instance: Path,
         accept_warnings: bool,
         java: Optional[str] = None,
+        first: Optional[preflight.PreflightCheck] = None,
     ) -> bool:
         """Run the pre-flight checks. True to go on launching.
 
@@ -1827,6 +1835,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         except Exception:  # noqa: BLE001 -- the checks failing must not be what stops a launch
             LOG.exception("Pre-flight checks failed to run for %s", profile_id)
             return True
+        if first is not None:
+            result.checks.insert(0, first)
         LOG.info("Pre-flight for %s: %s", profile_id, preflight.summarize(result.checks))
         if result.status == preflight.OK:
             return True
@@ -1835,6 +1845,23 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             return True
         self._push("preflight", "onResult", {**result.to_dict(), "request": request})
         return False
+
+    @staticmethod
+    def _snapshot_warning(version: str, sources: Sequence[Path]) -> Optional[preflight.PreflightCheck]:
+        """Said once for each snapshot, and only when there is a world to lose."""
+        if not installer.is_snapshot(version) or version in _known_snapshots():
+            return None
+        if not any((world / "level.dat").is_file() for saves in sources if saves.is_dir() for world in saves.iterdir()):
+            return None
+        return preflight.PreflightCheck(
+            "snapshot", preflight.WARN, "This is a snapshot",
+            f"{version} is a test version. A world opened in it can break, and older versions can't open it "
+            "afterwards. Back up your worlds first: Instances > Worlds > Back up.",
+        )
+
+    @staticmethod
+    def _remember_snapshot(version: str) -> None:
+        _write_setting("snapshotsKnown", [*_known_snapshots(), version][-200:])
 
     def _play_worker(
         self,
@@ -1899,19 +1926,22 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
 
             # After the install, so the checks that read the installed version
             # (Java, integrity) see what is actually about to run.
+            sources = ([game_directory / "saves"] if _private_variant(variant)
+                       else backups.shared_saves(directory, game_directory))
+            snapshot = self._snapshot_warning(version, sources)
             if not self._preflight_passes(
-                request, directory, profile_id, check_variant, memory_mb, game_directory, accept_warnings, java
+                request, directory, profile_id, check_variant, memory_mb, game_directory, accept_warnings, java, snapshot
             ):
                 LOG.info("Play stopped at the pre-flight checklist for %s.", profile_id)
                 self._status("")
                 return
+            if snapshot is not None and accept_warnings:
+                self._remember_snapshot(version)
 
             # After the install rather than before it: the world format
             # comes from the client jar, so a
             # version being installed by this very press would otherwise
             # never get its warning.
-            sources = ([game_directory / "saves"] if _private_variant(variant)
-                       else backups.shared_saves(directory, game_directory))
             if not all(self._confirm_world_state(profile_id, directory, saves) for saves in sources):
                 LOG.info("Play cancelled at the world warning for %s.", profile_id)
                 self._result("Launch cancelled.")

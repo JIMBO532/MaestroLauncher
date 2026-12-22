@@ -6,6 +6,7 @@
   var view = document.getElementById("options-view");
   var ROWS = [
     ["tray", "Keep running when I close the window", "Friends can still see you and invite you. The launcher waits beside the clock; right-click its icon to quit."],
+    ["snapshots", "Show snapshots", "Minecraft's test versions, in the version list beside Play. They can break worlds, so back up first."],
     ["discord", "Show my game in Discord", "Friends on Discord see the Minecraft version you play. Never the server or world."]
   ];
 

@@ -766,7 +766,7 @@
   // Vanilla is never the default, even when it is the only one on disk.
   function defaultSelection(versions) {
     if (!versions.length) return null;
-    var first = versions[0];
+    var first = versions.filter(function (row) { return !row.snapshot; })[0] || versions[0];
     var variant = first.fabricInstalled && !first.optimizedInstalled ? "fabric" : "optimized";
     return { version: first.version, variant: variant };
   }
@@ -784,7 +784,15 @@
     var fragment = versionGroupTemplate.content.cloneNode(true);
     var group = fragment.querySelector(".version-menu__group");
     group.setAttribute("data-version", entry.version);
-    group.querySelector(".version-menu__group-label").textContent = entry.version;
+    var label = group.querySelector(".version-menu__group-label");
+    label.textContent = entry.version;
+    if (entry.snapshot) {
+      var badge = document.createElement("span");
+      badge.className = "version-menu__snapshot";
+      badge.textContent = "Snapshot";
+      badge.title = "A test version. It can break worlds: back up first.";
+      label.appendChild(badge);
+    }
 
     VARIANTS.forEach(function (variant) {
       var option = group.querySelector('[data-variant="' + variant + '"]');
@@ -1052,6 +1060,11 @@
   // window, not addEventListener, because this is Python pushing into the
   // page rather than the page's own DOM events.
   window.__maestro = window.__maestro || {};
+  // Settings > Show snapshots.
+  window.addEventListener("maestro-option", function (event) {
+    if (event.detail.name === "snapshots") window.Maestro.refreshVersions();
+  });
+
   window.__maestro.versions = {
     onStatus: function (text) {
       if (versionsData === null) {

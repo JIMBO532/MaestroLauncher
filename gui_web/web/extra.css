@@ -549,6 +549,7 @@
 .version-menu__option .instance-icon { margin: 0; }
 .instance-icon--large { width: 44px; height: 44px; border-radius: 9px; margin: 0; }
 
+.version-menu__snapshot { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: rgba(255, 159, 10, 0.2); color: #ffb340; font-size: 9.5px; }
 .options-hint { padding: 0 14px 10px; }
 
 .g-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }

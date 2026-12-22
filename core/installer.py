@@ -197,6 +197,24 @@ def list_releases() -> list[str]:
         raise InstallError(f"Could not fetch the version list. {net.explain(exc)}") from exc
 
 
+_SNAPSHOT_NAME = re.compile(r"\d\dw\d\d[a-z].*|.+-(snapshot|pre|rc)-?\d+", re.IGNORECASE)
+
+
+def is_snapshot(version: str) -> bool:
+    """Whether a version is one of Mojang's test versions, by its name. Works offline."""
+    return bool(_SNAPSHOT_NAME.fullmatch(version))
+
+
+def list_with_snapshots() -> list[str]:
+    """Releases and snapshots together, newest first. The oldest snapshots, with
+    spaces in their names, are left out: nothing else in the launcher takes those."""
+    try:
+        return [v["id"] for v in mll.utils.get_version_list()
+                if v["type"] == "release" or (v["type"] == "snapshot" and is_snapshot(v["id"]))]
+    except Exception as exc:  # network, malformed manifest
+        raise InstallError(f"Could not fetch the version list. {net.explain(exc)}") from exc
+
+
 def latest_release() -> str:
     try:
         return mll.utils.get_latest_version()["release"]

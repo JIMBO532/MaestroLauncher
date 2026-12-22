@@ -610,7 +610,7 @@ def test_folder_change() -> None:
             release = threading.Event()
             started = threading.Event()
 
-            def slow(directory: Path) -> tuple[list[dict], None]:
+            def slow(directory: Path, _snapshots: bool = False) -> tuple[list[dict], None]:
                 if directory == old:
                     started.set()
                     release.wait(10)
@@ -1300,7 +1300,7 @@ def test_variant_instances() -> None:
 
             # -- a migration is surfaced once, briefly --
             patch(migration, "migrate_all", lambda _d, **_k: ["26.2: split", "1.21.11: split"])
-            patch(web, "_ordered_versions", lambda _d: ([], None))
+            patch(web, "_ordered_versions", lambda _d, *_: ([], None))
             patch(installer, "mixed_version_mods", lambda _d: {})
             window.scripts.clear()
             api.list_versions()
@@ -2315,7 +2315,7 @@ def test_join_and_packs() -> None:
             check("an unknown pack is refused with a reason", bool(errors) and "not installed" in errors[-1], repr(errors))
 
             # -- the version list --
-            patch(web, "_ordered_versions", lambda _directory: ([{"version": "1.21.1", "fabricInstalled": True,
+            patch(web, "_ordered_versions", lambda _directory, *_: ([{"version": "1.21.1", "fabricInstalled": True,
                                                                   "optimizedInstalled": False, "vanillaInstalled": True}], None))
             patch(installer, "mixed_version_mods", lambda _directory: {})
             patch(web.Api, "_run_migration", lambda _self, *_a, **_k: None)

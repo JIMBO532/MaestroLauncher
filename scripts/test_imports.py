@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import modmanager, mrpack, preflight, repair, worlds  # noqa: E402
+from core import backups, modmanager, mods, mrpack, preflight, repair, worlds  # noqa: E402
 from core.imports import (  # noqa: E402
     FileKind,
     ImportFileError,
@@ -199,6 +199,41 @@ def test_abandoned_imports(root: Path) -> None:
     check("one that may still be running is left alone", ".staging-fresh123" in left)
     check("and so is everything else", {"pack-mine", "1.21.1", ".staging-notes.txt", ".migrate.lock"} <= left, str(left))
     check("links are never followed", (outside / "keep.txt").is_file() and (not linked or link.name in left), str(left))
+
+
+def test_abandoned_mod_installs(root: Path) -> None:
+    """An Optimized install that was killed leaves the jar it was checking."""
+    print("\nWhat a killed mod install, backup or export leaves behind\n")
+    instance = root / "instance"
+    outside = root / "outside"
+    outside.mkdir(parents=True)
+    (outside / "keep.txt").write_text("mine")
+    long_ago = time.time() - 3 * 24 * 3600
+    for name in (".candidate-abcd1234", ".candidate-fresh123", ".candidate-notes", "mods"):
+        (instance / name).mkdir(parents=True)
+        (instance / name / "a.jar").write_bytes(b"x")
+        if "fresh" not in name:
+            os.utime(instance / name, (long_ago, long_ago))
+    link = instance / ".candidate-linked12"
+    linked = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True).returncode == 0
+    os.utime(outside, (long_ago, long_ago))
+    mods._install_projects([], "1.21.1", instance)
+    left = {p.name for p in instance.iterdir()}
+    check("the next install clears an old candidate folder", ".candidate-abcd1234" not in left, str(left))
+    check("a recent one may still be in use and stays", ".candidate-fresh123" in left)
+    check("other folders stay", {"mods", ".candidate-notes"} <= left and (instance / "mods" / "a.jar").is_file(), str(left))
+    check("a linked one is not followed", (outside / "keep.txt").is_file() and (not linked or link.name in left), str(left))
+
+    game = root / "game"
+    world = game / "saves" / "World"
+    world.mkdir(parents=True)
+    (world / "level.dat").write_bytes(b"x")
+    stale = game / backups.FOLDER / ".writing-abcd1234"
+    stale.mkdir(parents=True)
+    (stale / "worlds.zip").write_bytes(b"half a backup")
+    os.utime(stale, (long_ago, long_ago))
+    saved = backups.save(game, game / "saves", ["World"])
+    check("the next world backup clears a half-written one", saved.is_file() and not stale.exists())
 
 
 def main() -> int:
@@ -380,6 +415,7 @@ def main() -> int:
 
         test_unreadable_entries(Path(tmp) / "unreadable")
         test_abandoned_imports(Path(tmp) / "abandoned")
+        test_abandoned_mod_installs(Path(tmp) / "abandoned-mods")
 
         print("\nSummary line\n")
         summary = describe(results)

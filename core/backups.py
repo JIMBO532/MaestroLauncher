@@ -13,7 +13,7 @@ import uuid
 import zipfile
 import zlib
 
-from core import installer
+from core import installer, mods
 from core.instances import InstanceError, checked_path
 
 FOLDER = "maestro-backups"
@@ -128,6 +128,7 @@ def save(
                     return candidate
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         final = directory / f"Worlds-{stamp}-{uuid.uuid4().hex[:8]}-{suffix}.zip"
+        mods.clear_abandoned(directory, ".writing-")
         with tempfile.TemporaryDirectory(dir=directory, prefix=".writing-") as stage:
             partial = Path(stage) / "worlds.zip"
             with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED, compresslevel=1,

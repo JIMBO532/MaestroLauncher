@@ -18,7 +18,7 @@ from typing import Optional
 import uuid
 import zipfile
 
-from core import installer, mrpack, preflight
+from core import installer, mods, mrpack, preflight
 
 PREFIX = "instance:"
 FOLDER_PREFIX = "instance-"
@@ -245,6 +245,7 @@ def create(
     item = Instance(name, version, loader, PREFIX + ident, final, pinned)
     try:
         root.mkdir(parents=True, exist_ok=True)
+        mods.clear_abandoned(root, ".new-")
         with tempfile.TemporaryDirectory(dir=root, prefix=".new-") as stage:
             staging = Path(stage)
             if source:
@@ -278,6 +279,7 @@ def export_pack(source: Source) -> Path:
             raise InstanceError("This library is too large for a local .mrpack. Export a smaller instance.")
         folder.mkdir(parents=True, exist_ok=True)
         final = folder / f"Maestro-{source.version}-{uuid.uuid4().hex[:12]}.mrpack"
+        mods.clear_abandoned(folder, ".export-")
         with tempfile.TemporaryDirectory(dir=folder, prefix=".export-") as stage:
             temp = Path(stage) / final.name
             with zipfile.ZipFile(temp, "x", strict_timestamps=False) as archive:

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shutil
 import tempfile
 import time
 import zipfile
@@ -197,6 +199,31 @@ def _prepare_directory(path: Path) -> Path:
     except OSError as exc:
         raise ModError(f"Cannot create directory {path}: {exc}") from exc
     return path
+
+
+# No download or copy takes this long; an older work folder is from one that was killed.
+WORK_FOLDER_MAX_AGE_SECONDS = 24 * 3600
+CANDIDATE_PREFIX = ".candidate-"
+
+
+def clear_abandoned(folder: Path, prefix: str) -> None:
+    """Delete the temporary folders a killed job left in ``folder``. Best effort.
+
+    Only names ``tempfile`` itself makes from ``prefix``, never a link, and
+    never one young enough to belong to a job that is still running.
+    """
+    try:
+        found = [p for p in folder.iterdir() if re.fullmatch(re.escape(prefix) + r"[a-z0-9_]{8}", p.name)]
+    except OSError:
+        return
+    for path in found:
+        try:
+            abandoned = (path.is_dir() and not path.is_symlink() and not path.is_junction()
+                         and time.time() - path.stat().st_mtime > WORK_FOLDER_MAX_AGE_SECONDS)
+        except OSError:
+            continue
+        if abandoned:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _safe_filename(name: str) -> str:
@@ -777,6 +804,7 @@ def _install_projects(
     results: list[CollectionEntry] = []
     instance = Path(directory).expanduser()
     folder = _prepare_directory(instance / SUBDIRECTORY["mod"])
+    clear_abandoned(instance, CANDIDATE_PREFIX)
     enabled = _enabled_mods(instance)
     disabled = {meta.mod_id for path in folder.glob("*.jar.disabled")
                 if (meta := read_fabric_metadata(path)) and meta.mod_id}
@@ -835,7 +863,7 @@ def _install_projects(
                 else:
                     results.append(replace(entry, error="already present with different contents"))
                 continue
-            with tempfile.TemporaryDirectory(prefix=".candidate-", dir=instance) as stage:
+            with tempfile.TemporaryDirectory(prefix=CANDIDATE_PREFIX, dir=instance) as stage:
                 path = download_file(file, stage)
                 meta = read_fabric_metadata(path)
                 if meta and _wrong_game_version(meta.minecraft, game_version):

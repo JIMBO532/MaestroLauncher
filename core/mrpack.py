@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from core import disk, net
+from core import dependencies, disk, net
 from core.installer import (
     INSTANCES_DIRNAME,
     InstallError,
@@ -48,12 +48,13 @@ from core.modmanager import (
     ModManagerUnavailable,
     download_verified,
 )
-from core.mods import ModError, ModUnavailable, _api_get, _safe_filename, clear_abandoned
+from core.mods import ModError, ModUnavailable, _api_get, _safe_filename, _sha1, clear_abandoned
 
 INDEX_NAME = "modrinth.index.json"
 OVERRIDES = "overrides/"
 CLIENT_OVERRIDES = "client-overrides/"
 PACK_INFO_NAME = "maestro-pack.json"
+FILES_NAME = "maestro-pack-files.json"  # what the pack brought, for core.packupdate
 PACK_DIR_PREFIX = "pack-"
 STAGING_PREFIX = ".staging-"
 PACK_INFO_FORMAT = 1
@@ -724,12 +725,6 @@ def _extract(
                 target.write(chunk)
 
 
-def _write_json_atomic(path: Path, payload: dict) -> None:
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    disk.replace(temp, path)
-
-
 def _remove_tree(path: Path) -> None:
     """Delete a staging folder we created. Retries briefly for antivirus locks."""
     for attempt in range(5):
@@ -810,20 +805,9 @@ def install_pack(
             raise PackCancelled("Pack import cancelled.")
 
         final_slug = _safe_slug(slug or index.name)
-        installed_at = time.strftime("%Y-%m-%dT%H:%M:%S")
-        info = {
-            "format": PACK_INFO_FORMAT,
-            "name": index.name,
-            "slug": final_slug,
-            "project_id": project_id,
-            "version_id": version_id,
-            "pack_version": index.version_id,
-            "minecraft": minecraft,
-            "fabric_loader": loader,
-            "launch_version_id": launch_id,
-            "installed_at": installed_at,
-        }
-        _write_json_atomic(staging / PACK_INFO_NAME, info)
+        disk.write_json(staging / FILES_NAME, {"optional": include_optional, "files": describe_files(staging)})
+        installed_at = write_info(staging, index, slug=final_slug, launch_id=launch_id,
+                                  project_id=project_id, version_id=version_id)
 
         final: Optional[Path] = None
         for number in range(1, 1000):
@@ -868,9 +852,55 @@ def install_pack(
     )
 
 
+def write_info(
+    folder: Path, index: PackIndex, *, slug: str, launch_id: str, project_id: Optional[str], version_id: Optional[str],
+) -> str:
+    """Record in ``folder`` which pack it holds. Returns the time written down."""
+    installed_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+    disk.write_json(folder / PACK_INFO_NAME, {
+        "format": PACK_INFO_FORMAT,
+        "name": index.name,
+        "slug": slug,
+        "project_id": project_id,
+        "version_id": version_id,
+        "pack_version": index.version_id,
+        "minecraft": index.minecraft_version,
+        "fabric_loader": index.fabric_loader_version,
+        "launch_version_id": launch_id,
+        "installed_at": installed_at,
+    })
+    return installed_at
+
+
+def describe_files(folder: Path) -> dict[str, dict]:
+    """``{relative path: {"sha1", "mod"}}`` for everything a pack put in ``folder``."""
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        if path.is_file():
+            jar = dependencies.read_jar(path) if path.suffix.lower() == ".jar" else None
+            found[path.relative_to(folder).as_posix()] = {"sha1": _sha1(path), "mod": jar.mod_id if jar else ""}
+    return found
+
+
+def read_files(folder: Path) -> Optional[dict]:
+    """The record ``describe_files`` made at import, or None for a pack from before there was one."""
+    try:
+        data = json.loads((folder / FILES_NAME).read_text(encoding="utf-8"))
+        files = data["files"]
+        for relative, entry in files.items():
+            _check_relative_path(relative)  # The names become paths again.
+            if not isinstance(entry["sha1"], str) or not isinstance(entry["mod"], str):
+                return None
+        return {"optional": bool(data["optional"]), "files": files}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, UnsafePath):
+        return None
+
+
 def read_pack_instance(directory: Path | str) -> Optional[PackInstance]:
     """The PackInstance recorded in a folder's maestro-pack.json, or None if it isn't one."""
     folder = Path(directory)
+    from core import packupdate  # It needs this module; only an interrupted update needs it here.
+    packupdate.recover(folder)
     try:
         data = json.loads((folder / PACK_INFO_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):

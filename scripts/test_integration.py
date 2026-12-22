@@ -150,7 +150,7 @@ class Integration(unittest.TestCase):
 
     def test_running_instance_rejects_all_content_before_migration(self) -> None:
         with patch.object(app.imports, "import_files", return_value=[]) as imported, \
-                patch.object(app.mods, "install_project") as downloaded:
+                patch.object(app.dependencies, "plan_install") as downloaded:
             self.api._busy = True
             self.api._import_content_worker(["example.jar"], "1.21.1", "fabric")
             self.api._install_content_worker("example", "mod", "1.21.1", "fabric")

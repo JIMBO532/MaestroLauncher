@@ -50,7 +50,7 @@ web.LOG.disabled = True
 web.settings_path = lambda: Path(_SETTINGS_DIR.name) / "settings.json"
 
 import core  # noqa: E402
-from core import accounts, auth, installer, launch, mods, preflight, worlds  # noqa: E402
+from core import accounts, auth, dependencies, installer, launch, mods, preflight, worlds  # noqa: E402
 from core.auth import Account  # noqa: E402
 from core.installer import InstallError, Progress  # noqa: E402
 from core.mods import ModError  # noqa: E402
@@ -219,7 +219,7 @@ def test_failed_jobs_unlock() -> None:
     print("\nThe page after a failed job\n")
 
     real_search = mods.search_projects
-    real_install = mods.install_project
+    real_install = dependencies.plan_install
     real_ensure = web.Api._ensure_profile
 
     def raiser(exc: BaseException) -> Callable[..., Any]:
@@ -240,7 +240,7 @@ def test_failed_jobs_unlock() -> None:
             cases: list[tuple[str, str, Callable[[web.Api], dict]]] = []
 
             mods.search_projects = raiser(ModError("modrinth returned 503"))
-            mods.install_project = raiser(ModError("no version for 1.21.1"))
+            dependencies.plan_install = raiser(ModError("no version for 1.21.1"))
 
             cases.append(
                 ("a search", "maestro-content-search",
@@ -279,7 +279,7 @@ def test_failed_jobs_unlock() -> None:
             check("the refusal leaves the job running", api._busy is True)
         finally:
             mods.search_projects = real_search
-            mods.install_project = real_install
+            dependencies.plan_install = real_install
             web.Api._ensure_profile = real_ensure
 
 
@@ -1178,14 +1178,15 @@ def test_variant_instances() -> None:
             # -- Content install and import --
             installs: list[Path] = []
 
-            def fake_install(project: str, version: str, directory: Any, **_kw: Any) -> Path:
+            def fake_install(_plan: Any, directory: Any, _version: str, **_kw: Any) -> Path:
                 installs.append(Path(directory))
-                target = Path(directory) / "mods" / f"{project}.jar"
+                target = Path(directory) / "mods" / "lithium.jar"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(b"x")
                 return target
 
-            patch(mods, "install_project", fake_install)
+            patch(dependencies, "plan_install", lambda *_a, **_kw: dependencies.Plan(None))
+            patch(dependencies, "install", fake_install)
             api.install_content("lithium", "mod", "1.21.1", "optimized")
             join_worker("maestro-content-install")
             api.install_content("lithium", "mod", "1.21.1")
@@ -1317,7 +1318,7 @@ def test_variant_instances() -> None:
     script = (WEB / "app.js").read_text(encoding="utf-8")
     for call in (
         "open_instance_folder(currentSelection.version, currentSelection.variant)",
-        "install_content(project, currentContentType, currentSelection.version, currentSelection.variant)",
+        "install_content(project, currentContentType, currentSelection.version, currentSelection.variant, accepted)",
         "import_content_files(result.paths, currentSelection.version, currentSelection.variant)",
         "import_content_files(paths, currentSelection.version, currentSelection.variant)",
     ):
@@ -1408,7 +1409,7 @@ def test_robustness() -> None:
                 "a search (RuntimeError)", "maestro-content-search",
                 lambda api: api.search_content("sodium", "mod", "1.21.1"), temp, TEST_ACCOUNT,
             )
-            patch(mods, "install_project", raiser(RuntimeError("boom")))
+            patch(dependencies, "plan_install", raiser(RuntimeError("boom")))
             run_case(
                 "a mod install (RuntimeError)", "maestro-content-install",
                 lambda api: api.install_content("sodium", "mod", "1.21.1"), temp, TEST_ACCOUNT,

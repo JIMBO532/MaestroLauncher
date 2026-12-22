@@ -1,0 +1,141 @@
+"""The launcher's side of mods: installing with what they need, and what Play finds missing.
+
+Run with python -B scripts/test_mods_gui.py. Modrinth is a local stand-in; no window, no login.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+
+# The GUI configures logging at import. Never open the user's launcher log.
+logging.getLogger("maestro").addHandler(logging.NullHandler())
+from core import instances, preflight  # noqa: E402
+from fake_modrinth import FakeModrinth, jar  # noqa: E402
+from gui_web import app  # noqa: E402
+
+VERSION = "1.21.1"
+
+
+class ModsCase(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="maestro-mods-gui-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.enterContext(patch.dict(os.environ, APPDATA=temp.name, LOCALAPPDATA=temp.name))
+        self.service = self.enterContext(FakeModrinth())
+        self.game = self.root / "game"
+        self.item = instances.create(self.game, "Quiet Valley", VERSION, "fabric")
+        self.folder, self.variant = self.item.directory / "mods", self.item.variant
+        self.api = app.Api()
+        self.api._directory = self.game
+        self.api._push = Mock()
+        self.api._spawn = lambda name, fn, *args: fn(*args) or {"ok": True}
+
+    def pushed(self, event: str) -> list:
+        return [call.args[2] for call in self.api._push.call_args_list if call.args[1] == event]
+
+    def names(self) -> set[str]:
+        return {path.name for path in self.folder.iterdir()} if self.folder.exists() else set()
+
+
+class Installing(ModsCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.service.add("fabric-api", "API", jar("fabric-api"))
+        self.service.add("lamp", "LAMP", jar("lamp", depends={"fabric-api": "*"}), requires=["API"])
+
+    def install(self, *accepted: str) -> None:
+        self.api._push.reset_mock()
+        self.assertTrue(self.api.install_content("lamp", "mod", VERSION, self.variant, list(accepted))["ok"])
+        self.assertFalse(self.api._busy)
+
+    def test_asks_first_then_installs_all_of_it(self) -> None:
+        self.install()
+        self.assertEqual(self.pushed("onInstallNeeds"), [{"project": "lamp", "accept": ["API"], "needs": ["Fabric Api"], "enable": []}])
+        self.assertEqual((self.names(), self.pushed("onInstallComplete")), (set(), []))
+        self.install("API")
+        self.assertEqual(self.names(), {"lamp-1.0.0.jar", "fabric-api-1.0.0.jar"})
+        self.assertEqual(len(self.pushed("onInstallComplete")), 1)
+        self.assertIn("with 1 mod it needs", self.pushed("onResult")[0])
+
+    def test_nothing_unmentioned_is_installed(self) -> None:
+        self.install("SOMETHING-ELSE")
+        self.assertEqual((self.names(), len(self.pushed("onInstallNeeds"))), (set(), 1))
+
+    def test_a_mod_that_needs_nothing_is_not_asked_about(self) -> None:
+        self.api.install_content("fabric-api", "mod", VERSION, self.variant)
+        self.assertEqual((self.names(), self.pushed("onInstallNeeds")), ({"fabric-api-1.0.0.jar"}, []))
+
+    def test_a_failed_download_leaves_nothing_and_says_so(self) -> None:
+        self.service.broken = {"lamp-1.0.0.jar"}
+        self.install("API")
+        self.assertEqual((self.names(), len(self.pushed("onInstallError")), len(self.pushed("onError"))), (set(), 1, 1))
+
+    def test_nonsense_from_the_page(self) -> None:
+        self.assertTrue(self.api.install_content("lamp", "mod", VERSION, self.variant, "API")["ok"])
+        self.assertEqual(self.names(), set())
+
+
+class MissingBeforePlay(ModsCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.folder.mkdir(exist_ok=True)
+        (self.folder / "lamp.jar").write_bytes(jar("lamp", depends={"fabric-api": "*"}))
+
+    def check(self) -> list[preflight.PreflightCheck]:
+        result = preflight.run_preflight(self.game, VERSION, "fabric", 2048, self.item.directory)
+        return [entry for entry in result.checks if entry.id == "missing_mods"]
+
+    def fix(self) -> None:
+        self.api._push.reset_mock()
+        self.assertTrue(self.api.install_missing_mods(VERSION, self.variant, {"host": "a", "port": 1})["ok"])
+        self.assertFalse(self.api._busy)
+
+    def test_the_check_names_them_and_only_warns(self) -> None:
+        entry, = self.check()
+        self.assertEqual((entry.status, entry.fix, entry.title), (preflight.WARN, "install_missing", "Missing mod"))
+        self.assertIn("fabric-api (needed by Lamp)", entry.detail)
+        (self.folder / "lamp.jar").rename(self.folder / "lamp.jar.disabled")
+        self.assertEqual(self.check(), [])
+
+    def test_a_long_list_stays_readable(self) -> None:
+        for number in range(20):
+            (self.folder / f"m{number}.jar").write_bytes(jar(f"m{number}", depends={"fabric-api": "*", f"gone{number}": "*"}))
+        entry, = self.check()
+        self.assertIn("and 18 more", entry.detail)
+        self.assertIn("and 15 more", entry.detail)
+        self.assertLess(len(entry.detail), 500)
+
+    def test_install_missing_then_plays(self) -> None:
+        self.service.add("fabric-api", "API", jar("fabric-api"))
+        self.fix()
+        self.assertEqual(self.names(), {"lamp.jar", "fabric-api-1.0.0.jar"})
+        self.assertEqual(self.pushed("onFixed"), [{"version": VERSION, "variant": self.variant, "join": {"host": "a", "port": 1}}])
+        self.assertEqual(self.check(), [])
+
+    def test_what_modrinth_lacks_is_said_and_play_waits(self) -> None:
+        self.fix()
+        self.assertEqual(self.pushed("onFixed"), [])
+        self.assertIn("Modrinth has no fabric-api for Minecraft 1.21.1. Get it from the page of Lamp", self.pushed("onNotice")[0])
+
+    def test_refused_while_that_game_runs(self) -> None:
+        self.service.add("fabric-api", "API", jar("fabric-api"))
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api._running_instance = self.item.directory
+        self.fix()
+        self.assertEqual((self.names(), self.pushed("onFixed")), ({"lamp.jar"}, []))
+        self.assertIn("Close Minecraft first", self.pushed("onError")[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

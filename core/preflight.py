@@ -33,7 +33,7 @@ from typing import Optional, Sequence
 
 import minecraft_launcher_lib as mll
 
-from core import installer, launch, mods
+from core import dependencies, installer, launch, mods
 
 OK = "ok"
 WARN = "warn"
@@ -781,6 +781,20 @@ def check_install(
 # --------------------------------------------------------------------- run
 
 
+def evaluate_missing_mods(missing: Sequence[dependencies.MissingMod]) -> PreflightCheck:
+    """A warning, not a block: a mod can ask for more than it needs, and the loader has the last word."""
+    named = []
+    for entry in missing[:6]:
+        by = ", ".join(entry.needed_by[:3]) + (f" and {len(entry.needed_by) - 3} more" if len(entry.needed_by) > 3 else "")
+        named.append(f"{entry.mod_id} (needed by {by})")
+    more = f" and {len(missing) - 6} more" if len(missing) > 6 else ""
+    return PreflightCheck(
+        "missing_mods", WARN, "Missing mods" if len(missing) > 1 else "Missing mod",
+        f"Not installed: {', '.join(named)}{more}. Minecraft will most likely refuse to start without "
+        + ("them." if len(missing) > 1 else "it."), "install_missing",
+    )
+
+
 def run_preflight(
     game_directory: Path | str,
     version_id: str,
@@ -843,6 +857,9 @@ def run_preflight(
             else:
                 detail = f"{pair[0]} and {pair[1]} cannot run together. Disable one in Mods, then press Play again."
             result.checks.append(PreflightCheck("mods", BLOCK, "Incompatible mods", detail, "open_mods"))
+        missing = dependencies.missing_mods(instance_directory)
+        if missing:
+            result.checks.append(evaluate_missing_mods(missing))
     return result
 
 

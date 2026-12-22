@@ -38,7 +38,7 @@ import time
 import urllib.parse
 import webbrowser
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, Optional, Sequence
 
 # ``core`` is a package at the project root, one level above this file. Run
 # directly (``python gui_web/app.py``), Python puts gui_web/ on sys.path, not
@@ -59,6 +59,7 @@ from core import (
     accounts,
     auth,
     backups,
+    dependencies,
     disk,
     imports,
     instances,
@@ -86,6 +87,7 @@ from gui_web import dialogs, placement
 from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
+from gui_web.api_mods import ModsApi
 
 
 def _web_root() -> Path:
@@ -742,7 +744,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     return versions, warning
 
 
-class Api(ExtraApi, InstanceApi, FriendsApi):
+class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled
@@ -2758,8 +2760,11 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
         self._result(f"{len(payload)} result(s) for “{query}”.")
 
     def install_content(
-        self, project: str, project_type: str, version: str, variant: str = "fabric"
+        self, project: str, project_type: str, version: str, variant: str = "fabric",
+        accepted: Optional[list] = None,
     ) -> dict:
+        """Install one project. When it needs other mods too, the page is told which
+        (content.onInstallNeeds) and calls again with them in ``accepted``."""
         if not version:
             return {"ok": False, "error": "no version selected"}
         if not _known_variant(variant):
@@ -2767,7 +2772,8 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
         return self._start_job(
-            "maestro-content-install", self._install_content_worker, project, project_type, version, variant
+            "maestro-content-install", self._install_content_worker, project, project_type, version, variant,
+            [item for item in accepted if isinstance(item, str)] if isinstance(accepted, list) else [],
         )
 
     def _content_instance(
@@ -2787,7 +2793,7 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
         return instance
 
     def _install_content_worker(
-        self, project: str, project_type: str, version: str, variant: str = "fabric"
+        self, project: str, project_type: str, version: str, variant: str = "fabric", accepted: Sequence[str] = (),
     ) -> None:
         directory = self._directory
         try:
@@ -2811,14 +2817,18 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
             report(progress)
 
         try:
-            path = mods.install_project(
-                project,
-                version,
-                instance,
-                loader=MOD_LOADER,
-                project_type=project_type,
-                on_progress=on_progress,
+            plan = dependencies.plan_install(
+                project, version, instance, loader=MOD_LOADER, project_type=project_type,
             )
+            along = [*plan.extra_projects, *plan.enable]
+            if set(along) - set(accepted):
+                self._push("content", "onInstallNeeds", {
+                    "project": project, "accept": along, "needs": [need.title for need in plan.needs],
+                    "enable": [name.removesuffix(".jar.disabled") for name in plan.enable],
+                })
+                self._status("")
+                return
+            path = dependencies.install(plan, instance, version, on_progress=on_progress)
         except Exception as exc:  # noqa: BLE001 -- ModError, or anything that would keep the lock
             if not isinstance(exc, ModError):
                 LOG.exception("Installing %s failed unexpectedly", project)
@@ -2830,7 +2840,9 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
             "onInstallComplete",
             {"project": project, "path": str(path), "folder": path.parent.name},
         )
-        self._result(f"{path.name} installed into {path.parent.name}/.")
+        extra = len(along)
+        self._result(f"{path.name} installed into {path.parent.name}/"
+                     + (f" with {extra} mod{'s' if extra > 1 else ''} it needs." if extra else "."))
 
     def pick_content_files(self) -> dict:
         if self._window is None:

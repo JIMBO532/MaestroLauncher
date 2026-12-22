@@ -47,6 +47,7 @@ class Fixture:
         self._exact = False
         self._invite_error = ""
         self._betas = []
+        self._installs = []
         self._big = self._servers = None
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
@@ -133,6 +134,18 @@ class Fixture:
             "key": self._mods_key, "title": "Example",
             "mods": [{"fileName": "fixture.jar", "enabled": True, "name": "Fixture", "version": "1"}],
         })
+
+    def install_content(self, project: str, kind: str, version: str, variant: str, accepted: list) -> dict:
+        self._installs.append(accepted)
+        if set(accepted) != {"API", "off.jar.disabled"}:
+            return self._send("content", "onInstallNeeds", {
+                "project": project, "accept": ["API", "off.jar.disabled"], "needs": ["<b>Fabric API</b>"], "enable": ["off"]})
+        return self._send("content", "onInstallComplete", {"project": project})
+
+    def install_missing_mods(self, version: str, variant: str, join: dict) -> dict:
+        self._send("job", "onBusy", True)
+        self._send("preflight", "onFixed", {"version": version, "variant": variant, "join": join})
+        return self._send("job", "onBusy", False)
 
     def mods_update_all(self, version: str, variant: str, betas: bool) -> dict:
         self._betas.append(betas)
@@ -391,6 +404,39 @@ def invite_scenario(api: Fixture, js, expect) -> None:
     expect("an invite that ends closes itself", "el('invite').hidden")
 
 
+def needs_scenario(api: Fixture, js, expect) -> None:
+    """A mod that needs others: what comes along is said first, and Play offers what is missing."""
+    result = "el('content-results').querySelector('.content-panel__result')"
+    js("""esc(); press('content-toggle');
+          __maestro.content.onResults({results:[{slug:'lamp', title:'Lamp', author:'a', downloads:1}]});""")
+    js(f"{result}.querySelector('.content-panel__result-install').click()")
+    expect("a mod's needs are named before anything downloads",
+           f"{result}.innerText.includes('Also needs: <b>Fabric API</b>. Turns on: off.') && !{result}.querySelector('b')"
+           " && document.activeElement.textContent === 'Install all 2'")
+    js("btn('content-panel', 'Cancel').click()")
+    expect("saying no leaves it as it was", f"!{result}.querySelector('.content-panel__needs') && {result}.querySelector('.content-panel__result-install').dataset.state === 'not-installed'")
+    js(f"{result}.querySelector('.content-panel__result-install').click()")
+    expect("asked again", "!el('content-panel').hidden && !!btn('content-panel', 'Install all 2')")
+    js("btn('content-panel', 'Install all 2').click()")
+    expect("saying yes installs all of it", f"{result}.querySelector('.content-panel__result-install').dataset.state === 'installed' && !{result}.querySelector('.content-panel__needs')")
+    expect("the page sends what was agreed to", "true" if api._installs == [[], [], ["API", "off.jar.disabled"]] else "false")
+
+    plays = len(api._plays)
+    js("""esc(); __maestro.preflight.onResult({status:'warn', blocked:false, recommendedMemoryMb:2048,
+          request:{version:'1.21.1', variant:'optimized', join:{host:'a', port:1}},
+          checks:[{id:'missing_mods', status:'warn', title:'Missing mod', detail:'x', fix:'install_missing'}]})""")
+    expect("Play offers the missing mods beside Launch anyway",
+           "!el('preflight-missing').hidden && el('preflight-launch').textContent === 'Launch anyway' && !el('preflight-launch').disabled"
+           " && document.activeElement === el('preflight-missing')")
+    js("press('preflight-missing')")
+    expect("the checklist closes", "el('preflight').hidden")
+    expect("and Play goes on by itself", "!el('preflight').hidden")
+    if [(p[0], p[1], p[3], p[4]) for p in api._plays[plays:]] != [("1.21.1", "optimized", {"host": "a", "port": 1}, False)]:
+        raise AssertionError(f"Wrong Play after the fix: {api._plays[plays:]}")
+    js("press('preflight-cancel')")
+    del api._plays[plays:]
+
+
 def broken_scenario(api: Fixture, js, expect) -> None:
     """Every call into Python fails outright: each control recovers and says so."""
     says = "Something went wrong inside the launcher"
@@ -633,6 +679,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
             raise AssertionError("Instance RAM fix lost the Join selection")
         js("esc()")
         friends_scenario(api, js, expect)
+        needs_scenario(api, js, expect)
         broken_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")
         expect("theme saved", "document.documentElement.dataset.theme === 'slate' && localStorage.getItem('maestro.theme') === 'slate'")

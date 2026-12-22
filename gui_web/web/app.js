@@ -1331,6 +1331,7 @@
       skinUploadButton,
       preflightRamButton,
       preflightRepairButton,
+      preflightMissingButton,
       preflightLaunchButton
     ];
     Array.prototype.forEach.call(
@@ -1579,6 +1580,7 @@
   var playButton = document.getElementById("play-button");
   var playState = "idle"; // idle | launching | playing
   var trackedGamePid = null;
+  var playWhenIdle = null;
 
   function setPlayState(state) {
     playState = state;
@@ -1636,7 +1638,11 @@
       // been superseded and this job's own reporting takes the line.
       if (busy) releaseStatus();
       setBusy(busy);
-      if (!busy) clearProgress();
+      if (busy) return;
+      clearProgress();
+      var next = playWhenIdle;
+      playWhenIdle = null;
+      if (next) startPlay(next.version, next.variant, next.join, false);
     },
     onStatus: function (text) {
       setStatus(text);
@@ -1732,6 +1738,7 @@
   var preflightList = document.getElementById("preflight-list");
   var preflightRamButton = document.getElementById("preflight-ram");
   var preflightRepairButton = document.getElementById("preflight-repair");
+  var preflightMissingButton = document.getElementById("preflight-missing");
   var preflightModsButton = document.getElementById("preflight-mods");
   var preflightCancelButton = document.getElementById("preflight-cancel");
   var preflightLaunchButton = document.getElementById("preflight-launch");
@@ -1783,6 +1790,7 @@
     preflightRamButton.hidden = !fixes.auto_fix_ram;
     preflightRamButton.textContent = "Auto-fix RAM (" + formatGb(result.recommendedMemoryMb) + ")";
     preflightRepairButton.hidden = !fixes.repair;
+    preflightMissingButton.hidden = !fixes.install_missing;
     preflightModsButton.hidden = !fixes.open_mods;
     preflightLaunchButton.textContent = result.blocked ? "Launch" : "Launch anyway";
     preflightLaunchButton.title = result.blocked ? "Fix the problem marked Must fix first." : "";
@@ -1790,6 +1798,7 @@
     preflightDialog.hidden = false;
     var first = !preflightRamButton.hidden ? preflightRamButton
       : !preflightRepairButton.hidden ? preflightRepairButton
+      : !preflightMissingButton.hidden ? preflightMissingButton
       : !preflightModsButton.hidden ? preflightModsButton : preflightCancelButton;
     first.focus();
   }
@@ -1803,6 +1812,14 @@
     event.stopPropagation();
   });
   preflightCancelButton.addEventListener("click", closePreflight);
+  preflightMissingButton.addEventListener("click", function () {
+    var request = preflightResult && preflightResult.request;
+    if (!request) return;
+    closePreflight();
+    bridge.install_missing_mods(request.version, request.variant, request.join || null).then(function (result) {
+      if (result && !result.ok && result.error) holdStatus(result.error, "error");
+    });
+  });
   preflightModsButton.addEventListener("click", function () {
     closePreflight();
     if (document.getElementById("mods-panel").hidden) document.getElementById("mods-toggle").click();
@@ -1847,7 +1864,10 @@
   });
 
   window.__maestro.preflight = {
-    onResult: showPreflight
+    onResult: showPreflight,
+    // The missing mods are in: the same Play again, checks included, once
+    // that job has let go (see onBusy).
+    onFixed: function (request) { playWhenIdle = request; }
   };
 
   /* ------------------------------------------------------------- repair -- */
@@ -2663,17 +2683,36 @@
       showHint("Pick a version on the home screen first.");
       return;
     }
-    var row = button.closest(".content-panel__result");
-    var project = row.getAttribute("data-project");
+    installContent(button.closest(".content-panel__result").getAttribute("data-project"), []);
+  });
+
+  // "accepted" is what someone has already been told comes along (see onInstallNeeds).
+  function installContent(project, accepted) {
+    var row = findResultRow(project);
+    var button = row && row.querySelector(".content-panel__result-install");
+    if (!button || !currentSelection) return;
+    clearNeeds(row);
     button.setAttribute("data-state", "installing");
     button.textContent = "0%";
-    bridge.install_content(project, currentContentType, currentSelection.version, currentSelection.variant).then(function (result) {
+    bridge.install_content(project, currentContentType, currentSelection.version, currentSelection.variant, accepted).then(function (result) {
       if (result && !result.ok) {
         window.__maestro.content.onInstallError({ project: project, error: result.error });
         if (result.error) holdStatus(result.error, "error");
       }
     });
-  });
+  }
+
+  function clearNeeds(row) {
+    var needs = row.querySelector(".content-panel__needs");
+    if (needs) needs.remove();
+  }
+
+  function resetInstall(row) {
+    var button = row && row.querySelector(".content-panel__result-install");
+    if (!button) return;
+    button.setAttribute("data-state", "not-installed");
+    button.textContent = "Install";
+  }
 
   function chooseContentFiles() {
     if (!currentSelection) {
@@ -2759,13 +2798,46 @@
         button.textContent = "Installed";
       }
     },
-    onInstallError: function (payload) {
+    // Nothing is downloaded yet: say what comes along and let them decide.
+    onInstallNeeds: function (payload) {
       var row = findResultRow(payload.project);
-      var button = row && row.querySelector(".content-panel__result-install");
-      if (button) {
-        button.setAttribute("data-state", "not-installed");
-        button.textContent = "Install";
-      }
+      if (!row) return;
+      resetInstall(row);
+      clearNeeds(row);
+      var box = document.createElement("div");
+      box.className = "content-panel__needs";
+      var text = document.createElement("div");
+      text.className = "content-panel__needs-text";
+      text.setAttribute("role", "status");
+      text.textContent = [
+        payload.needs.length ? "Also needs: " + payload.needs.join(", ") + "." : "",
+        payload.enable.length ? "Turns on: " + payload.enable.join(", ") + "." : ""
+      ].filter(Boolean).join(" ");
+      var all = document.createElement("button");
+      all.type = "button";
+      all.className = "content-panel__result-install";
+      all.setAttribute("data-state", "needs");
+      all.textContent = payload.needs.length ? "Install all " + (payload.needs.length + 1) : "Install";
+      all.addEventListener("click", function () { installContent(payload.project, payload.accept); });
+      var cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "content-panel__needs-cancel";
+      cancel.textContent = "Cancel";
+      cancel.addEventListener("click", function () {
+        clearNeeds(row);
+        row.querySelector(".content-panel__result-install").focus();
+      });
+      box.appendChild(text);
+      box.appendChild(all);
+      box.appendChild(cancel);
+      // Both buttons take this box away, and a click from something no longer on
+      // the page counts as one outside the panel, which closes it.
+      box.addEventListener("click", function (event) { event.stopPropagation(); });
+      row.appendChild(box);
+      all.focus();
+    },
+    onInstallError: function (payload) {
+      resetInstall(findResultRow(payload.project));
       console.log("[content] install failed: " + payload.error);
     },
     onFilesDropped: function (payload) {

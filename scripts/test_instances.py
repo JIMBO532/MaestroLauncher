@@ -553,7 +553,7 @@ class Preferences(Fixture):
         api._game.is_running.return_value = True
         api._running_instance = installer.variant_instance("1.20.1", "optimized", self.game)
         with patch.object(api, "_migrate_for") as migration_call, \
-                patch.object(app.mods, "install_project") as install, \
+                patch.object(app.dependencies, "plan_install") as install, \
                 patch.object(app.imports, "import_files") as copy:
             api._install_content_worker("fixture", "shader", self.version, "fabric")
             api._import_content_worker(["fixture.ZIP"], self.version, "vanilla")

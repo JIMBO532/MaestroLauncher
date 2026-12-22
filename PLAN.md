@@ -223,8 +223,8 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 
 ## M14 — Mods and packs
 
-- [ ] Install required mods automatically, with a preview and rollback
-- [ ] Check for missing required mods before Play, with Install missing
+- [x] Install required mods automatically, with a preview and rollback
+- [x] Check for missing required mods before Play, with Install missing
 - [ ] Undo last update
 - [ ] Mod browser: Load more, sorting, categories and mod details
 - [ ] Update an imported modpack, keeping worlds, settings and added mods

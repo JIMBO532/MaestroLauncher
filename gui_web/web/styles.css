@@ -816,6 +816,33 @@ html, body {
   transition: background-color var(--base) var(--ease);
 }
 
+/* What comes along with a mod, under its row. */
+.content-panel__needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 0 100%;
+}
+
+.content-panel__needs-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.content-panel__needs-cancel {
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.content-panel__needs-cancel:hover { color: var(--text); }
+
 .content-panel__result:hover { background: rgba(255, 255, 255, 0.05); }
 
 .content-panel__result-main {

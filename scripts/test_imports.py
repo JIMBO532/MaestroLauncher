@@ -132,6 +132,15 @@ def test_unreadable_entries(root: Path) -> None:
         check(f"a pack with damaged {label} is a plain error", result == "PackError", str(result))
         check("and leaves nothing behind", not list(game.glob("maestro-instances/*")))
 
+    nested = root / "nested.mrpack"
+    with zipfile.ZipFile(nested, "w") as archive:
+        archive.writestr("modrinth.index.json", "[" * 100_000)
+    result = outcome(lambda: mrpack.read_pack(nested))
+    check("a pack with endlessly nested contents is a plain error", result == "PackError", str(result))
+    (root / "instance" / repair.MOD_INDEX_NAME).write_text("[" * 100_000, encoding="utf-8")
+    result = outcome(lambda: repair._load_index(root / "instance"))
+    check("nor can a pack's own mod index stop Repair", result == {}, str(result))
+
     versions = game / "versions" / "1.21.1"
     versions.mkdir(parents=True)
     make_unreadable(versions / "1.21.1.jar", {"version.json": '{"world_version": 3955}'}, "version.json")

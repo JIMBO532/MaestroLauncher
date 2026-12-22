@@ -516,6 +516,10 @@ class FakeServer:
                     client.sendall(_varint(len(payload)) + payload)
                     return
                 body = json.dumps(STATUS).encode("utf-8")
+                if self.mode == "nested":
+                    body = b"[" * 100_000
+                if self.mode == "wall of text":
+                    body = json.dumps({"description": "A" * 500_000, "version": {"name": "B" * 500_000}}).encode()
                 payload = _varint(0) + _varint(len(body)) + body
                 client.sendall(_varint(len(payload)) + payload)
                 if self.mode == "nopong":
@@ -556,6 +560,21 @@ def test_ping() -> None:
         entry = ServerEntry("Fake", "127.0.0.1", server.port, "1.21.1")
         check("ping_many accepts saved entries", ping_many([entry])[0].online)
         check("ping_many of nothing is nothing", ping_many([]) == [])
+        hostile = FakeServer("nested")
+        try:
+            both = [s.online for s in ping_many([("127.0.0.1", hostile.port), ("127.0.0.1", server.port)])]
+        except Exception as exc:  # noqa: BLE001
+            both = type(exc).__name__
+        finally:
+            hostile.close()
+        check("a server answering with endlessly nested JSON cannot spoil the others", both == [False, True], str(both))
+        loud = FakeServer("wall of text")
+        try:
+            status = ping("127.0.0.1", loud.port, timeout=3.0)
+        finally:
+            loud.close()
+        check("a wall of text is cut short", status.online and 0 < len(status.motd) <= 1000 and 0 < len(status.version_name) <= 100,
+              f"{len(status.motd)} {len(status.version_name)}")
     finally:
         server.close()
 

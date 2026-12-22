@@ -370,7 +370,7 @@ def _load_index(instance: Path) -> dict:
         data = json.loads((instance / MOD_INDEX_NAME).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}  # rebuilt below from what Modrinth says about healthy jars
     return data if isinstance(data, dict) else {}
 

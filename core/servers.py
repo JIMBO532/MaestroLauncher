@@ -903,6 +903,11 @@ class _Connection:
         return packet_id, body[offset:]
 
 
+# Far more than the game itself shows, and all the page has to draw.
+_MOTD_MAX = 1000
+_VERSION_NAME_MAX = 100
+
+
 def _parse_status(document: Any, status: ServerStatus) -> None:
     if not isinstance(document, dict):
         raise _PingFailure(_NOT_MINECRAFT)
@@ -919,10 +924,10 @@ def _parse_status(document: Any, status: ServerStatus) -> None:
     version = document.get("version")
     if isinstance(version, dict):
         name = version.get("name")
-        status.version_name = strip_formatting(name) if isinstance(name, str) else ""
+        status.version_name = strip_formatting(name)[:_VERSION_NAME_MAX] if isinstance(name, str) else ""
         status.protocol = as_int(version.get("protocol"))
     motd = flatten_chat(document.get("description", ""))
-    status.motd = "\n".join(line.strip() for line in motd.splitlines()).strip()
+    status.motd = "\n".join(line.strip() for line in motd.splitlines()).strip()[:_MOTD_MAX]
     favicon = document.get("favicon")
     if isinstance(favicon, str) and favicon.startswith(_FAVICON_PREFIX):
         compact = favicon.replace("\n", "")
@@ -951,7 +956,7 @@ def _status_exchange(conn: _Connection, host: str, port: int, status: ServerStat
         raise _PingFailure(_NOT_MINECRAFT)
     try:
         document = json.loads(body[offset:offset + length].decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise _PingFailure(_NOT_MINECRAFT) from exc
     _parse_status(document, status)
     status.online = True

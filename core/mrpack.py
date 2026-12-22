@@ -289,7 +289,7 @@ def _check_dependencies(dependencies: dict[str, str]) -> None:
 def _parse_index(raw: bytes) -> PackIndex:
     try:
         data = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise PackError("This pack's index file is damaged, so it can't be installed.") from exc
     if not isinstance(data, dict):
         raise PackError("This pack's index file is damaged, so it can't be installed.")

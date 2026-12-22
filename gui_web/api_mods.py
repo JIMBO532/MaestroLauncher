@@ -5,16 +5,36 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from core import dependencies, installer
+from core import dependencies, installer, modundo
 from core.installer import InstallError
 from core.mods import ModError
-from gui_web.api_extra import BUSY_MESSAGE
+from core.modundo import UndoError
+from gui_web.api_extra import BUSY_MESSAGE, UNEXPECTED, _Refusal
 
 LOG = logging.getLogger("maestro.mods")
 
 
 class ModsApi:
     """Mixed into app.Api. Only version and selection IDs cross the bridge."""
+
+    # -- undo the last update --------------------------------------------------
+
+    def mods_undo_update(self, version: str, variant: str) -> dict:
+        """Put back the jars the last Update all replaced."""
+        if not self._claim():
+            return {"ok": False, "error": BUSY_MESSAGE}
+        try:
+            back = modundo.undo(self._x_mod_target(version, variant))
+        except (_Refusal, UndoError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 -- a folder that cannot be read, say
+            LOG.exception("Undoing the last mod update failed")
+            return {"ok": False, "error": UNEXPECTED.format(detail=exc)}
+        finally:
+            self._release()
+        if not back:
+            return {"ok": True, "text": "Nothing to put back: those mods were deleted since."}
+        return {"ok": True, "text": f"Put back {len(back)} mod{'s' if len(back) > 1 else ''}: {', '.join(back)}."}
 
     # -- missing mods ----------------------------------------------------------
 

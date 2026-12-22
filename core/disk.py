@@ -7,9 +7,13 @@ holds a file for a moment.
 
 from __future__ import annotations
 
+import ctypes
 import errno
+import json
 import os
+import tempfile
 import time
+from pathlib import Path
 from typing import Callable, Optional, Union
 
 import requests
@@ -90,3 +94,60 @@ def replace(source: StrPath, target: StrPath, seconds: float = 1.0) -> None:
 def rename(source: StrPath, target: StrPath, seconds: float = 1.0) -> None:
     """``os.rename`` with the same patience. Never replaces an existing ``target``."""
     _patiently(os.rename, source, target, seconds)
+
+
+def write_json(path: Path, payload: object) -> None:
+    """Replace the old file only after the new JSON is complete."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temp = Path(handle.name)
+    try:
+        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+# --- the Recycle Bin --------------------------------------------------------------
+
+
+class _SHFILEOPSTRUCTW(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", ctypes.c_void_p),
+        ("wFunc", ctypes.c_uint),
+        ("pFrom", ctypes.c_wchar_p),
+        ("pTo", ctypes.c_wchar_p),
+        ("fFlags", ctypes.c_ushort),
+        ("fAnyOperationsAborted", ctypes.c_int),
+        ("hNameMappings", ctypes.c_void_p),
+        ("lpszProgressTitle", ctypes.c_wchar_p),
+    ]
+
+
+_FO_DELETE = 0x0003
+_FOF_SILENT = 0x0004
+_FOF_NOCONFIRMATION = 0x0010
+_FOF_ALLOWUNDO = 0x0040
+_FOF_NOERRORUI = 0x0400
+
+
+def recycle(path: Path) -> bool:
+    """Send a file or folder to the Recycle Bin. True if it is gone afterwards."""
+    if os.name != "nt":
+        return False
+    try:
+        shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return False
+    op = _SHFILEOPSTRUCTW()
+    op.hwnd = None
+    op.wFunc = _FO_DELETE
+    # pFrom is a list of NUL-terminated paths ending in an extra NUL; ctypes adds one.
+    op.pFrom = str(path.resolve()) + "\0"
+    op.pTo = None
+    op.fFlags = _FOF_ALLOWUNDO | _FOF_NOCONFIRMATION | _FOF_SILENT | _FOF_NOERRORUI
+    try:
+        result = shell32.SHFileOperationW(ctypes.byref(op))
+    except OSError:
+        return False
+    return result == 0 and not op.fAnyOperationsAborted and not path.exists()

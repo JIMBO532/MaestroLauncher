@@ -369,6 +369,10 @@
   var refreshModsButton = h("button", { class: "x-button", type: "button", text: "Refresh", onclick: function () { loadMods(); } });
   var checkButton = h("button", { class: "x-button", type: "button", text: "Check for updates", onclick: checkUpdates });
   var updateButton = h("button", { class: "x-button x-button--primary", type: "button", text: "Update all", onclick: updateAll });
+  var undoButton = h("button", {
+    class: "x-button", id: "mods-undo", type: "button", text: "Undo last update", hidden: true,
+    title: "Puts back the versions the last Update all replaced", onclick: undoUpdate
+  });
   var importButton = h("button", { class: "x-button x-button--wide", type: "button", text: "Import modpack…", onclick: function () { showModsView("import"); } });
 
   // Off unless asked for: Update all otherwise keeps stable mods on stable builds.
@@ -393,7 +397,7 @@
   }
 
   var modsListView = h("div", { class: "x-view" }, [
-    h("div", { class: "x-toolbar" }, [refreshModsButton, checkButton, updateButton]),
+    h("div", { class: "x-toolbar" }, [refreshModsButton, checkButton, updateButton, undoButton]),
     modsMessage,
     modsProgress.node,
     modsSummary,
@@ -496,7 +500,7 @@
   }
 
   function setModsControls(enabled) {
-    [refreshModsButton, checkButton, updateButton].forEach(function (b) {
+    [refreshModsButton, checkButton, updateButton, undoButton].forEach(function (b) {
       b.disabled = !enabled;
     });
   }
@@ -635,6 +639,25 @@
     });
   }
 
+  function undoUpdate() {
+    var bridge = api();
+    if (!bridge || !mods.selection || !guardModChange()) return;
+    setModsControls(false);
+    modsSummary.hidden = true;
+    setMessage(modsMessage, "Putting the previous versions back…", "info");
+    var key = mods.key;
+    bridge.mods_undo_update(mods.selection.version, mods.selection.variant).then(function (r) {
+      if (mods.key !== key) return;
+      setModsControls(true);
+      if (!r || !r.ok) {
+        setMessage(modsMessage, (r && r.error) || "Couldn't undo the update.", "error");
+        return;
+      }
+      showSummary({ text: r.text });
+      loadMods(true);
+    });
+  }
+
   function showSummary(payload) {
     clear(modsSummary);
     modsSummary.appendChild(h("div", { class: "x-summary__text", text: payload.text }));
@@ -661,6 +684,7 @@
       var scrolled = modsList.scrollTop;
       clear(modsList);
       setModsControls(true);
+      undoButton.hidden = !payload.undo;
       var notes = [];
       if (payload.running) notes.push("Minecraft is running with these mods. Close it to change them.");
       if (payload.offline) notes.push(payload.offlineMessage);
@@ -685,6 +709,7 @@
     onError: function (payload) {
       if (payload.key !== mods.key) return;
       clear(modsList);
+      undoButton.hidden = true;
       setModsControls(false);
       refreshModsButton.disabled = false;
       modsTitle.textContent = payload.vanilla ? "Vanilla" : "";

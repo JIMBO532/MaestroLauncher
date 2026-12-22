@@ -78,16 +78,7 @@ def checked_path(root: Path, path: Path) -> Path:
     return path
 
 
-def write_json(path: Path, payload: dict) -> None:
-    """Replace the old file only after the new JSON is complete."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        temp = Path(handle.name)
-    try:
-        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        disk.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
+write_json = disk.write_json
 
 
 @dataclass(frozen=True)

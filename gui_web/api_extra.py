@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from core import installer, instances, modmanager, mrpack, servers
+from core import installer, instances, modmanager, modundo, mrpack, servers
 from core.installer import Progress
 
 # A child of the launcher's "maestro" logger, so it lands in launcher.log.
@@ -298,6 +298,7 @@ class ExtraApi:
             "offline": offline,
             "offlineMessage": OFFLINE_MODS_MESSAGE if offline else "",
             "running": self._x_game_running_in(instance),
+            "undo": len(undo.mods) if (undo := modundo.last_update(instance)) else 0,
             "mods": [
                 {
                     "fileName": mod.file_name,

@@ -48,6 +48,7 @@ class Fixture:
         self._invite_error = ""
         self._betas = []
         self._installs = []
+        self._undo = 0
         self._big = self._servers = None
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
@@ -131,7 +132,7 @@ class Fixture:
         if self._big:
             return self._send("modManager", "onList", {**self._big, "key": self._mods_key})
         return self._send("modManager", "onList", {
-            "key": self._mods_key, "title": "Example",
+            "key": self._mods_key, "title": "Example", "undo": self._undo,
             "mods": [{"fileName": "fixture.jar", "enabled": True, "name": "Fixture", "version": "1"}],
         })
 
@@ -141,6 +142,10 @@ class Fixture:
             return self._send("content", "onInstallNeeds", {
                 "project": project, "accept": ["API", "off.jar.disabled"], "needs": ["<b>Fabric API</b>"], "enable": ["off"]})
         return self._send("content", "onInstallComplete", {"project": project})
+
+    def mods_undo_update(self, version: str, variant: str) -> dict:
+        self._undo = 0
+        return {"ok": True, "text": "Put back 1 mod: fixture-old.jar."}
 
     def install_missing_mods(self, version: str, variant: str, join: dict) -> dict:
         self._send("job", "onBusy", True)
@@ -437,6 +442,16 @@ def needs_scenario(api: Fixture, js, expect) -> None:
     del api._plays[plays:]
 
 
+def undo_scenario(api: Fixture, js, expect) -> None:
+    js("esc(); press('mods-toggle')")
+    expect("no undo without an update", "el('mods-panel').querySelector('.x-item') && el('mods-undo').hidden")
+    api._undo = 1
+    js("btn('mods-panel', 'Refresh').click()")
+    expect("an update can be undone", "!el('mods-undo').hidden && !el('mods-undo').disabled")
+    js("press('mods-undo')")
+    expect("undone, and said so", "el('mods-undo').hidden && el('mods-panel').innerText.includes('Put back 1 mod')")
+
+
 def broken_scenario(api: Fixture, js, expect) -> None:
     """Every call into Python fails outright: each control recovers and says so."""
     says = "Something went wrong inside the launcher"
@@ -680,6 +695,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         js("esc()")
         friends_scenario(api, js, expect)
         needs_scenario(api, js, expect)
+        undo_scenario(api, js, expect)
         broken_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")
         expect("theme saved", "document.documentElement.dataset.theme === 'slate' && localStorage.getItem('maestro.theme') === 'slate'")

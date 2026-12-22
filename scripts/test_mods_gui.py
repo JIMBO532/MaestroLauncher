@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -18,7 +19,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
 # The GUI configures logging at import. Never open the user's launcher log.
 logging.getLogger("maestro").addHandler(logging.NullHandler())
-from core import instances, preflight  # noqa: E402
+from core import disk, instances, preflight  # noqa: E402
 from fake_modrinth import FakeModrinth, jar  # noqa: E402
 from gui_web import app  # noqa: E402
 
@@ -135,6 +136,31 @@ class MissingBeforePlay(ModsCase):
         self.fix()
         self.assertEqual((self.names(), self.pushed("onFixed")), ({"lamp.jar"}, []))
         self.assertIn("Close Minecraft first", self.pushed("onError")[0])
+
+
+class UndoButton(ModsCase):
+    def test_update_undo_and_refusals(self) -> None:
+        self.enterContext(patch.object(disk, "recycle", side_effect=lambda p: shutil.rmtree(p) or True))
+        self.assertIn("no mod update to undo", self.api.mods_undo_update(VERSION, self.variant)["error"])
+        for version in ("1.0", "2.0"):
+            self.service.add("lamp", "LAMP", jar("lamp", version), version=version)
+        self.folder.mkdir(exist_ok=True)
+        (self.folder / "lamp-1.0.jar").write_bytes(jar("lamp", "1.0"))
+        self.assertTrue(self.api.mods_update_all(VERSION, self.variant)["ok"])
+        self.api.mods_list(VERSION, self.variant)
+        self.assertEqual((self.names(), self.pushed("onList")[-1]["undo"]), ({"lamp-2.0.jar"}, 1))
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api._running_instance = self.item.directory
+        self.assertIn("Close Minecraft first", self.api.mods_undo_update(VERSION, self.variant)["error"])
+        self.api._game = None
+        self.api._busy = True
+        self.assertFalse(self.api.mods_undo_update(VERSION, self.variant)["ok"])
+        self.api._busy = False
+        self.assertEqual(self.names(), {"lamp-2.0.jar"})
+        self.assertIn("Put back 1 mod: lamp-1.0.jar", self.api.mods_undo_update(VERSION, self.variant)["text"])
+        self.assertEqual(self.names(), {"lamp-1.0.jar"})
+        self.assertFalse(self.api._busy)
 
 
 if __name__ == "__main__":

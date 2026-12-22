@@ -12,7 +12,6 @@ handling) and nothing else. No GUI imports.
 from __future__ import annotations
 
 import base64
-import ctypes
 import hashlib
 import json
 import os
@@ -28,7 +27,7 @@ from typing import Any, Callable, Optional
 
 import requests
 
-from core import disk, net
+from core import disk, modundo, net
 from core.installer import Progress, ProgressCallback
 from core.mods import (
     CHUNK_SIZE,
@@ -44,10 +43,6 @@ from core.mods import (
 MODS_DIRNAME = "mods"
 ENABLED_SUFFIX = ".jar"
 DISABLED_SUFFIX = ".jar.disabled"
-
-# Old jars replaced by an update wait here (not ending in .jar, and in a
-# subfolder Fabric never scans) until they are in the Recycle Bin.
-REPLACED_DIRNAME = ".maestro-replaced"
 
 # An icon bigger than this is not worth inlining into the GUI as a data: URL.
 ICON_MAX_BYTES = 64 * 1024
@@ -488,51 +483,9 @@ def set_enabled(instance_directory: Path | str, file_name: str, enabled: bool) -
 # --------------------------------------------------------------------------- delete
 
 
-class _SHFILEOPSTRUCTW(ctypes.Structure):
-    _fields_ = [
-        ("hwnd", ctypes.c_void_p),
-        ("wFunc", ctypes.c_uint),
-        ("pFrom", ctypes.c_wchar_p),
-        ("pTo", ctypes.c_wchar_p),
-        ("fFlags", ctypes.c_ushort),
-        ("fAnyOperationsAborted", ctypes.c_int),
-        ("hNameMappings", ctypes.c_void_p),
-        ("lpszProgressTitle", ctypes.c_wchar_p),
-    ]
-
-
-_FO_DELETE = 0x0003
-_FOF_SILENT = 0x0004
-_FOF_NOCONFIRMATION = 0x0010
-_FOF_ALLOWUNDO = 0x0040
-_FOF_NOERRORUI = 0x0400
-
-
-def _recycle(path: Path) -> bool:
-    """Send one file to the Recycle Bin. True if it is gone afterwards."""
-    if os.name != "nt":
-        return False
-    try:
-        shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
-    except (AttributeError, OSError):
-        return False
-    op = _SHFILEOPSTRUCTW()
-    op.hwnd = None
-    op.wFunc = _FO_DELETE
-    # pFrom is a list of NUL-terminated paths ending in an extra NUL; ctypes adds one.
-    op.pFrom = str(path.resolve()) + "\0"
-    op.pTo = None
-    op.fFlags = _FOF_ALLOWUNDO | _FOF_NOCONFIRMATION | _FOF_SILENT | _FOF_NOERRORUI
-    try:
-        result = shell32.SHFileOperationW(ctypes.byref(op))
-    except OSError:
-        return False
-    return result == 0 and not op.fAnyOperationsAborted and not path.exists()
-
-
 def _remove(path: Path, use_recycle_bin: bool) -> bool:
     """Recycle, else unlink. Returns True if it went to the Recycle Bin."""
-    if use_recycle_bin and _recycle(path):
+    if use_recycle_bin and disk.recycle(path):
         return True
     path.unlink()
     return False
@@ -823,7 +776,9 @@ def check_updates(
     return results
 
 
-def _apply_update(folder: Path, update: ModUpdate, cancel_event: Optional[threading.Event]) -> str:
+def _apply_update(
+    folder: Path, update: ModUpdate, cancel_event: Optional[threading.Event], undo: modundo.Recorder,
+) -> str:
     """Download, verify and swap one mod. Returns the new file name."""
     old_path = folder / update.file_name
     if not old_path.is_file():
@@ -846,13 +801,10 @@ def _apply_update(folder: Path, update: ModUpdate, cancel_event: Optional[thread
         cancel_event=cancel_event,
     )
 
-    aside_dir = folder / REPLACED_DIRNAME
     try:
-        aside_dir.mkdir(exist_ok=True)
-        aside = aside_dir / f"{update.file_name}.{int(time.time())}.{random.randrange(1 << 20)}.replaced"
-        # Move the old jar out first: if Minecraft holds it open this fails
-        # before anything has changed.
-        disk.rename(old_path, aside)
+        # The old jar moves out first: if Minecraft holds it open this fails
+        # before anything has changed. It waits there for "Undo last update".
+        undo.keep(old_path, new_name)
     except PermissionError as exc:
         temp.unlink(missing_ok=True)
         raise ModManagerError("it is in use -- close Minecraft first, then try again") from exc
@@ -864,20 +816,9 @@ def _apply_update(folder: Path, update: ModUpdate, cancel_event: Optional[thread
         disk.rename(temp, target)
     except OSError as exc:
         temp.unlink(missing_ok=True)
-        try:
-            disk.rename(aside, old_path)
-        except OSError:
-            pass
+        undo.put_back()
         raise ModManagerError(f"couldn't put the new file in place. {disk.explain(exc)}") from exc
-
-    try:
-        _remove(aside, use_recycle_bin=True)
-    except OSError:
-        pass  # Parked in .maestro-replaced/, which Fabric never loads; harmless.
-    try:
-        aside_dir.rmdir()
-    except OSError:
-        pass
+    undo.arrived()
     return new_name
 
 
@@ -893,7 +834,7 @@ def update_all(
 
     Each new jar is downloaded beside the old one, checked against Modrinth's
     sha512, then swapped in under its new name; a disabled mod stays disabled.
-    The old jar goes to the Recycle Bin only after the new one is in place.
+    The old jars are kept until the next update, for ``modundo.undo``.
     Mods Modrinth doesn't know are never touched. One mod failing does not stop
     the others. Cancelling stops between (or during) downloads and leaves every
     mod not yet reached as it was. Raises ModManagerUnavailable if the update
@@ -906,6 +847,11 @@ def update_all(
         if on_progress:
             on_progress(Progress(status, current, total))
 
+    for left in folder.glob(".*.part"):  # From an update that was killed; nothing else is running one.
+        try:
+            left.unlink()
+        except OSError:
+            pass
     emit("Checking for mod updates", 0, 0)
     updates = check_updates(instance_directory, minecraft_version, loader, allow_prerelease)
     pending = [u for u in updates if u.update_available]
@@ -916,6 +862,7 @@ def update_all(
             summary.skipped.append(update.file_name)
 
     total = len(pending)
+    undo = modundo.Recorder(folder)
     for index, update in enumerate(pending):
         if cancel_event is not None and cancel_event.is_set():
             summary.cancelled = True
@@ -923,7 +870,7 @@ def update_all(
             break
         emit(f"Updating {update.file_name}", index, total)
         try:
-            new_name = _apply_update(folder, update, cancel_event)
+            new_name = _apply_update(folder, update, cancel_event, undo)
         except ModManagerCancelled:
             summary.cancelled = True
             summary.skipped.extend(u.file_name for u in pending[index:])

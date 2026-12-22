@@ -159,10 +159,10 @@ def test_presence() -> None:
     check("a friend sees status and server", seen["status"] == "online" and seen["activity"] == ON_SERVER, repr(seen))
     parsed = friends.Friend.from_payload(seen)
     check("the launcher understands it", parsed.activity.host == "play.example.net" and parsed.to_dict()["joinable"])
-    control("advance", seconds=149)
+    control("advance", seconds=239)
     check("still online just before the limit", bob.sees(amy)["status"] == "online")
     control("advance", seconds=1)
-    check("no heartbeat for 150 seconds means offline, with no activity",
+    check("no heartbeat for four minutes means offline, with no activity",
           bob.sees(amy) == {"id": amy.id, "name": "Amy", "status": "offline"})
     amy.sync("away", {"kind": "launcher"})
     check("away is shown", bob.sees(amy)["status"] == "away")
@@ -269,6 +269,15 @@ def test_invites() -> None:
         if online != "online":
             break
     check("and staying put never looks offline", online == "online")
+    lost = friends.HEARTBEAT_SECONDS * 1.5 * (1 + friends.RETRY_SPREAD) + sum(friends.TIMEOUT)
+    for every, label in ((friends.HEARTBEAT_SECONDS, "in the background"), (friends.HEARTBEAT_SECONDS * friends.QUIET_FACTOR, "away"), (30.0, "on 1.7")):
+        seen = set()
+        for step in range(8):
+            # Every fourth check never arrives, and its retry comes late.
+            control("advance", seconds=every - 1 if step % 4 != 3 else every + lost - friends.HEARTBEAT_SECONDS)
+            seen.add(bob.sees(eve)["status"])
+            eve.sync("online", {"kind": "playing"})
+        check(f"nor does a lost check {label}", seen == {"online"}, repr(seen))
 
     def hour(status: str, every: float) -> int:
         """Rows written by an hour of nothing happening. The free plan has 100,000 a day."""
@@ -280,8 +289,8 @@ def test_invites() -> None:
         return control("writes") - before
 
     spent = {name: hour("online", every) for name, every in (
-        ("watching", friends.WATCHING_SECONDS), ("playing", friends.HEARTBEAT_SECONDS), ("nobody there", friends.HEARTBEAT_SECONDS * 2))}
-    check("an hour costs at most 72 written rows, however often it checks", all(0 < n <= 72 for n in spent.values()), repr(spent))
+        ("watching", friends.WATCHING_SECONDS), ("playing", friends.HEARTBEAT_SECONDS), ("nobody there", friends.HEARTBEAT_SECONDS * friends.QUIET_FACTOR), ("version 1.7", 30.0))}
+    check("an hour costs at most 40 written rows, however often it checks", all(0 < n <= 40 for n in spent.values()), repr(spent))
     spent = hour("hidden", friends.HEARTBEAT_SECONDS)
     check("appearing offline has nothing to write down", spent == 0, str(spent))
     check("and coming back is seen at once", bob.sees(eve)["status"] == "offline" and eve.sync("online") is not None

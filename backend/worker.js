@@ -9,10 +9,11 @@
 // opted in), only while they are online, and only accepted friends can read it.
 // An invite shows it to the one friend who was invited, for a few minutes.
 
-const TTL_SECONDS = 150;
-// An unchanged heartbeat is only written down this often. Launchers ask far more
-// often than that, and the free plan counts written rows.
-const REWRITE_SECONDS = 45;
+const TTL_SECONDS = 240;
+// An unchanged heartbeat is only written down this often: every second one of a
+// launcher in the background. The free plan counts written rows. Two of these and a
+// lost heartbeat must fit in TTL_SECONDS.
+const REWRITE_SECONDS = 90;
 const INVITE_SECONDS = 300;
 // Pressing Invite again this soon does not pop up a second time.
 const INVITE_REPEAT_SECONDS = 30;

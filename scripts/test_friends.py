@@ -665,8 +665,8 @@ def test_service(mock: MockService, folder: Path) -> None:
     count = len(mock.syncs())
     time.sleep(0.1)
     check("no extra heartbeats while nothing changes", len(mock.syncs()) == count)
-    rig.later(61)
-    check("the next heartbeat comes after a minute", wait_for(lambda: len(service.state()["friends"]) == 3))
+    rig.later(101)
+    check("the next heartbeat comes by itself", wait_for(lambda: len(service.state()["friends"]) == 3))
     shown = service.state()["friends"]
     check("online first, then away, then offline", [f["name"] for f in shown] == ["Bob", "Amy", "Zed"])
     check("only the friend on a shared server is joinable", [f["joinable"] for f in shown] == [True, False, False])
@@ -674,7 +674,7 @@ def test_service(mock: MockService, folder: Path) -> None:
     check("the friend's server is available to Join", service.friend("u1", BOB).activity.host == "mc.example.org")
     check("the page was told", rig.states and rig.states[-1] == service.state())
 
-    rig.later(61)
+    rig.later(101)
     rig.idle = 700.0
     check("idle becomes Away by itself", wait_for(lambda: mock.syncs()[-1]["status"] == "away"))
     rig.idle = 1.0
@@ -698,11 +698,11 @@ def test_service(mock: MockService, folder: Path) -> None:
     print("\nService down\n")
     wait_for(lambda: service.state()["status"] == "online")
     mock.fail = (503, b"nope")
-    rig.later(61)
+    rig.later(101)
     check("a failure is explained", wait_for(lambda: "Can't reach" in service.state()["message"]))
     check("a recent list is kept through a blip", service.state()["friends"][0]["status"] == "online")
     count = len(mock.calls)
-    rig.later(30)
+    rig.later(15)
     time.sleep(0.1)
     check("no hammering while it is down", len(mock.calls) == count)
     rig.later(friends.PRESENCE_TTL_SECONDS)
@@ -718,9 +718,9 @@ def test_service(mock: MockService, folder: Path) -> None:
     rig.later(friends.MAX_RETRY_SECONDS)
     check("it recovers by itself", wait_for(lambda: service.state()["connected"] and not service.state()["message"]))
     mock.known.clear()
-    rig.later(61)
+    rig.later(101)
     wait_for(lambda: "Can't reach" in service.state()["message"])
-    rig.later(61)
+    rig.later(101)
     check("an identity the service forgot registers again with the same secret",
           wait_for(lambda: mock.known == [secret]) and wait_for(lambda: service.state()["connected"]))
 
@@ -772,6 +772,7 @@ def test_pace(mock: MockService, folder: Path) -> None:
     service.set_account("p1", "Pat")
     service.set_enabled("p1", True)
     wait_for(lambda: service.state()["connected"])
+    secret = mock.known[-1]
 
     def syncs_after(seconds: float) -> bool:
         count = len(mock.syncs())
@@ -781,12 +782,21 @@ def test_pace(mock: MockService, folder: Path) -> None:
 
     fast = friends.WATCHING_SECONDS
     check("in the background nothing goes out early", not syncs_after(fast + 1))
+    check("with no friend online there is no hurry", not syncs_after(50) and syncs_after(36))
+    mock.lists[secret] = {"friends": [{"id": BOB, "name": "Bob", "status": "online", "activity": {"kind": "launcher"}}]}
+    syncs_after(101)
+    check("with a friend online it checks every minute", not syncs_after(58) and syncs_after(3))
+    time.sleep(0.1)
+    count = len(mock.syncs())
+    rig.later(fast + 1)
     rig.watching = True
-    check("looking at the launcher checks at once", wait_for(lambda: len(mock.syncs()) == 2))
+    check("looking at the launcher checks at once", wait_for(lambda: len(mock.syncs()) == count + 1))
     check("and then about every ten seconds", not syncs_after(fast - 2) and syncs_after(3))
+    rig.idle = friends.WATCHING_IDLE_SECONDS + 1
+    check("a launcher left in front counts as the background", not syncs_after(fast + 1))
     rig.idle = friends.AWAY_AFTER_SECONDS + 1
     syncs_after(fast + 1)  # Becoming Away is itself news.
-    check("nobody at the PC: not even with the launcher in front", not syncs_after(61) and syncs_after(60))
+    check("nobody at the PC: not even with the launcher in front", not syncs_after(61) and syncs_after(36))
     rig.idle = 0.0
     syncs_after(fast + 1)
     mock.fail = (503, b"{}")
@@ -795,7 +805,12 @@ def test_pace(mock: MockService, folder: Path) -> None:
     mock.fail = None
     service.stop()
     check("Windows says what is in front", idle.in_front() in (True, False))
-    check("a real interval keeps friends visible", friends.HEARTBEAT_SECONDS * 2 + 45 < friends.PRESENCE_TTL_SECONDS)
+    slowest = friends.HEARTBEAT_SECONDS * friends.QUIET_FACTOR
+    retry = friends.HEARTBEAT_SECONDS / 2 * (1 + friends.RETRY_SPREAD)
+    check("one lost check never makes a player look offline",
+          slowest + retry + sum(friends.TIMEOUT) + friends.TICK_SECONDS < friends.PRESENCE_TTL_SECONDS)
+    eight_hours = 8 * 3600 / friends.HEARTBEAT_SECONDS
+    check("200 launchers open for eight hours fit the free 100,000 a day", 200 * eight_hours <= 100_000, str(eight_hours))
 
 
 def test_backoff(mock: MockService, folder: Path) -> None:
@@ -820,9 +835,9 @@ def test_backoff(mock: MockService, folder: Path) -> None:
             rig.later(10_000)
             check(f"{label}: it recovers by itself", wait_for(lambda: rig.service.state()["connected"]) and session.failures == 0)
             rig.service.stop()
-        check(f"{label}: each try waits longer, up to ten minutes", waits[0.0] == [60, 120, 240, 480, 600, 600, 600], repr(waits))
+        check(f"{label}: each try waits longer, up to ten minutes", waits[0.0] == [30, 60, 120, 240, 480, 600, 600], repr(waits))
         check(f"{label}: launchers do not all come back at the same moment",
-              waits[1.0] == [75, 150, 300, 600, 750, 750, 750], repr(waits))
+              waits[1.0] == [38, 75, 150, 300, 600, 750, 750], repr(waits))
 
 
 def test_invites(mock: MockService, folder: Path) -> None:
@@ -839,7 +854,7 @@ def test_invites(mock: MockService, folder: Path) -> None:
            {**good, "activity": {**server, "host": "10.0.0.5"}}, {**good, "activity": {**server, "host": "--demo"}},
            {**good, "activity": {**server, "kind": "singleplayer"}}, {**good, "activity": None}, "x", None]
     mock.lists[secret] = {"invites": bad + [{**good, "name": "<b>"}]}
-    rig.later(61)
+    rig.later(101)
     check("only invites to a real public server are shown", wait_for(lambda: service.state()["invites"])
           and service.state()["invites"] == [{"id": BOB, "name": "Player", "at": 1000,
                                               "activity": "Playing on mc.example.org · 1.21.4"}], repr(service.state()["invites"]))
@@ -847,11 +862,11 @@ def test_invites(mock: MockService, folder: Path) -> None:
     for args in (("i1", BOB, 999), ("i1", ALICE, 1000), ("i2", BOB, 1000), ("i1", None, None)):
         check(f"{args[0]} {str(args[1])[:3]} {args[2]} cannot", bool(raises(FriendsError, lambda a=args: service.invitation(*a))))
     check("not now hides it", service.dismiss_invite("i1", BOB, 1000)["invites"] == [])
-    rig.later(61)
+    rig.later(101)
     time.sleep(0.1)
     check("and it stays hidden", service.state()["invites"] == [])
     mock.lists[secret] = {"invites": [{**good, "at": 1300}]}
-    rig.later(61)
+    rig.later(101)
     check("a newer one shows", wait_for(lambda: [i["at"] for i in service.state()["invites"]] == [1300]))
     mock.fail = (503, b"{}")
     rig.later(friends.PRESENCE_TTL_SECONDS)
@@ -889,7 +904,7 @@ def test_switching(mock: MockService, folder: Path) -> None:
 
     mock.gate = threading.Event()
     mock.arrived.clear()
-    rig.later(61)
+    rig.later(101)
     mock.arrived.wait(5)  # Alice's heartbeat is now in flight.
     started = time.monotonic()
     service.set_account(None)

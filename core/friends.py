@@ -41,11 +41,14 @@ LOG = logging.getLogger("maestro")
 STORE_FILENAME = "friends.json"
 STORE_FORMAT = 1
 
-# How often to check. Quickly while someone is looking at the launcher, so a request
-# or an invite shows up soon; otherwise less often, and half that often with nobody
-# at the PC. Every check counts against the service's daily allowance.
+# How often to check. Quickly while someone is using the launcher, so a request or an
+# invite shows up soon; otherwise less often, and less still with nobody at the PC or
+# no friend online to see or invite us. Every check counts against the service's daily
+# allowance of 100,000: these numbers fit 200 people who leave it open for eight hours.
 WATCHING_SECONDS = 10.0
-HEARTBEAT_SECONDS = 30.0
+WATCHING_IDLE_SECONDS = 120.0
+HEARTBEAT_SECONDS = 60.0
+QUIET_FACTOR = 1.6
 # The service calls anyone unseen this long offline; a cached list this old is
 # no longer believed here either, so neither side can show a ghost.
 PRESENCE_TTL_SECONDS = 150.0
@@ -1060,7 +1063,7 @@ class FriendsService:
                 not session.failures
                 and session.last_ok is not None
                 and now - session.last_ok >= WATCHING_SECONDS
-                and not self._deserted(idle_for)
+                and (idle_for is None or idle_for < WATCHING_IDLE_SECONDS)
                 and self._watching()
             )
             if now < session.next_at and not changed and not watched:
@@ -1094,7 +1097,8 @@ class FriendsService:
         session.failures += 1
         session.error = message
         session.last_try = self._clock()
-        delay = min(self._heartbeat * 2 ** min(session.failures - 1, 6), MAX_RETRY_SECONDS)
+        # The first retry is quick: one lost check must not make us look offline.
+        delay = min(self._heartbeat / 2 * 2 ** min(session.failures - 1, 6), MAX_RETRY_SECONDS)
         session.next_at = session.last_try + delay * (1 + RETRY_SPREAD * self._jitter())
 
     def _ensure_registered(self, session: _Session) -> None:
@@ -1135,7 +1139,8 @@ class FriendsService:
             session.failures, session.error = 0, ""
             # A choice made while this was in flight still has to go out.
             settled = self._presence(session, activity, idle_for) == presence
-            pause = self._heartbeat * (2 if self._deserted(idle_for) else 1)
+            quiet = self._deserted(idle_for) or all(f.status == "offline" for f in session.people["friends"])
+            pause = self._heartbeat * (QUIET_FACTOR if quiet else 1)
             session.next_at = session.last_ok + (pause if settled else 0.0)
             if not settled:
                 self._wake = True

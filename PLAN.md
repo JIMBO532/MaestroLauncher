@@ -210,7 +210,7 @@ Requested 2026-12-17. Code signing is out of scope.
 Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of scope.
 
 - [x] CI runs every headless test script before a release, not only six
-- [ ] A test reproduces a mod installed without the mod it requires
+- [x] A test reproduces a mod installed without the mod it requires
 - [ ] Update all stays on stable releases unless the installed file is already a beta or alpha
 - [ ] No button or input stays disabled after a failed or rejected call
 - [ ] Leftover `.candidate-*` folders from killed mod installs are removed safely

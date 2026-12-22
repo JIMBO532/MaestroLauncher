@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
-from core import __version__, disk, installer, launch, preflight
+from core import __version__, disk, installer, launch, loaders, preflight
 from core.mods import read_fabric_metadata
 
 LAUNCHER_LOG_LINES = 400
@@ -283,8 +283,8 @@ def mod_list(instance_directory: Path | str) -> list[str]:
     lines = []
     for jar in entries:
         enabled = jar.name.endswith(".jar")
-        meta = read_fabric_metadata(jar)
-        described = f"{meta.mod_id} {meta.version}" if meta and meta.mod_id else "no Fabric metadata"
+        meta = read_fabric_metadata(jar, None)
+        described = f"{meta.mod_id} {meta.version}" if meta and meta.mod_id else "does not say what it is"
         lines.append(f"  [{'on ' if enabled else 'off'}] {jar.name}  ({described})")
     return lines
 
@@ -304,7 +304,7 @@ def _loader_line(game: Path, version_id: str, variant: str) -> str:
     if variant == "vanilla" or profile is None:
         loader = "none" if variant == "vanilla" else "not installed yet"
     else:
-        loader = f"Fabric {preflight.fabric_loader_version(profile, game) or 'unknown'}"
+        loader = f"{loaders.label(loaders.of_profile(profile) or 'fabric')} {preflight.loader_version(profile, game) or 'unknown'}"
     return f"Minecraft {minecraft} ({variant}), profile {profile or 'not installed'}, loader {loader}"
 
 

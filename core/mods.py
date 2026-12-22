@@ -25,14 +25,13 @@ import shutil
 import tempfile
 import time
 import zipfile
-import zlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 import requests
 
-from core import __version__, disk, net
+from core import __version__, disk, loaders, modfile, net
 from core.installer import Progress, ProgressCallback
 
 API_ROOT = "https://api.modrinth.com/v2"
@@ -46,8 +45,8 @@ API_ROOT_V3 = "https://api.modrinth.com/v3"
 # changes what the button installs without a code change.
 OPTIMIZATION_COLLECTION = "MzYTXwDl"
 
-# Collections are mod lists, and Fabric is the only mod loader this launcher
-# installs (vanilla can be played, but loads no mods).
+# The built-in versions run on Fabric; instances and modpacks may name another
+# loader (core/loaders.py).
 MOD_LOADER_DEFAULT = "fabric"
 
 # Modrinth's docs ask every client to identify itself and to include a contact.
@@ -317,7 +316,7 @@ def search_page(
     if game_version:
         facets.append([f"versions:{game_version}"])
     if loader and project_type not in LOADERLESS_TYPES:
-        facets.append([f"categories:{loader}"])
+        facets.append([f"categories:{name}" for name in loaders.modrinth(loader)])
     if category:
         facets.append([f"categories:{category}"])
 
@@ -388,7 +387,7 @@ def resolve_version(
 
     params: dict[str, Any] = {"game_versions": json.dumps([game_version])}
     if loader and resolved_type not in LOADERLESS_TYPES:
-        params["loaders"] = json.dumps([loader])
+        params["loaders"] = json.dumps(loaders.modrinth(loader))
 
     payload = _api_get(f"/project/{project}/version", params)
     if not isinstance(payload, list):
@@ -402,7 +401,7 @@ def resolve_version(
         and (
             not loader
             or resolved_type in LOADERLESS_TYPES
-            or loader in (version.get("loaders") or ())
+            or loaders.fits(loader, version.get("loaders"))
         )
     ]
     candidates = [
@@ -412,7 +411,7 @@ def resolve_version(
     ]
 
     if not candidates:
-        wanted = f"Minecraft {game_version}" + (f" + {loader}" if loader else "")
+        wanted = f"Minecraft {game_version}" + (f" + {loaders.NAMES.get(loader, loader)}" if loader else "")
         hint = f" yet, {ONLY_BETAS}" if compatible else ""
         raise ModError(f"'{project}' has no version for {wanted}{hint}.")
 
@@ -741,57 +740,32 @@ class FabricMod:
     hard_breaks: tuple[str, ...] = ()
 
 
-def read_fabric_metadata(jar: Path | str) -> Optional[FabricMod]:
-    """Read a mod jar's own metadata, or None if it has none we understand."""
+def read_fabric_metadata(jar: Path | str, loader: Optional[str] = "fabric") -> Optional[FabricMod]:
+    """Read a mod jar's own metadata, or None if it has none we understand.
+
+    ``loader`` says whose; None takes whichever is there.
+    """
     path = Path(jar)
     try:
         with zipfile.ZipFile(path) as archive:
-            if archive.getinfo("fabric.mod.json").file_size > 1024 * 1024:
-                return None
-            raw = archive.read("fabric.mod.json").decode("utf-8")
-    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError, RuntimeError, EOFError, zlib.error):
+            data = modfile.read(archive, loader)
+    except modfile.BAD_JAR:
         return None
-
-    try:
-        # Some mods ship a fabric.mod.json with trailing commas or comments;
-        # those are not worth a parser, they are worth not crashing over.
-        data = json.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(data, dict):
-        return None
-
-    depends = data.get("depends")
-    depends = depends if isinstance(depends, dict) else {}
-    declared_breaks: dict[str, str] = {}
-    hard_breaks = []
-    for key in ("breaks", "conflicts"):
-        section = data.get(key)
-        if isinstance(section, dict):
-            for name, constraint in section.items():
-                declared_breaks[str(name)] = str(constraint)
-                if key == "breaks" and constraint == "*":
-                    hard_breaks.append(str(name))
-
     return FabricMod(
-        mod_id=str(data.get("id", "")),
-        version=str(data.get("version", "")),
-        minecraft=str(depends.get("minecraft", "")),
-        breaks=declared_breaks,
-        filename=path.name,
-        hard_breaks=tuple(hard_breaks),
+        mod_id=data.mod_id, version=data.version, minecraft=data.minecraft, breaks=dict(data.breaks),
+        filename=path.name, hard_breaks=data.hard_breaks,
     )
 
 
-def _enabled_mods(directory: Path | str) -> list[FabricMod]:
+def _enabled_mods(directory: Path | str, loader: Optional[str] = "fabric") -> list[FabricMod]:
     folder = Path(directory).expanduser() / SUBDIRECTORY["mod"]
     return [meta for path in sorted(folder.glob("*.jar"))
-            if (meta := read_fabric_metadata(path)) and meta.mod_id]
+            if (meta := read_fabric_metadata(path, loader)) and meta.mod_id]
 
 
-def blocking_pair(directory: Path | str) -> Optional[tuple[str, str]]:
+def blocking_pair(directory: Path | str, loader: Optional[str] = "fabric") -> Optional[tuple[str, str]]:
     """Only unconditional Fabric 'breaks' prevent Play. 'conflicts' is advisory."""
-    enabled = _enabled_mods(directory)
+    enabled = _enabled_mods(directory, loader)
     ids = {meta.mod_id for meta in enabled}
     for meta in enabled:
         for other in meta.hard_breaks:

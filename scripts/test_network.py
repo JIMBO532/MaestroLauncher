@@ -17,7 +17,8 @@ import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -167,6 +168,23 @@ class Portal(unittest.TestCase):
             asm.write_bytes(GOOD[:20])  # Cut off by a crash, long ago.
             self.assertEqual(installer.install_fabric_loader("1.21.1", self.folder), profile)
             self.assertEqual(asm.read_bytes(), GOOD)
+
+
+class DroppedOnce(unittest.TestCase):
+    def test_a_loader_install_is_tried_once_more(self) -> None:
+        for drops, works in ((1, True), (2, False)):
+            install = Mock(side_effect=[requests.exceptions.ConnectionError("reset")] * drops + ["quilt-loader-1-1.21.1"])
+            loader = SimpleNamespace(is_minecraft_version_supported=lambda _version: True, install=install)
+            with (tempfile.TemporaryDirectory() as folder, patch.object(mll.mod_loader, "get_mod_loader", return_value=loader),
+                  patch.object(installer.loaders, "newest", return_value="1"), patch.object(installer, "RETRY_AFTER_S", 0),
+                  patch.object(installer, "_drop_broken_libraries", return_value=[]),
+                  patch.object(installer, "find_java_executable", return_value="java.exe"), self.assertLogs("maestro.installer", "WARNING")):
+                if works:
+                    self.assertEqual(installer.install_loader("quilt", "1.21.1", folder), "quilt-loader-1-1.21.1")
+                else:
+                    with self.assertRaises(installer.InstallError):
+                        installer.install_loader("quilt", "1.21.1", folder)
+            self.assertEqual(install.call_count, 2)
 
 
 class Reasons(unittest.TestCase):

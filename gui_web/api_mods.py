@@ -11,7 +11,7 @@ from core import badmod, browse, dependencies, installer, markdown, modmanager, 
 from core.installer import InstallError
 from core.mods import ModError
 from core.modundo import UndoError
-from gui_web.api_extra import BUSY_MESSAGE, MOD_LOADER, UNEXPECTED, _Refusal
+from gui_web.api_extra import BUSY_MESSAGE, UNEXPECTED, _Refusal
 
 LOG = logging.getLogger("maestro.mods")
 _PROJECT = re.compile(r"[\w!@$()`.+,\"\-']{1,64}", re.ASCII)  # Modrinth's own rule for slugs
@@ -100,15 +100,15 @@ class ModsApi:
     def content_categories(self) -> dict:
         return {"ok": True, "categories": browse.CATEGORIES}
 
-    def content_details(self, project: str, version: str) -> dict:
+    def content_details(self, project: str, version: str, variant: str = "fabric") -> dict:
         """One project's page, pushed as details.onLoaded. Reading never waits for another job."""
         if not isinstance(project, str) or not _PROJECT.fullmatch(project):
             return {"ok": False, "error": "Modrinth has no such project."}
-        return self._spawn("maestro-content-details", self._content_details_worker, project, str(version))
+        return self._spawn("maestro-content-details", self._content_details_worker, project, str(version), str(variant))
 
-    def _content_details_worker(self, project: str, version: str) -> None:
+    def _content_details_worker(self, project: str, version: str, variant: str) -> None:
         try:
-            found = browse.details(project, version, MOD_LOADER)
+            found = browse.details(project, version, self._loader_for(version, variant))
         except Exception as exc:  # noqa: BLE001 -- ModError says it in plain words
             if not isinstance(exc, ModError):
                 LOG.exception("Reading a project page failed")
@@ -161,7 +161,8 @@ class ModsApi:
                     or installer.base_game_version(request["version"], directory))
             instance = self._content_instance(request["version"], request["variant"], directory)
             self._status("Looking for the missing mods on Modrinth…")
-            report = dependencies.install_missing(instance, base, on_progress=self._reporter())
+            report = dependencies.install_missing(
+                instance, base, self._loader_for(request["version"], request["variant"]), on_progress=self._reporter())
         except Exception as exc:  # noqa: BLE001 -- ModError and InstallError say it in plain words
             if not isinstance(exc, (ModError, InstallError)):
                 LOG.exception("Installing the missing mods failed")

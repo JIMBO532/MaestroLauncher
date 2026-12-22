@@ -33,7 +33,7 @@ from typing import Optional
 import minecraft_launcher_lib as mll
 import requests
 
-from core import disk, installer, mods, net, preflight
+from core import disk, installer, loaders, mods, net, preflight
 from core.installer import InstallError, Progress, ProgressCallback
 
 SNAPSHOT_FOLDERS = ("versions", "libraries", "assets", "runtime")
@@ -276,7 +276,7 @@ def _verify_vanilla(
     return callback.checked + 2
 
 
-def _repair_fabric(
+def _repair_loader(
     minecraft_version: str,
     variant: str,
     profile_id: Optional[str],
@@ -285,23 +285,25 @@ def _repair_fabric(
     cancel_event: Optional[threading.Event],
     loader_version: Optional[str] = None,
 ) -> tuple[str, int]:
-    """Re-run the Fabric install (and rewrite the Optimized profile). Returns
+    """Re-run the mod loader's install (and rewrite the Optimized profile). Returns
     (profile ID, files checked)."""
-    loader = loader_version or (preflight.fabric_loader_version(profile_id, game) if profile_id else None)
+    loader = loader_version or (preflight.loader_version(profile_id, game) if profile_id else None)
+    kind = "fabric" if variant == "optimized" else variant
+    name = loaders.label(kind)
 
     def report(progress: Progress) -> None:
         _check_cancel(cancel_event)
-        _emit(on_progress, "Checking Fabric...", progress.current, progress.total)
+        _emit(on_progress, f"Checking {name}...", progress.current, progress.total)
 
-    _emit(on_progress, "Checking Fabric...")
+    _emit(on_progress, f"Checking {name}...")
     try:
         if variant == "optimized":
             new_id = installer.install_optimized_profile(
                 minecraft_version, game, loader_version=loader, on_progress=report
             )
         else:
-            new_id = installer.install_fabric_loader(
-                minecraft_version, game, loader_version=loader, on_progress=report
+            new_id = installer.install_loader(
+                kind, minecraft_version, game, loader_version=loader, on_progress=report
             )
     except RepairCancelled:
         raise
@@ -310,7 +312,7 @@ def _repair_fabric(
             raise RepairCancelled(
                 "Repair was cancelled. Anything already fixed stays fixed."
             ) from exc
-        raise RepairError(f"Fabric could not be repaired: {exc}") from exc
+        raise RepairError(f"{name} could not be repaired: {exc}") from exc
 
     fabric_id = new_id
     data, _ = preflight._read_json(game / "versions" / new_id / f"{new_id}.json")
@@ -321,8 +323,8 @@ def _repair_fabric(
     return new_id, checked
 
 
-def _fabric_library_paths(variant: str, profile_id: Optional[str], game: Path) -> frozenset[str]:
-    """libraries/ paths (relative to the game folder) a Fabric profile lists."""
+def _loader_library_paths(variant: str, profile_id: Optional[str], game: Path) -> frozenset[str]:
+    """libraries/ paths (relative to the game folder) a mod loader's profile lists."""
     if variant == "vanilla" or not profile_id:
         return frozenset()
     data, _ = preflight._read_json(game / "versions" / profile_id / f"{profile_id}.json")
@@ -330,9 +332,11 @@ def _fabric_library_paths(variant: str, profile_id: Optional[str], game: Path) -
         jar_data, _ = preflight._read_json(game / "versions" / data["jar"] / f"{data['jar']}.json")
         data = jar_data or data
     found = {str(Path("libraries") / path) for path in preflight._library_paths(data or {})}
-    # Fabric's own libraries live under these two groups; hashing them too keeps
-    # the count right when the profile JSON itself was the damaged file.
-    for group in (Path("libraries") / "net" / "fabricmc", Path("libraries") / "org" / "ow2" / "asm"):
+    # A loader's own libraries live under these groups; hashing them too keeps
+    # the count right when the profile JSON itself was the damaged file, or when
+    # the installer (Forge, NeoForge) builds the same jars again.
+    for group in (Path("libraries") / part for part in (
+            "net/fabricmc", "org/quiltmc", "org/ow2/asm", "net/minecraftforge", "net/neoforged", "net/minecraft")):
         for current, _dirs, names in os.walk(game / group):
             for name in names:
                 found.add(str((Path(current) / name).relative_to(game)))
@@ -389,7 +393,7 @@ def _primary_file(version: dict, filename: Optional[str] = None) -> Optional[dic
     return next((f for f in files if f.get("primary")), files[0] if files else None)
 
 
-def _lookup_by_name(filename: str, minecraft_version: str) -> Optional[dict]:
+def _lookup_by_name(filename: str, minecraft_version: str, loader: str = "fabric") -> Optional[dict]:
     """A Modrinth file with exactly this name for this game version, or None.
 
     Used for a damaged jar Modrinth cannot recognise by hash (its bytes are
@@ -402,7 +406,7 @@ def _lookup_by_name(filename: str, minecraft_version: str) -> Optional[dict]:
     seen: set[str] = set()
     for query in queries:
         hits = mods.search_projects(
-            query, game_version=minecraft_version, loader="fabric", limit=_SEARCH_CANDIDATES
+            query, game_version=minecraft_version, loader=loader, limit=_SEARCH_CANDIDATES
         )
         for hit in hits:
             if hit.project_id in seen:
@@ -471,6 +475,7 @@ def repair_mods(
     minecraft_version: str,
     on_progress: Optional[ProgressCallback] = None,
     cancel_event: Optional[threading.Event] = None,
+    loader: str = "fabric",
 ) -> ModRepairResult:
     """Check every jar in ``<instance>/mods`` and re-download damaged Modrinth ones.
 
@@ -554,7 +559,7 @@ def repair_mods(
         source = index.get(name) if isinstance(index.get(name), dict) else None
         try:
             if source is None:
-                source = _lookup_by_name(name, minecraft_version)
+                source = _lookup_by_name(name, minecraft_version, loader)
             if source is None:
                 result.unrepairable.append(jar.name)
                 result.notes.append(
@@ -599,7 +604,7 @@ def repair_instance(
     """Repair one version + variant. Safe on a healthy install (it only checks).
 
     ``version_id`` is the Minecraft version ("1.21.1") or an installed profile
-    ID; ``variant`` is "vanilla", "fabric" or "optimized". Raises
+    ID; ``variant`` is "vanilla", "optimized" or a name in ``loaders.NAMES``. Raises
     ``RepairCancelled`` when ``cancel_event`` is set, ``RepairError`` (plain
     English) for anything else that stops it.
     """
@@ -622,13 +627,17 @@ def repair_instance(
 
     _check_cancel(cancel_event)
     _emit(on_progress, "Looking at what is installed...")
-    before = snapshot_files(game, _fabric_library_paths(variant, profile_id, game))
+    before = snapshot_files(game, _loader_library_paths(variant, profile_id, game))
+    # Forge builds the same jars again with new dates in them. That is not a repair if they were fine.
+    fine = {name for name in before if variant in ("forge", "neoforge")
+            and re.match(r"libraries.(net.minecraft|net.minecraftforge|net.neoforged|de.oceanlabs)\b", name)
+            and not (name.endswith(".jar") and preflight._zip_problem(game / name))}
 
     summary.checked_files += _verify_vanilla(minecraft_version, game, on_progress, cancel_event)
     _check_cancel(cancel_event)
 
     if variant != "vanilla":
-        profile_id, checked = _repair_fabric(
+        profile_id, checked = _repair_loader(
             minecraft_version, variant, profile_id, game, on_progress, cancel_event,
             **({"loader_version": loader_version} if loader_version else {}),
         )
@@ -638,8 +647,8 @@ def repair_instance(
     else:
         summary.profile_id = minecraft_version
 
-    after = snapshot_files(game, _fabric_library_paths(variant, summary.profile_id, game))
-    summary.repaired_files = len(changed_files(before, after))
+    after = snapshot_files(game, _loader_library_paths(variant, summary.profile_id, game))
+    summary.repaired_files = len(set(changed_files(before, after)) - fine)
 
     leftover = preflight.integrity_problems(summary.profile_id, game)
     if leftover:
@@ -650,7 +659,8 @@ def repair_instance(
         )
 
     if variant != "vanilla":
-        mod_result = repair_mods(instance, minecraft_version, on_progress, cancel_event)
+        mod_result = repair_mods(instance, minecraft_version, on_progress, cancel_event,
+                                 "fabric" if variant == "optimized" else variant)
         summary.mods_checked = mod_result.checked
         summary.mods_repaired = mod_result.repaired
         summary.mods_unrepairable = mod_result.unrepairable

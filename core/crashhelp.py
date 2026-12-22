@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import zipfile
 from typing import Optional
 
 from core import disk
@@ -84,6 +85,45 @@ def _fabric(text: str) -> Optional[Diagnosis]:
     return None
 
 
+# Forge and NeoForge list this for every need that is not met.
+_FORGE_NEEDS = re.compile(r"Mod ID: '([\w.-]+)', Requested by: '([\w.-]+)', Expected range: '([^'\n]*)', Actual version: '([^'\n]*)'")
+_QUILT_NEEDS = re.compile(r"^(.{1,80}?) requires (?:any version|version [^\n]{1,80}?) of ([\w.:-]+), which is missing!", re.MULTILINE)
+
+
+def _other_loaders(text: str) -> Optional[Diagnosis]:
+    """The same for Forge, NeoForge and Quilt."""
+    missing: list[str] = []
+    needing: list[str] = []
+    wrong: list[str] = []
+    for name, by, wanted, there in _FORGE_NEEDS.findall(text):
+        if name in ("forge", "neoforge", "fml"):
+            wrong.append(f"{by} needs {'NeoForge' if name == 'neoforge' else 'Forge'} {wanted.strip('[]()').split(',')[0]} or newer")
+        elif name == "minecraft":
+            wrong.append(f"{by} is for another Minecraft version")
+        elif there == "[MISSING]":
+            missing.append(name)
+            needing.append(by)
+        else:
+            wrong.append(f"{by} needs another version of {name}")
+    if "Quilt Loader" in text:
+        for by, name in _QUILT_NEEDS.findall(text):
+            missing.append(name.split(":")[-1])
+            needing.append(by.strip())
+    if missing:
+        return Diagnosis("missing", f"{_names(needing)} can't run without {_names(missing)}, which isn't installed.", MISSING)
+    if wrong:
+        return Diagnosis("mods", f"Some mods don't fit together: {_names(wrong)}. Update them in Mods, or turn one of them off.", MODS)
+    return None
+
+
+def _broken_mod(instance: Path) -> str:
+    """The first mod file that is no archive at all, for loaders that do not say which one it was."""
+    try:
+        return next((path.name for path in sorted((instance / "mods").glob("*.jar")) if not zipfile.is_zipfile(path)), "")
+    except OSError:
+        return ""
+
+
 _BAD_JAR = re.compile(r"Error analyzing \[([^\]\n]+)\]|Error (?:opening|reading) (?:mod )?(?:file|jar) \[?([^\]\n:]*\.jar)", re.IGNORECASE)
 _BLAMED = (
     re.compile(r"entrypoint stage '[^']*' due to errors, provided by '([\w.-]+)'"),
@@ -138,11 +178,13 @@ def explain(
         return Diagnosis("disk", "The drive with your game folder is full. Free some space (Settings > Storage shows what the launcher uses), then play again.")
     if re.search(r"DirectoryLock\$?LockException|session\.lock[^\n]*already locked", last):
         return Diagnosis("world", "This world is already open in another Minecraft. Close that one first.")
-    if modded and (found := _fabric(text)):
+    if modded and (found := _fabric(text) or _other_loaders(text)):
         return found
     jar = _BAD_JAR.search(text)
-    if jar and "ZipException" in text or jar and "EOFException" in text:
-        name = re.split(r"[\\/]", jar[1] or jar[2])[-1]
+    name = re.split(r"[\\/]", jar[1] or jar[2])[-1] if jar and ("ZipException" in text or "EOFException" in text) else ""
+    if not name and modded and "zip END header not found" in text:
+        name = _broken_mod(instance)
+    if name:
         return Diagnosis("damaged", f"The file {name[:80]} in your mods is damaged, probably from a download that broke off. Delete it in Mods and install that mod again.", MODS)
     if _NEWER_JAVA.search(last):
         if own_java:

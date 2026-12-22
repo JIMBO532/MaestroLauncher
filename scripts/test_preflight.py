@@ -215,8 +215,8 @@ def test_integrity(root: Path) -> None:
     check("find fabric profile", preflight.find_profile_id("1.21.1", "fabric", game) == fabric_id)
     check("find optimized profile", preflight.find_profile_id("1.21.1", "optimized", game) == "1.21.1-optimized")
     check("not installed -> None", preflight.find_profile_id("1.20.1", "fabric", game) is None)
-    check("loader version from JSON", preflight.fabric_loader_version(fabric_id, game) == "0.16.5")
-    check("loader version via optimized", preflight.fabric_loader_version("1.21.1-optimized", game) == "0.16.5")
+    check("loader version from JSON", preflight.loader_version(fabric_id, game) == "0.16.5")
+    check("loader version via optimized", preflight.loader_version("1.21.1-optimized", game) == "0.16.5")
 
     for profile in ("1.21.1", fabric_id, "1.21.1-optimized"):
         problems = preflight.integrity_problems(profile, game)

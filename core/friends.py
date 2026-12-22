@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from core import __version__, accounts, auth, idle, modshare
+from core import __version__, accounts, auth, idle, loaders, modshare
 from core.connections import Connection
 from core.servers import DEFAULT_PORT, ServerError, format_address, parse_address
 
@@ -69,8 +69,8 @@ ONLINE_GAP_SECONDS = 600.0  # A friend on a bad connection comes online many tim
 
 MODES = ("auto", "online", "away", "hidden")
 STATUSES = ("online", "away", "offline")
-LOADERS = ("vanilla", "fabric", "optimized", "modpack")
-LOADER_LABELS = {"vanilla": "Vanilla", "fabric": "Fabric", "optimized": "Optimized", "modpack": "Modpack"}
+LOADER_LABELS = {"vanilla": "Vanilla", "optimized": "Optimized", "modpack": "Modpack", **loaders.NAMES}
+LOADERS = tuple(LOADER_LABELS)
 
 LAUNCHER = "launcher"
 PLAYING = "playing"
@@ -492,6 +492,8 @@ def match_version(
         )
         if same_version:
             message += " The version you have selected may not work on this server."
+    elif activity.loader in loaders.NAMES and activity.loader != "fabric":
+        message = f"Your friend is playing {theirs}. Make a version like it with New instance in Instances."
     else:
         message = f"Your friend is playing {theirs}, which isn't installed yet."
         options = [option(

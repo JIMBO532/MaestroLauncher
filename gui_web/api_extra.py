@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from core import badmod, installer, instances, modmanager, modshare, modundo, mrpack, servers
+from core import badmod, installer, instances, loaders, modmanager, modshare, modundo, mrpack, servers
 from core.friends import clean_nickname
 from core.installer import Progress
 
@@ -163,7 +163,8 @@ class ExtraApi:
                 instances.checked_path(directory, item.directory / "mods")
             except instances.InstanceError as exc:
                 raise _Refusal(str(exc)) from exc
-            return {"instance": item.directory, "minecraft": item.version, "title": item.name}
+            return {"instance": item.directory, "minecraft": item.version, "title": item.name,
+                    "loader": item.loader}
         if variant.startswith(PACK_PREFIX):
             folder = variant[len(PACK_PREFIX):]
             if (
@@ -183,6 +184,7 @@ class ExtraApi:
                 "instance": instance,
                 "minecraft": pack.minecraft_version,
                 "title": f"{pack.name} (modpack)",
+                "loader": MOD_LOADER if pack.loader == "vanilla" else pack.loader,
             }
         if variant == "vanilla":
             raise _Refusal(VANILLA_MESSAGE)
@@ -194,6 +196,7 @@ class ExtraApi:
             "instance": installer.variant_instance(version, variant, directory),
             "minecraft": version,
             "title": f"{VARIANT_NAMES[variant]} {version}",
+            "loader": MOD_LOADER,
         }
 
     def extra_selection(self) -> dict:
@@ -403,7 +406,7 @@ class ExtraApi:
     def _x_check_updates_worker(self, target: dict, key: str, prerelease: bool = False) -> None:
         try:
             updates = modmanager.check_updates(
-                target["instance"], target["minecraft"], MOD_LOADER, allow_prerelease=prerelease,
+                target["instance"], target["minecraft"], target["loader"], allow_prerelease=prerelease,
             )
         except modmanager.ModManagerUnavailable as exc:
             message = f"Couldn't check for updates. {exc}"
@@ -472,7 +475,7 @@ class ExtraApi:
             summary = modmanager.update_all(
                 target["instance"],
                 target["minecraft"],
-                MOD_LOADER,
+                target["loader"],
                 on_progress=self._x_progress("modManager"),
                 cancel_event=cancel,
                 allow_prerelease=prerelease,
@@ -617,7 +620,6 @@ class ExtraApi:
             source = mrpack.resolve_pack_source(text)
             if source.kind == "file":
                 index = mrpack.read_pack(source.path)
-                loader = index.fabric_loader_version
                 optional = sum(1 for f in index.files if f.client == "optional")
                 push(
                     "onPreview",
@@ -628,7 +630,8 @@ class ExtraApi:
                         "description": summary or index.summary,
                         "iconUrl": "",
                         "minecraftVersion": index.minecraft_version,
-                        "loader": f"Fabric {loader}" if loader else "No mod loader",
+                        "loader": (f"{loaders.label(index.loader)} {index.loader_version}" if index.loader_version
+                                   else "No mod loader"),
                         "optionalCount": optional,
                         "versions": [
                             {
@@ -671,6 +674,7 @@ class ExtraApi:
                             "id": v.version_id,
                             "label": (
                                 f"{v.version_number} · Minecraft {', '.join(v.game_versions)}"
+                                + "".join(f" · {loaders.label(kind)}" for kind in loaders.NAMES if kind in v.loaders)
                                 + ("" if v.version_type == "release" else f" ({v.version_type})")
                             ),
                         }

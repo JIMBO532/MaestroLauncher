@@ -60,7 +60,7 @@ class Base(unittest.TestCase):
         for module in (mrpack, packupdate):
             self.enterContext(patch.object(module, "install_version"))
             self.enterContext(patch.object(
-                module, "install_fabric_loader", side_effect=lambda game, *_a, loader_version, **_k: f"fabric-loader-{loader_version}-{game}"))
+                module, "install_loader", side_effect=lambda _kind, game, *_a, loader_version, **_k: f"fabric-loader-{loader_version}-{game}"))
 
         self.one = self.pack("1.0", {
             "mods/sodium-1.jar": jar("sodium", "1"), "mods/lithium-1.jar": jar("lithium", "1"),

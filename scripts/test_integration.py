@@ -297,7 +297,7 @@ class Integration(unittest.TestCase):
         join = {"host": "example.invalid", "port": 25570}
         pack = SimpleNamespace(directory=self.instance.parent / "pack-fixture", name="Example",
                                minecraft_version=version,
-                               version_id_to_launch="fabric-fixture", loader_version="0.16.0")
+                               version_id_to_launch="fabric-fixture", loader_version="0.16.0", loader="fabric")
         self.api._set_account(app.Account("Alpha", "1" * 32, "marker-first", ""))
         self.api._find_pack = Mock(return_value=pack)
         self.api._ensure_pack_profile = Mock(return_value=pack.version_id_to_launch)
@@ -346,7 +346,7 @@ class Integration(unittest.TestCase):
         # Exercise the actual repair orchestration and filesystem snapshots.
         # Only the external installs and post-install integrity probe are fakes.
         with patch.object(app.repair.mll.install, "install_minecraft_version"), \
-                patch.object(app.installer, "install_fabric_loader", return_value="loader"), \
+                patch.object(app.installer, "install_loader", return_value="loader"), \
                 patch.object(app.installer, "install_optimized_profile", return_value="optimized"), \
                 patch.object(app.preflight, "integrity_problems", return_value=[]):
             for kind in ("vanilla", "fabric", "optimized", "pack-fixture"):

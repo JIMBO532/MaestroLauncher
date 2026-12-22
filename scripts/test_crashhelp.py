@@ -18,6 +18,14 @@ sys.path[:0] = [str(ROOT)]
 logging.getLogger("maestro").addHandler(logging.NullHandler())  # Never the user's launcher log.
 from core import crashhelp  # noqa: E402
 
+FORGE = """[main/ERROR] [mixin/]: Missing or unsupported mandatory dependencies:
+\tMod ID: '{0}', Requested by: 'sophisticatedbackpacks', Expected range: '[{1},)', Actual version: '{2}'
+"""
+QUILT = """---- Quilt Loader: Failed to load ----
+Quilt Loader Version: 0.30.2
+-- Error 1 --
+Ok Zoomer requires version [0.102.0, \u221e) of fabric-api, which is missing!
+"""
 FABRIC = """[main/ERROR]: Incompatible mods found!
 net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!
 A potential solution has been determined, this may resolve your problem:
@@ -56,6 +64,23 @@ class Causes(unittest.TestCase):
         found = crashhelp.explain(log, crash, self.instance, **about)
         self.text = found.text if found else ""
         return (found.id, found.fix) if found else ("", "")
+
+    def test_other_loaders(self) -> None:
+        """Texts copied from Forge 47.4.5, NeoForge 21.1.268 and Quilt Loader 0.30.2 with a mod taken away."""
+        self.assertEqual(self.why(FORGE.format("sophisticatedcore", "1.5.47", "[MISSING]")), ("missing", "missing"))
+        self.assertIn("sophisticatedbackpacks can't run without sophisticatedcore", self.text)
+        self.assertEqual(self.why(FORGE.format("neoforge", "21.1.262", "21.1.99")), ("mods", "mods"))
+        self.assertIn("needs NeoForge 21.1.262 or newer", self.text)
+        self.assertEqual(self.why(FORGE.format("minecraft", "1.21.4", "1.21.1")), ("mods", "mods"))
+        self.assertEqual(self.why("", QUILT), ("missing", "missing"))
+        self.assertIn("Ok Zoomer can't run without fabric-api", self.text)
+        broken = "Exception in thread \"main\" java.util.zip.ZipException: zip END header not found\n"
+        self.assertEqual(self.why(broken), ("files", "repair"))
+        (self.instance / "mods").mkdir()
+        (self.instance / "mods" / "lamp-1.jar").write_bytes(b"PK cut off")
+        self.assertEqual(self.why(broken), ("damaged", "mods"))
+        self.assertIn("lamp-1.jar", self.text)
+        self.assertEqual(self.why(broken, modded=False), ("files", "repair"))
 
     def test_fabric(self) -> None:
         self.assertEqual(self.why(FABRIC + MISSING + CLASH), ("missing", "missing"))

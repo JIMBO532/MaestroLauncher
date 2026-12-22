@@ -164,7 +164,7 @@ def test_fabric(game: Path) -> None:
     print("Fabric repair")
     existing = preflight.find_profile_id(VERSION, "fabric", game)
     profile = existing or installer.install_fabric_loader(VERSION, game)
-    loader = preflight.fabric_loader_version(profile, game)
+    loader = preflight.loader_version(profile, game)
     check("Fabric installed", profile.startswith("fabric-loader-") and loader is not None, profile)
     loader_jar = game / "libraries" / "net" / "fabricmc" / "fabric-loader" / loader / f"fabric-loader-{loader}.jar"
     profile_json = game / "versions" / profile / f"{profile}.json"

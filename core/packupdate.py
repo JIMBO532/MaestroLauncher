@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from core import dependencies, disk, modundo, mrpack
-from core.installer import InstallError, Progress, ProgressCallback, install_fabric_loader, install_version
+from core import dependencies, disk, loaders, modundo, mrpack
+from core.installer import InstallError, Progress, ProgressCallback, install_loader, install_version
 from core.modmanager import ModManagerCancelled
 from core.mods import _sha1
 from core.mrpack import PackCancelled, PackError, PackIndex, PackInstance, PackVersion
@@ -294,10 +294,10 @@ def _update(pack: PackInstance, pack_path: Path, game: Path, on_progress: Option
     launch_id = index.minecraft_version
     try:
         install_version(index.minecraft_version, game, on_progress)
-        if index.fabric_loader_version:
-            emit(f"Installing Fabric {index.fabric_loader_version}")
-            launch_id = install_fabric_loader(index.minecraft_version, game, loader_version=index.fabric_loader_version,
-                                              on_progress=on_progress)
+        if index.loader_version:
+            emit(f"Installing {loaders.label(index.loader)} {index.loader_version}")
+            launch_id = install_loader(index.loader, index.minecraft_version, game, loader_version=index.loader_version,
+                                       on_progress=on_progress)
     except InstallError as exc:
         raise PackError(f"The modpack was not updated: installing the game failed. {exc}") from exc
 

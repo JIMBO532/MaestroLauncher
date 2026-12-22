@@ -8,6 +8,7 @@ so it stays testable without a login.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import os
 import shutil
@@ -20,8 +21,11 @@ from typing import Callable, Optional
 
 import minecraft_launcher_lib as mll
 
-from core import disk, net
+from core import disk, loaders, net
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
+
+LOG = logging.getLogger("maestro.installer")
+RETRY_AFTER_S = 2.0
 
 
 @dataclass(frozen=True)
@@ -276,6 +280,9 @@ def version_files_complete(version_id: str, directory: Path | str) -> bool:
     has nothing to check here -- check the version it inherits from.
     """
     folder = Path(directory).expanduser() / "versions" / version_id
+    if loaders.of_profile(version_id) in ("forge", "neoforge"):
+        # Its version file is written first and its programs run after that. The jar comes last.
+        return (folder / f"{version_id}.json").is_file() and (folder / f"{version_id}.jar").is_file()
     try:
         data = json.loads((folder / f"{version_id}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -356,19 +363,33 @@ def install_fabric_loader(
     loader_version: Optional[str] = None,
     on_progress: Optional[ProgressCallback] = None,
 ) -> str:
-    """Install the Fabric loader for a version. Returns the profile ID to launch.
+    """:func:`install_loader` for Fabric, which the built-in versions run on."""
+    return install_loader("fabric", minecraft_version, directory, loader_version, on_progress)
 
-    Uses ``mll.mod_loader``, which reports the profile ID itself, so we neither
-    guess Fabric's naming scheme nor go looking for it afterwards. Calling this
-    for an already-installed profile re-runs the installer and returns the same
-    ID, so a launcher can call it on every press of play.
 
-    Fabric's installer is a Java jar, so this needs a runtime -- see
+def install_loader(
+    kind: str,
+    minecraft_version: str,
+    directory: Path | str,
+    loader_version: Optional[str] = None,
+    on_progress: Optional[ProgressCallback] = None,
+) -> str:
+    """Install a mod loader for a version. Returns the profile ID to launch.
+
+    ``kind`` is one of ``loaders.NAMES``. Uses ``mll.mod_loader``, which reports the
+    profile ID itself, so we neither guess a naming scheme nor go looking for it
+    afterwards. Calling this for an already-installed profile re-runs the installer
+    and returns the same ID, so a launcher can call it on every press of play.
+
+    Every one of them runs a Java program, so this needs a runtime -- see
     :func:`find_java_executable`. The vanilla version must already be installed:
     mod_loader's docstring says it will install a missing one, but its code
     raises VersionNotFound before reaching that point. install_fabric_with_sodium
     installs vanilla first for exactly this reason.
     """
+    name = loaders.label(kind)
+    if kind not in loaders.NAMES or (loader_version is not None and not loaders.is_number(loader_version)):
+        raise InstallError("This mod loader is not one MaestroLauncher can install.")
     path = _prepare_directory(directory)
 
     # The runtime downloaded with the game beats anything on PATH -- a machine
@@ -387,22 +408,22 @@ def install_fabric_loader(
         )
 
     try:
-        loader = mll.mod_loader.get_mod_loader("fabric")
+        loader = mll.mod_loader.get_mod_loader(kind)
     except Exception as exc:
-        raise InstallError(f"Could not load Fabric support: {exc}") from exc
+        raise InstallError(f"Could not load {name} support: {exc}") from exc
 
     try:
         supported = loader.is_minecraft_version_supported(minecraft_version)
     except net.NETWORK_ERRORS as exc:
         raise InstallError(
-            f"Could not check whether Fabric supports {minecraft_version}. {net.explain(exc)}"
+            f"Could not check whether {name} supports {minecraft_version}. {net.explain(exc)}"
         ) from exc
     except Exception as exc:
         raise InstallError(
-            f"Could not check whether Fabric supports {minecraft_version}: {exc}"
+            f"Could not check whether {name} supports {minecraft_version}: {exc}"
         ) from exc
     if not supported:
-        raise InstallError(f"Fabric does not support Minecraft {minecraft_version}.")
+        raise InstallError(f"{name} does not support Minecraft {minecraft_version}.")
 
     callback = _build_callback(on_progress) if on_progress else None
 
@@ -412,28 +433,36 @@ def install_fabric_loader(
     try:
         safe_java = java_safe_path(java)
         safe_path = java_safe_path(path)
-        # mll downloads fabric-installer.jar into tempfile's folder and passes
+        # mll downloads the loader's installer into tempfile's folder and passes
         # it to -jar; %TEMP% lives under that same user name.
         if not is_java_encodable(tempfile.gettempdir()):
             tempfile.tempdir = java_temp_directory()
     except JavaPathError as exc:
         raise InstallError(str(exc)) from exc
 
+    def fetch() -> str:
+        number = loader_version
+        if number is not None:
+            number = loaders.listed(kind, minecraft_version, number)
+        elif kind != "fabric":
+            number = loaders.newest(kind, minecraft_version)
+        return loader.install(minecraft_version, safe_path, loader_version=number, callback=callback, java=safe_java)
+
     try:
-        profile_id = loader.install(
-            minecraft_version,
-            safe_path,
-            loader_version=loader_version,
-            callback=callback,
-            java=safe_java,
-        )
+        try:
+            profile_id = fetch()
+        except net.NETWORK_ERRORS as exc:
+            # The library gives up at the first dropped connection. What arrived is not fetched again.
+            LOG.warning("Installing %s broke off, trying once more: %s: %s", name, type(exc).__name__, exc)
+            time.sleep(RETRY_AFTER_S)
+            profile_id = fetch()
         if _drop_broken_libraries(profile_id, path):
             # Only what was dropped is fetched again.
             mll.install.install_minecraft_version(profile_id, str(path), callback=callback)
             broken = _drop_broken_libraries(profile_id, path)
             if broken:
                 raise InstallError(
-                    f"{len(broken)} Fabric file(s) did not arrive properly ({', '.join(broken[:3])}). "
+                    f"{len(broken)} {name} file(s) did not arrive properly ({', '.join(broken[:3])}). "
                     f"{net.explain(None)}"
                 )
         return profile_id
@@ -441,25 +470,25 @@ def install_fabric_loader(
         raise
     except mll.exceptions.VersionNotFound as exc:
         raise InstallError(
-            f"Minecraft {minecraft_version} must be installed before Fabric can be "
+            f"Minecraft {minecraft_version} must be installed before {name} can be "
             "added on top of it."
         ) from exc
     except mll.exceptions.UnsupportedVersion as exc:
-        raise InstallError(f"Fabric rejected version '{minecraft_version}'.") from exc
+        raise InstallError(f"{name} rejected version '{minecraft_version}'.") from exc
     except subprocess.CalledProcessError as exc:
         # mod_loader runs the installer with check=True, so a non-zero exit
         # arrives as CalledProcessError rather than the old ExternalProgramError.
         # It carries no captured output; the installer writes to our own stderr.
         raise InstallError(
-            f"The Fabric installer stopped with code {exc.returncode}. Close Minecraft, check that "
+            f"The {name} installer stopped with code {exc.returncode}. Close Minecraft, check that "
             "the drive has free space and that you are online, then try again."
         ) from exc
     except net.NETWORK_ERRORS as exc:
-        raise InstallError(f"Could not download Fabric. {net.explain(exc)}") from exc
+        raise InstallError(f"Could not download {name}. {net.explain(exc)}") from exc
     except OSError as exc:
-        raise InstallError(f"Failed writing Fabric files to {path}. {disk.explain(exc)}") from exc
+        raise InstallError(f"Failed writing {name} files to {path}. {disk.explain(exc)}") from exc
     except Exception as exc:
-        raise InstallError(f"Installing Fabric failed unexpectedly: {exc}") from exc
+        raise InstallError(f"Installing {name} failed unexpectedly: {exc}") from exc
 
 
 def _drop_broken_libraries(profile_id: str, directory: Path) -> list[str]:

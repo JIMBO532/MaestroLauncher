@@ -234,9 +234,9 @@ class Folders(Fixture):
         with zipfile.ZipFile(exported) as archive:
             self.assertIsNone(archive.testzip())
             self.assertEqual(set(archive.namelist()), {mrpack.INDEX_NAME, *("overrides/" + f for f in included)})
-        self.assertEqual(mrpack.read_pack(exported).fabric_loader_version, self.source.pinned)
+        self.assertEqual(mrpack.read_pack(exported).loader_version, self.source.pinned)
         with patch.object(mrpack, "install_version"), patch.object(
-            mrpack, "install_fabric_loader", return_value="fixture"
+            mrpack, "install_loader", return_value="fixture"
         ) as install:
             restored = mrpack.install_pack(exported, self.root / "restore")
         self.assertEqual(install.call_args.kwargs["loader_version"], "0.16.0")
@@ -249,7 +249,7 @@ class Folders(Fixture):
             instances.export_pack(empty)
         vanilla = self.api._instance_source(self.game, self.version, "vanilla")
         put(vanilla.folder / "mods" / "a.jar")
-        self.assertEqual(mrpack.read_pack(instances.export_pack(vanilla)).fabric_loader_version, None)
+        self.assertEqual(mrpack.read_pack(instances.export_pack(vanilla)).loader_version, None)
         self.assertEqual(vanilla.files(), [])
 
     def test_interrupted_duplicate_leaves_no_partial_instance(self) -> None:
@@ -534,7 +534,7 @@ class Preferences(Fixture):
         api.set_instance_memory(*key, 3072)
         join = {"host": "example.invalid", "port": 25577}
         game = SimpleNamespace(pid=42, log_path=self.root / "game.log")
-        with patch.object(installer, "install_fabric_loader", return_value="fixture"), \
+        with patch.object(installer, "install_loader", return_value="fixture"), \
                 patch.object(installer, "install_version"), \
                 patch.object(installer, "link_shared_data", side_effect=AssertionError) as link, \
                 patch.object(app.preflight, "run_preflight") as preflight, \
@@ -591,15 +591,16 @@ class Preferences(Fixture):
         variant = "pack:" + directory.name
         pack = self.api._find_pack(variant, self.game)
         with patch.object(installer, "is_installed", side_effect=lambda v, _: v == profile), \
+                patch.object(installer, "version_files_complete", side_effect=lambda v, _: v == profile), \
                 patch.object(installer, "install_version") as base:
             self.assertEqual(self.api._ensure_pack_profile(pack, self.game, Mock()), profile)
             self.assertEqual(base.call_args.args, (self.version, self.game))
         with patch.object(app.repair, "_verify_vanilla", return_value=0) as verify, \
-                patch.object(installer, "install_fabric_loader", return_value=profile) as loader, \
+                patch.object(installer, "install_loader", return_value=profile) as loader, \
                 patch.object(app.preflight, "integrity_problems", return_value=[]):
             self.assertTrue(self.api.repair_game(self.version, variant)["ok"])
             self.assertEqual(verify.call_args.args[0], self.version)
-            self.assertEqual(loader.call_args.args[0], self.version)
+            self.assertEqual(loader.call_args.args[:2], ("fabric", self.version))
             self.assertEqual(loader.call_args.kwargs["loader_version"], "0.16.0")
             self.assertFalse(self.api._busy)
 

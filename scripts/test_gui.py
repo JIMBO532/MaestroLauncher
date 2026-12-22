@@ -764,7 +764,7 @@ def test_vanilla_variant() -> None:
         patch(installer, "is_installed", lambda _version_id, _directory: False)
         patch(installer, "install_version", fake_install_version)
         patch(installer, "install_fabric_with_sodium", forbidden("install_fabric_with_sodium"))
-        patch(installer, "install_fabric_loader", forbidden("install_fabric_loader"))
+        patch(installer, "install_loader", forbidden("install_loader"))
         patch(installer, "install_optimized_profile", forbidden("install_optimized_profile"))
         patch(mods, "install_collection", forbidden("mods.install_collection"))
         with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as temp:
@@ -2295,7 +2295,7 @@ def test_join_and_packs() -> None:
         (pack_dir / "options.txt").write_text("pack's own options", encoding="utf-8")
         pack = mrpack.PackInstance(
             name="Cozy Pack", slug="cozy", directory=pack_dir, minecraft_version="1.20.1",
-            loader_version="0.15.11", version_id_to_launch="fabric-loader-0.15.11-1.20.1",
+            loader_version="0.15.11", version_id_to_launch="fabric-loader-0.15.11-1.20.1", loader="fabric",
         )
         checked: list[tuple] = []
 

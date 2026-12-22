@@ -35,7 +35,7 @@ const VERSION = /^[0-9][A-Za-z0-9_+. -]{0,30}[A-Za-z0-9]$/;
 const PACK = /^[A-Za-z0-9_-]{1,64}$/;
 // Modrinth version numbers only; the launcher checks the rest and looks them up there.
 const MODS = /^MAESTRO-MODS:[0-9A-Za-z.:_+-]{10,3400}$/;
-const LOADERS = ["vanilla", "fabric", "optimized", "modpack"];
+const LOADERS = ["vanilla", "fabric", "optimized", "modpack", "quilt", "forge", "neoforge"];
 const KINDS = ["launcher", "playing", "singleplayer", "multiplayer"];
 const STATUSES = ["online", "away", "hidden", "offline"];
 

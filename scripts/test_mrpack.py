@@ -3,7 +3,7 @@
 Offline part: safe_destination against a long list of hostile paths (and a
 junction pointing out of the root), crafted malicious .mrpack files that must
 be refused without writing anything outside the root and without leaving a
-staging folder, Forge/NeoForge/Quilt rejection before anything is created,
+staging folder, unknown loader rejection before anything is created,
 env.client filtering, and list_packs skipping broken folders.
 
 Online part (real Modrinth): resolving links/slugs, listing a pack's versions,
@@ -38,6 +38,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from core import mods as core_mods  # noqa: E402
+from core import loaders  # noqa: E402
 from core.mrpack import (  # noqa: E402
     PackCancelled,
     PackError,
@@ -238,13 +239,12 @@ def malicious_pack_tests(root: Path) -> None:
 
 def unsupported_tests(root: Path) -> None:
     print("\nUnsupported loaders\n")
-    for key, name in (("forge", "Forge"), ("neoforge", "NeoForge"), ("quilt-loader", "Quilt")):
+    for key, name in (("liteloader", "liteloader"), ("rift", "rift")):
         game = root / f"game-{key}"
         pack = make_pack(root / f"{key}.mrpack", index(deps={"minecraft": "1.20.1", key: "1.0"}),
                          [("overrides/config/x.txt", b"x")])
         ok, message = raises(lambda p=pack, g=game: install_pack(p, g), UnsupportedPack)
-        check(f"{name} pack refused in plain English", ok and f"needs {name}" in message
-              and "only runs Fabric" in message, message)
+        check(f"{name} pack refused in plain English", ok and f"needs {name}" in message, message)
         check(f"{name}: nothing was created", not game.exists())
 
 
@@ -264,7 +264,7 @@ def filter_and_list_tests(root: Path) -> None:
     check("include_optional=False drops optional", without == {"mods/required.jar", "mods/no-env.jar"})
     check("unsupported (server-only) never installed", "mods/server-only.jar" not in with_optional)
     check("read_pack exposes name/version/deps", parsed.name == "Test Pack" and parsed.version_id == "1.0.0"
-          and parsed.minecraft_version == "1.21.1" and parsed.fabric_loader_version == "0.16.5")
+          and parsed.minecraft_version == "1.21.1" and parsed.loader_version == "0.16.5")
 
     game = root / "game-list"
     instances = game / "maestro-instances"
@@ -340,8 +340,9 @@ def seed_game(game: Path) -> bool:
 def end_to_end_tests(root: Path) -> None:
     print("\nList versions and download a real pack (network)\n")
     versions = list_pack_versions("adrenaline")
-    check("list_pack_versions returns Fabric versions", bool(versions)
-          and all("fabric" in v.loaders or not set(v.loaders) - {"minecraft"} for v in versions))
+    check("list_pack_versions returns versions this launcher can run", bool(versions)
+          and all(set(v.loaders) & loaders.NAMES.keys() or not set(v.loaders) - {"minecraft"} for v in versions))
+    versions = [v for v in versions if "fabric" in v.loaders]
     order = [(v.version_type != "release") for v in versions]
     check("releases come first", order == sorted(order))
     chosen = next((v for v in versions if "1.21.1" in v.game_versions), None)
@@ -407,7 +408,7 @@ def end_to_end_tests(root: Path) -> None:
     check("overrides were extracted", (folder / "config").is_dir() and any((folder / "config").rglob("*")))
     check("no .part files left", not list(folder.rglob("*.part")))
     check("launch id is the Fabric profile", instance.version_id_to_launch ==
-          f"fabric-loader-{parsed.fabric_loader_version}-{parsed.minecraft_version}", instance.version_id_to_launch)
+          f"fabric-loader-{parsed.loader_version}-{parsed.minecraft_version}", instance.version_id_to_launch)
     check("Fabric profile exists in the game folder",
           (game / "versions" / instance.version_id_to_launch / f"{instance.version_id_to_launch}.json").is_file())
     info = json.loads((folder / "maestro-pack.json").read_text(encoding="utf-8"))

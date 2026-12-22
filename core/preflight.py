@@ -33,7 +33,7 @@ from typing import Optional, Sequence
 
 import minecraft_launcher_lib as mll
 
-from core import dependencies, installer, launch, mods
+from core import dependencies, installer, launch, loaders, mods
 
 OK = "ok"
 WARN = "warn"
@@ -59,8 +59,6 @@ MIN_RECOMMENDED_MB = 1024
 JAVA_PROBE_TIMEOUT_S = 20.0
 _CREATE_NO_WINDOW = 0x08000000
 
-FABRIC_PREFIX = "fabric-loader-"
-FABRIC_LOADER_LIBRARY = "net.fabricmc:fabric-loader:"
 
 
 @dataclass(frozen=True)
@@ -612,9 +610,9 @@ def find_profile_id(
 ) -> Optional[str]:
     """The installed profile Play would launch for a version and variant, or None.
 
-    Fabric's profile is found by directory name (``fabric-loader-<loader>-<mc>``,
-    the name mll's Fabric installer gives it), so a damaged JSON still turns up
-    here for the integrity check to report.
+    ``variant`` may be any loader in ``loaders.NAMES``. Its profile is found by
+    directory name, the one mll's installer gives it, so a damaged JSON still
+    turns up here for the integrity check to report.
     """
     versions = Path(game_directory).expanduser() / "versions"
     if variant == "vanilla":
@@ -626,35 +624,71 @@ def find_profile_id(
             names = sorted(entry.name for entry in versions.iterdir() if entry.is_dir())
         except OSError:
             return None
-        matches = [
-            name
-            for name in names
-            if name.startswith(FABRIC_PREFIX) and name.endswith(f"-{minecraft_version}")
-        ]
+        matches = [name for name in names if loaders.of_profile(name) == variant
+                   and _is_for(name, variant, minecraft_version, game_directory)]
+        if variant in ("forge", "neoforge"):
+            matches.sort(key=loaders.order)
         return matches[-1] if matches else None
     return candidate if (versions / candidate).is_dir() else None
 
 
-def fabric_loader_version(profile_id: str, game_directory: Path | str) -> Optional[str]:
-    """The Fabric loader version a profile uses, from its JSON or its name."""
+def _is_for(profile_id: str, kind: str, minecraft_version: str, game_directory: Path | str) -> bool:
+    if kind == "forge":
+        return profile_id.startswith(f"{minecraft_version}-forge-")
+    if kind == "neoforge":  # Only its version file says which Minecraft it is for.
+        return installer.base_game_version(profile_id, game_directory) == minecraft_version
+    return profile_id.endswith(f"-{minecraft_version}")
+
+
+def loader_version(profile_id: str, game_directory: Path | str) -> Optional[str]:
+    """The version of the mod loader a profile uses, from its JSON or its name."""
+    kind = loaders.of_profile(profile_id)
+    if kind == "neoforge":
+        return profile_id.removeprefix("neoforge-")
+    if kind == "forge":
+        return profile_id.split("-forge-", 1)[1]
     path = Path(game_directory).expanduser() / "versions" / profile_id / f"{profile_id}.json"
     data, _ = _read_json(path)
     if data is not None:
         for library in data.get("libraries") or []:
             name = library.get("name", "") if isinstance(library, dict) else ""
-            if name.startswith(FABRIC_LOADER_LIBRARY):
-                return name[len(FABRIC_LOADER_LIBRARY):]
+            for library in loaders.LIBRARIES.values():
+                if name.startswith(library):
+                    return name[len(library):]
         jar = data.get("jar")
-        if isinstance(jar, str) and jar != profile_id and jar.startswith(FABRIC_PREFIX):
-            return fabric_loader_version(jar, game_directory)
-    if profile_id.startswith(FABRIC_PREFIX):
+        if isinstance(jar, str) and jar != profile_id and loaders.of_profile(jar):
+            return loader_version(jar, game_directory)
+    if kind:
         base = installer.base_game_version(profile_id, game_directory)
-        rest = profile_id[len(FABRIC_PREFIX):]
+        rest = profile_id[len(f"{kind}-loader-"):]
         if base != profile_id and rest.endswith(f"-{base}"):
             return rest[: -len(base) - 1]
         # JSON unreadable: the loader number is everything up to the first "-".
         return rest.split("-", 1)[0] or None
     return None
+
+
+def _forge_problems(kind: str, profile_id: str, libraries: Path, base: str) -> list[str]:
+    """Forge and NeoForge build part of the game on this PC while they install.
+
+    Nothing on the internet lists those files, so what is checked is that they
+    are there and whole. Repair runs the installer again, which builds them anew.
+    """
+    if kind == "neoforge":
+        folder = libraries / "net" / "neoforged" / "neoforge" / profile_id.removeprefix("neoforge-")
+    else:
+        minecraft, version = profile_id.split("-forge-", 1)
+        folder = libraries / "net" / "minecraftforge" / "forge" / f"{minecraft}-{version}"
+    try:
+        jars = [path for path in folder.iterdir() if path.suffix == ".jar"]
+    except OSError:
+        jars = []
+    if not jars:
+        return [f"{loaders.label(kind)} itself is missing"]
+    built = libraries / "net" / "minecraft" / "client"
+    jars += [path for path in built.glob(f"{base}-*/*.jar")] if base else []
+    damaged = sorted(path.name for path in jars if _zip_problem(path))
+    return [f"{len(damaged)} {loaders.label(kind)} file(s) are damaged ({', '.join(damaged[:3])})"] if damaged else []
 
 
 def integrity_problems(profile_id: str, game_directory: Path | str) -> list[str]:
@@ -663,7 +697,7 @@ def integrity_problems(profile_id: str, game_directory: Path | str) -> list[str]
     A light sanity check of what is already on disk, not a re-download: the
     version JSON (and the one it inherits from) parses, the client jar is a
     real zip of the expected size, rule-free libraries and the asset index and
-    its objects exist, and for Fabric the loader library is present.
+    its objects exist, and the mod loader is there.
     """
     root = Path(game_directory).expanduser()
     versions = root / "versions"
@@ -710,26 +744,30 @@ def integrity_problems(profile_id: str, game_directory: Path | str) -> list[str]
     else:
         damaged = sorted(
             rel.name for rel in unverified_libraries(profile_id, root)
-            if not rel.name.startswith("fabric-loader-") and _zip_problem(libraries / rel)
+            if not rel.name.startswith(("fabric-loader-", "quilt-loader-")) and _zip_problem(libraries / rel)
         )  # The loader has its own message below.
         if damaged:
             problems.append(f"{len(damaged)} library file(s) are damaged ({', '.join(damaged[:3])})")
 
-    if profile_id.startswith(FABRIC_PREFIX) or data.get("jar", "").startswith(FABRIC_PREFIX):
-        loader_profile = data if profile_id.startswith(FABRIC_PREFIX) else None
+    own = loaders.of_profile(profile_id)
+    kind = own or loaders.of_profile(data.get("jar", ""))
+    if kind in ("forge", "neoforge"):
+        problems.extend(_forge_problems(kind, profile_id, libraries, parent_id or ""))
+    elif kind:
+        loader_profile = data if own else None
         if loader_profile is None:
             loader_profile, why = _read_json(versions / jar_id / f"{jar_id}.json")
         loader = None
         for library in (loader_profile or {}).get("libraries") or []:
             name = library.get("name", "") if isinstance(library, dict) else ""
-            if name.startswith(FABRIC_LOADER_LIBRARY):
+            if name.startswith(loaders.LIBRARIES[kind]):
                 loader = name
         if loader_profile is not None and loader is None:
-            problems.append("the Fabric version file does not list the Fabric loader")
+            problems.append(f"the {loaders.label(kind)} version file does not list the {loaders.label(kind)} loader")
         elif loader is not None:
             loader_problem = _zip_problem(libraries / _maven_path(loader))
             if loader_problem and not any("library file" in p for p in problems):
-                problems.append(f"the Fabric loader is {loader_problem}")
+                problems.append(f"the {loaders.label(kind)} loader is {loader_problem}")
 
     assets_id = (parent or data).get("assets") or (
         ((parent or data).get("assetIndex") or {}).get("id")
@@ -849,15 +887,16 @@ def run_preflight(
     )
     result.checks.append(java_check)
     result.checks.append(check_install(profile_id, minecraft_version, game))
-    if variant in ("fabric", "optimized"):
-        pair = mods.blocking_pair(instance_directory)
+    loader = "fabric" if variant == "optimized" else variant
+    if variant != "vanilla":
+        pair = mods.blocking_pair(instance_directory, loader)
         if pair:
             if set(pair) == {"sodium", "vulkanmod"}:
                 detail = "Sodium and VulkanMod cannot run together. Disable VulkanMod in Mods to keep Sodium, then press Play again."
             else:
                 detail = f"{pair[0]} and {pair[1]} cannot run together. Disable one in Mods, then press Play again."
             result.checks.append(PreflightCheck("mods", BLOCK, "Incompatible mods", detail, "open_mods"))
-        missing = dependencies.missing_mods(instance_directory)
+        missing = dependencies.missing_mods(instance_directory, loader)
         if missing:
             result.checks.append(evaluate_missing_mods(missing))
     return result

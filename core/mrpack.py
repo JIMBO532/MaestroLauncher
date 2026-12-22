@@ -12,7 +12,7 @@ behind. Every path a pack names is checked by :func:`safe_destination` before
 anything is written: a pack is a file from the internet and gets no say over
 where on disk it lands.
 
-The game itself (vanilla + Fabric) is installed through core.installer, which
+The game itself (and its mod loader) is installed through core.installer, which
 goes through minecraft-launcher-lib. No GUI imports here.
 """
 
@@ -33,13 +33,13 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from core import dependencies, disk, net
+from core import dependencies, disk, loaders, net
 from core.installer import (
     INSTANCES_DIRNAME,
     InstallError,
     Progress,
     ProgressCallback,
-    install_fabric_loader,
+    install_loader,
     install_version,
 )
 from core.modmanager import (
@@ -72,12 +72,7 @@ MAX_OVERRIDE_BYTES = 4 * 1024**3
 MAX_ZIP_ENTRIES = 50_000
 MAX_INDEX_BYTES = 32 * 1024**2
 
-LOADER_NAMES = {
-    "forge": "Forge",
-    "neoforge": "NeoForge",
-    "quilt-loader": "Quilt",
-    "fabric-loader": "Fabric",
-}
+KINDS = {key: kind for kind, key in loaders.PACK_KEYS.items()}
 
 _WINDOWS_RESERVED = (
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
@@ -137,8 +132,13 @@ class PackIndex:
         return self.dependencies["minecraft"]
 
     @property
-    def fabric_loader_version(self) -> Optional[str]:
-        return self.dependencies.get("fabric-loader")
+    def loader(self) -> str:
+        """``vanilla`` or a name in ``loaders.NAMES``."""
+        return next((kind for key, kind in KINDS.items() if key in self.dependencies), "vanilla")
+
+    @property
+    def loader_version(self) -> Optional[str]:
+        return self.dependencies.get(loaders.PACK_KEYS.get(self.loader, ""))
 
     def client_files(self, include_optional: bool = True) -> list[PackFile]:
         wanted = {"required", "optional"} if include_optional else {"required"}
@@ -191,6 +191,7 @@ class PackInstance:
     version_id: Optional[str] = None
     pack_version: str = ""
     installed_at: str = ""
+    loader: str = "vanilla"
 
 
 # --------------------------------------------------------------------------- path safety
@@ -279,13 +280,28 @@ def _is_symlink_entry(info: zipfile.ZipInfo) -> bool:
 def _check_dependencies(dependencies: dict[str, str]) -> None:
     if "minecraft" not in dependencies or not dependencies["minecraft"]:
         raise PackError("This pack doesn't say which Minecraft version it is for.")
-    for key in dependencies:
-        if key in ("minecraft", "fabric-loader"):
+    for key, version in dependencies.items():
+        if key == "minecraft":
             continue
-        name = LOADER_NAMES.get(key, key)
-        raise UnsupportedPack(
-            f"This pack needs {name}; MaestroLauncher only runs Fabric packs."
-        )
+        if key not in KINDS:
+            raise UnsupportedPack(f"This pack needs {key}, which MaestroLauncher can't install.")
+        if not loaders.is_number(version):
+            raise PackError(f"This pack doesn't say which version of {loaders.label(KINDS[key])} it needs.")
+    if len(dependencies) > 2:
+        raise UnsupportedPack("This pack asks for more than one mod loader, so it can't be installed.")
+
+
+def check_loader(index: PackIndex) -> None:
+    """Refuse a pack whose loader can't be installed, before anything of it is downloaded."""
+    if index.loader in ("vanilla", "fabric"):
+        return
+    try:
+        fits = loaders.supports(index.loader, index.minecraft_version)
+    except Exception:  # noqa: BLE001 -- their site is down: the install itself says so
+        return
+    if not fits:
+        raise UnsupportedPack(f"This pack needs {loaders.label(index.loader)} for Minecraft {index.minecraft_version}, "
+                              "which MaestroLauncher can't install yet.")
 
 
 def _parse_index(raw: bytes) -> PackIndex:
@@ -472,7 +488,7 @@ def resolve_pack_source(text: str) -> PackSource:
 
 
 def list_pack_versions(project: str) -> list[PackVersion]:
-    """The Fabric (or loader-free) versions of a modpack, best first.
+    """The versions of a modpack this launcher can run, best first.
 
     Order: releases newest first, then betas, then alphas, so the first entry
     is the sensible default. Raises UnsupportedPack if the pack only comes for
@@ -495,9 +511,9 @@ def list_pack_versions(project: str) -> list[PackVersion]:
         chosen = next((f for f in packs if f.get("primary")), packs[0] if packs else None)
         if chosen is None or not chosen.get("url"):
             continue
-        loaders = tuple(str(x) for x in (version.get("loaders") or ()))
-        mod_loaders = {x for x in loaders if x != "minecraft"}
-        if mod_loaders and "fabric" not in mod_loaders:
+        offered = tuple(str(x) for x in (version.get("loaders") or ()))
+        mod_loaders = {x for x in offered if x not in ("minecraft", "mrpack")}
+        if mod_loaders and not mod_loaders & loaders.NAMES.keys():
             other_loaders |= mod_loaders
             continue
         hashes = chosen.get("hashes") or {}
@@ -515,7 +531,7 @@ def list_pack_versions(project: str) -> list[PackVersion]:
                 featured=bool(version.get("featured")),
                 date_published=str(version.get("date_published") or ""),
                 game_versions=tuple(str(x) for x in (version.get("game_versions") or ())),
-                loaders=loaders,
+                loaders=offered,
                 file_name=file_name,
                 file_url=str(chosen["url"]),
                 file_sha512=str(hashes.get("sha512") or ""),
@@ -524,10 +540,8 @@ def list_pack_versions(project: str) -> list[PackVersion]:
             )
         )
     if not versions and other_loaders:
-        names = " / ".join(
-            sorted(LOADER_NAMES.get(x, LOADER_NAMES.get(f"{x}-loader", x.title())) for x in other_loaders)
-        )
-        raise UnsupportedPack(f"This pack needs {names}; MaestroLauncher only runs Fabric packs.")
+        names = " / ".join(sorted(x.title() for x in other_loaders))
+        raise UnsupportedPack(f"This pack needs {names}, which MaestroLauncher can't install.")
     if not versions:
         raise PackError("This modpack has no downloadable versions on Modrinth.")
 
@@ -761,6 +775,7 @@ def install_pack(
     PackUnavailable or PackError.
     """
     index = read_pack(pack_path)  # validates dependencies before anything is made
+    check_loader(index)
     game = Path(game_directory).expanduser()
     instances = game / INSTANCES_DIRNAME
     try:
@@ -786,16 +801,16 @@ def install_pack(
         if cancel_event is not None and cancel_event.is_set():
             raise PackCancelled("Pack import cancelled.")
         minecraft = index.minecraft_version
-        loader = index.fabric_loader_version
+        loader = index.loader_version
         emit(f"Installing Minecraft {minecraft}", 0, 0)
         try:
             install_version(minecraft, game, on_progress)
             if cancel_event is not None and cancel_event.is_set():
                 raise PackCancelled("Pack import cancelled.")
             if loader:
-                emit(f"Installing Fabric {loader}", 0, 0)
-                launch_id = install_fabric_loader(
-                    minecraft, game, loader_version=loader, on_progress=on_progress
+                emit(f"Installing {loaders.label(index.loader)} {loader}", 0, 0)
+                launch_id = install_loader(
+                    index.loader, minecraft, game, loader_version=loader, on_progress=on_progress
                 )
             else:
                 launch_id = minecraft
@@ -849,6 +864,7 @@ def install_pack(
         version_id=version_id,
         pack_version=index.version_id,
         installed_at=installed_at,
+        loader=index.loader,
     )
 
 
@@ -865,7 +881,8 @@ def write_info(
         "version_id": version_id,
         "pack_version": index.version_id,
         "minecraft": index.minecraft_version,
-        "fabric_loader": index.fabric_loader_version,
+        "loader": index.loader,
+        "loader_version": index.loader_version,
         "launch_version_id": launch_id,
         "installed_at": installed_at,
     })
@@ -911,18 +928,23 @@ def read_pack_instance(directory: Path | str) -> Optional[PackInstance]:
     minecraft = data.get("minecraft")
     if not isinstance(launch, str) or not launch or not isinstance(minecraft, str):
         return None
-    loader = data.get("fabric_loader")
+    # Packs from before there was more than one loader say ``fabric_loader``.
+    old = data.get("fabric_loader")
+    kind, loader = ("fabric", old) if old else (data.get("loader"), data.get("loader_version"))
+    if kind not in loaders.NAMES or not loaders.is_number(loader):
+        kind, loader = "vanilla", None
     return PackInstance(
         name=str(data.get("name") or folder.name),
         slug=str(data.get("slug") or folder.name),
         directory=folder,
         minecraft_version=minecraft,
-        loader_version=str(loader) if loader else None,
+        loader_version=loader,
         version_id_to_launch=launch,
         project_id=str(data["project_id"]) if data.get("project_id") else None,
         version_id=str(data["version_id"]) if data.get("version_id") else None,
         pack_version=str(data.get("pack_version") or ""),
         installed_at=str(data.get("installed_at") or ""),
+        loader=kind,
     )
 
 

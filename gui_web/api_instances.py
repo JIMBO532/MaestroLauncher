@@ -10,7 +10,7 @@ from typing import Optional
 
 import webview
 
-from core import backups, badmod, gameoptions, icons, installer, instances, launch, modmanager, modshare, mrpack, packupdate, preflight, profiles, removal, servers, shortcut
+from core import backups, badmod, gameoptions, icons, installer, instances, launch, loaders, modmanager, modshare, mrpack, net, packupdate, preflight, profiles, removal, servers, shortcut
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -34,11 +34,11 @@ class InstanceApi:
         if item.loader == "vanilla":
             return item.version
         profile = item.profile_id(directory)
-        if profile and installer.is_installed(profile, directory):
+        if profile and installer.is_installed(profile, directory) and installer.version_files_complete(profile, directory):
             return profile
-        self._status(f"Installing Fabric for {item.name}…")
-        return installer.install_fabric_loader(
-            item.version, directory, loader_version=item.pinned, on_progress=report,
+        self._status(f"Installing {loaders.label(item.loader)} for {item.name}…")
+        return installer.install_loader(
+            item.loader, item.version, directory, loader_version=item.pinned, on_progress=report,
         )
 
     def _instance_source(self, directory: Path, version: str, variant: str, *, pin: bool = False) -> Source:
@@ -48,17 +48,16 @@ class InstanceApi:
             if version != item.version:
                 raise InstanceError("This instance changed. Select it again beside Play.")
             pinned = item.pinned
-            if pin and item.loader == "fabric" and not pinned:
+            if pin and item.loader != "vanilla" and not pinned:
                 profile = item.profile_id(directory)
                 if profile:
-                    pinned = preflight.fabric_loader_version(profile, directory)
+                    pinned = preflight.loader_version(profile, directory)
             return Source(directory, item.directory, item.name, version, item.loader, False, pinned)
         if self._x_app()._is_pack(variant):
             pack = self._find_pack(variant, directory)
-            kind = "fabric" if pack.loader_version else "vanilla"
             if version != pack.minecraft_version:
                 raise InstanceError("This modpack changed. Select it again beside Play.")
-            return Source(directory, pack.directory, pack.name, version, kind, False, pack.loader_version)
+            return Source(directory, pack.directory, pack.name, version, pack.loader, False, pack.loader_version)
         if variant not in ("vanilla", "fabric", "optimized"):
             raise InstanceError("Select a version beside Play first.")
         version = instances.checked_version(version)
@@ -69,7 +68,7 @@ class InstanceApi:
             profile = (self._x_app()._installed_fabric_profile(version, directory)
                        if variant == "fabric" else preflight.find_profile_id(version, variant, directory))
             if profile:
-                pinned = preflight.fabric_loader_version(profile, directory)
+                pinned = preflight.loader_version(profile, directory)
         return Source(directory, folder, f"{variant.title()} {version}", version, kind, True, pinned)
 
     def get_instance_info(self, version: str, variant: str) -> dict:
@@ -96,6 +95,23 @@ class InstanceApi:
         except Exception:
             LOG.exception("Could not read the selected instance.")
             return {"ok": False, "error": IO_MESSAGE}
+
+    def loader_choices(self, version: str) -> dict:
+        """Ask which mod loaders have a version for this Minecraft. Pushed as instances.onLoaders."""
+        try:
+            version = instances.checked_version(version)
+        except InstanceError as exc:
+            return {"ok": False, "error": str(exc)}
+        return self._spawn("maestro-loader-choices", self._loader_choices_worker, version)
+
+    def _loader_choices_worker(self, version: str) -> None:
+        try:
+            found, error = loaders.supporting(version), ""
+        except Exception as exc:  # noqa: BLE001 -- offline, or a site that is down
+            found, error = ["fabric"], f"Couldn't ask which mod loaders exist for {version}. {net.explain(exc)}"
+        self._push("instances", "onLoaders", {
+            "version": version, "loaders": [[kind, loaders.label(kind)] for kind in found], "error": error,
+        })
 
     def instance_action(
         self, action: str, version: str, variant: str, name: str = "", loader: str = "",

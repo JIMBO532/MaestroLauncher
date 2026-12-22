@@ -28,7 +28,8 @@ RETRY_SECONDS = 60.0  # Discord may be started later.
 _CLIENT_ID = re.compile(r"[0-9]{17,20}")
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z_+. \-]{0,40}")
 
-LOADERS = {"vanilla": "Vanilla", "fabric": "Fabric", "optimized": "Fabric", "modpack": "Modpack"}
+LOADERS = {"vanilla": "Vanilla", "fabric": "Fabric", "optimized": "Fabric", "modpack": "Modpack",
+           "quilt": "Quilt", "forge": "Forge", "neoforge": "NeoForge"}
 
 
 def valid_client_id(value: object) -> bool:

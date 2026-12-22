@@ -104,7 +104,7 @@ class Shared(unittest.TestCase):
         path, names, gone = modshare.build_pack(mods, "Bob's mods", self.root / "lists")
         self.assertEqual((names, gone), (["Lamp", "Rope"], 1))
         index = mrpack.read_pack(path)
-        self.assertEqual((index.name, index.minecraft_version, index.fabric_loader_version), ("Bob's mods", "1.21.1", "0.16.9"))
+        self.assertEqual((index.name, index.minecraft_version, index.loader_version), ("Bob's mods", "1.21.1", "0.16.9"))
         self.assertEqual({file.path: file.sha512 for file in index.files},
                          {f"mods/{e['files'][0]['filename']}": e["files"][0]["hashes"]["sha512"] for e in (self.lamp, self.rope)})
 

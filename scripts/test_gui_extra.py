@@ -383,8 +383,15 @@ def test_packs(tmp: Path) -> None:
     make_mrpack(forge, {"forge": "47.0"})
     api.packs_lookup(str(forge))
     wait_threads("maestro-pack-lookup")
+    check("a Forge pack names its loader", window.pushed("packImport.onPreview")[-1]["loader"] == "Forge 47.0",
+          str(window.pushed("packImport.onPreview")[-1:]))
+
+    other = tmp / "other.mrpack"
+    make_mrpack(other, {"liteloader": "1.0"})
+    api.packs_lookup(str(other))
+    wait_threads("maestro-pack-lookup")
     errors = window.pushed("packImport.onError")
-    check("unsupported loader message", errors and "Forge" in errors[-1]["message"], str(errors[-1:]))
+    check("unsupported loader message", errors and "liteloader" in errors[-1]["message"], str(errors[-1:]))
 
     real = (mrpack.resolve_pack_source, mrpack.list_pack_versions, mrpack.download_pack_version, mrpack.install_pack)
     try:

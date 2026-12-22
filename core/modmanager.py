@@ -27,7 +27,7 @@ from typing import Any, Callable, Optional
 
 import requests
 
-from core import disk, modundo, net
+from core import disk, loaders, modfile, modundo, net
 from core.installer import Progress, ProgressCallback
 from core.mods import (
     CHUNK_SIZE,
@@ -235,27 +235,17 @@ def _pick_icon_path(icon: Any) -> Optional[str]:
 
 
 def _read_jar_metadata(path: Path) -> dict[str, Any]:
-    """name/version/description/id/icon from fabric.mod.json; {} if unreadable."""
+    """name/version/description/id/icon from the mod's own description; {} if unreadable."""
     try:
         with zipfile.ZipFile(path) as archive:
             try:
-                raw = archive.read("fabric.mod.json").decode("utf-8", errors="replace")
-            except KeyError:
-                return {}
-            try:
-                # strict=False tolerates raw control characters some mods ship.
-                data = json.loads(raw, strict=False)
-            except ValueError:
-                return {}
-            if not isinstance(data, dict):
+                data = modfile.read(archive)
+            except (KeyError, ValueError):
                 return {}
             result: dict[str, Any] = {
-                "mod_id": str(data.get("id") or ""),
-                "name": str(data.get("name") or ""),
-                "version": str(data.get("version") or ""),
-                "description": str(data.get("description") or ""),
+                "mod_id": data.mod_id, "name": data.name, "version": data.version, "description": data.description,
             }
-            icon_path = _pick_icon_path(data.get("icon"))
+            icon_path = _pick_icon_path(data.icon)
             if icon_path:
                 icon_path = icon_path.lstrip("/")
                 mime = ICON_MIME.get(Path(icon_path).suffix.lower())
@@ -660,7 +650,7 @@ def _newest_versions(
         payload = _api_post("/version_files/update", {
             "hashes": group,
             "algorithm": "sha512",
-            "loaders": [loader],
+            "loaders": loaders.modrinth(loader),
             "game_versions": [minecraft_version],
             "version_types": list(channels),
         })
@@ -723,7 +713,7 @@ def check_updates(
             # Right for this game and loader, with nothing on its own channel
             # to move to, is up to date.
             fits = installed is not None and minecraft_version in (installed.get("game_versions") or ()) and (
-                loader in (installed.get("loaders") or ()))
+                loaders.fits(loader, installed.get("loaders")))
             results.append(ModUpdate(
                 path.name, enabled, UP_TO_DATE if fits else UNTRACKED, sha512,
                 project_id=str(installed.get("project_id") or "") or None if fits else None,

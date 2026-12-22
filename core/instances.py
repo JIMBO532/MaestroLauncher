@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -18,7 +17,7 @@ from typing import Optional
 import uuid
 import zipfile
 
-from core import disk, installer, mods, mrpack, preflight
+from core import disk, installer, loaders, mods, mrpack, preflight
 
 PREFIX = "instance:"
 FOLDER_PREFIX = "instance-"
@@ -54,12 +53,13 @@ def _label(name: str) -> str:
 
 
 def _validate_loader(kind: str, pinned: Optional[str]) -> None:
-    if kind not in ("vanilla", "fabric"):
-        raise InstanceError("Choose Vanilla or Fabric for the new instance.")
+    if kind != "vanilla" and kind not in loaders.NAMES:
+        raise InstanceError("Choose Vanilla or a mod loader for the new instance.")
     if pinned is not None:
-        if kind != "fabric":
-            raise InstanceError("Choose Fabric to use this loader.")
-        checked_version(pinned)
+        if kind == "vanilla":
+            raise InstanceError("Choose a mod loader to use this version of it.")
+        if not loaders.is_number(pinned):
+            raise InstanceError("That is not a version of a mod loader.")
 
 
 def checked_path(root: Path, path: Path) -> Path:
@@ -104,11 +104,11 @@ class Instance:
     def profile_id(self, game: Path) -> Optional[str]:
         if not self.pinned:
             return preflight.find_profile_id(self.version, self.loader, game)
-        # Match an installed Fabric profile, never synthesize its launch ID.
+        # Match an installed profile, never synthesize its launch ID.
         for profile in installer.installed_versions(game):
-            if (profile.startswith(preflight.FABRIC_PREFIX)
+            if (loaders.of_profile(profile) == self.loader
                     and installer.base_game_version(profile, game) == self.version
-                    and preflight.fabric_loader_version(profile, game) == self.pinned):
+                    and preflight.loader_version(profile, game) == self.pinned):
                 return profile
         return None
 
@@ -253,11 +253,11 @@ def create(
 
 def export_pack(source: Source) -> Path:
     """Make a private, local .mrpack with self-contained overrides, no network."""
-    if source.loader == "fabric" and not source.pinned:
-        raise InstanceError("Install Fabric for this version first, then export again.")
+    if source.loader != "vanilla" and not source.pinned:
+        raise InstanceError(f"Install {loaders.label(source.loader)} for this version first, then export again.")
     deps = {"minecraft": source.version}
     if source.pinned:
-        deps["fabric-loader"] = source.pinned
+        deps[loaders.PACK_KEYS[source.loader]] = loaders.for_pack(source.loader, source.version, source.pinned)
     index = {
         "formatVersion": 1, "game": "minecraft", "versionId": source.version,
         "name": source.name, "files": [], "dependencies": deps,

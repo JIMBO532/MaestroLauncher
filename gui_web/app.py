@@ -69,6 +69,7 @@ from core import (
     instances,
     installer,
     launch,
+    loaders,
     logbundle,
     migration,
     mods,
@@ -123,8 +124,8 @@ WINDOW_TITLE = "MaestroLauncher"
 # flash white before the first paint.
 BACKGROUND = "#0a0a0a"
 
-# The one mod loader Content searches and installs for. Vanilla can be
-# played too, but it loads no mods, so there is nothing else to filter by --
+# The mod loader the built-in versions run on, and what Content searches and installs for. Vanilla can be
+# played too, but it loads no mods. Instances and modpacks can have another one --
 # core.mods drops this filter by itself for the project types that have no
 # loader.
 MOD_LOADER = "fabric"
@@ -1753,7 +1754,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             "label": f"{pack.name} · {pack.minecraft_version}",
             "name": pack.name,
             "version": pack.minecraft_version,
-            "loader": "fabric" if pack.loader_version else "vanilla",
+            "loader": pack.loader,
         }
 
     def _ensure_pack_profile(
@@ -1767,13 +1768,15 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         ):
             self._status(f"Installing Minecraft {minecraft} for {pack.name}...")
             installer.install_version(minecraft, directory, on_progress=report)
-        if installer.is_installed(pack.version_id_to_launch, directory):
+        profile = pack.version_id_to_launch
+        if installer.is_installed(profile, directory) and (
+                profile == minecraft or installer.version_files_complete(profile, directory)):
             self._status(f"{pack.name} is ready.")
             return pack.version_id_to_launch
         if pack.loader_version:
-            self._status(f"Installing Fabric for {pack.name}...")
-            return installer.install_fabric_loader(
-                minecraft, directory, loader_version=pack.loader_version, on_progress=report
+            self._status(f"Installing {loaders.label(pack.loader)} for {pack.name}...")
+            return installer.install_loader(
+                pack.loader, minecraft, directory, loader_version=pack.loader_version, on_progress=report
             )
         return minecraft
 
@@ -1917,7 +1920,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                 # aside what the pack shipped (its options.txt, its own
                 # resource packs), which is exactly what not to lose.
                 game_directory = pack.directory
-                check_variant = "fabric" if pack.loader_version else "vanilla"
+                check_variant = pack.loader
             else:
                 profile_id = self._ensure_profile(version, variant, directory, report)
                 # Every version launches in its own directory. Mods belong to
@@ -2870,21 +2873,23 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
 
     def search_content(
         self, query: str, project_type: str, version: str, sort: str = "relevance", category: str = "", offset: int = 0,
+        variant: str = "fabric",
     ) -> dict:
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
         return self._start_job(
             "maestro-content-search", self._search_content_worker, str(query), project_type, version,
-            sort, category, offset if isinstance(offset, int) else 0,
+            sort, category, offset if isinstance(offset, int) else 0, variant,
         )
 
     def _search_content_worker(
         self, query: str, project_type: str, version: str, sort: str = "relevance", category: str = "", offset: int = 0,
+        variant: str = "fabric",
     ) -> None:
         self._status(f'Searching Modrinth for "{query}" ({project_type}, {version})...' if query.strip()
                      else f"Asking Modrinth ({project_type}, {version})...")
         try:
-            page = browse.search(query, project_type, version, MOD_LOADER, sort, category, offset)
+            page = browse.search(query, project_type, version, self._loader_for(version, variant), sort, category, offset)
         except Exception as exc:  # noqa: BLE001 -- ModError, or anything that would keep the lock
             if not isinstance(exc, ModError):
                 LOG.exception("Searching Modrinth failed unexpectedly")
@@ -2923,6 +2928,13 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             "maestro-content-install", self._install_content_worker, project, project_type, version, variant,
             [item for item in accepted if isinstance(item, str)] if isinstance(accepted, list) else [],
         )
+
+    def _loader_for(self, version: str, variant: str) -> str:
+        """Which loader's mods belong in a selection."""
+        if not _private_variant(variant):
+            return MOD_LOADER
+        loader = self._target_details(version, variant, self._directory)[1]
+        return loader if loader in loaders.NAMES else MOD_LOADER
 
     def _content_instance(
         self, version: str, variant: str, directory: Path, *, browse: bool = False, packs: bool = False,
@@ -2965,8 +2977,9 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             report(progress)
 
         try:
+            loader = self._loader_for(version, variant)
             plan = dependencies.plan_install(
-                project, version, instance, loader=MOD_LOADER, project_type=project_type,
+                project, version, instance, loader=loader, project_type=project_type,
             )
             along = [*plan.extra_projects, *plan.enable]
             if set(along) - set(accepted):
@@ -2976,7 +2989,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                 })
                 self._status("")
                 return
-            path = dependencies.install(plan, instance, version, on_progress=on_progress)
+            path = dependencies.install(plan, instance, version, on_progress=on_progress, loader=loader)
         except Exception as exc:  # noqa: BLE001 -- ModError, or anything that would keep the lock
             if not isinstance(exc, ModError):
                 LOG.exception("Installing %s failed unexpectedly", project)
@@ -3098,7 +3111,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             pack = self._find_pack(variant, directory)
             return (
                 pack.version_id_to_launch,
-                "fabric" if pack.loader_version else "vanilla",
+                pack.loader,
                 pack.directory,
                 pack.minecraft_version,
                 pack.loader_version,

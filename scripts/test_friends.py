@@ -146,7 +146,7 @@ class Clock:
 class Rig:
     """A service with a hand-moved clock, idle time and activity."""
 
-    def __init__(self, mock: MockService | None, folder: Path, url: str = "") -> None:
+    def __init__(self, mock: MockService | None, folder: Path, url: str = "", jitter=lambda: 0.0) -> None:
         self.clock = Clock()
         self.idle: float | None = 0.0
         self.watching = False
@@ -155,7 +155,7 @@ class Rig:
         self.service = FriendsService(
             lambda: folder, url or (mock.url if mock else ""), lambda _uuid: self.activity,
             self.states.append, idle_seconds=lambda: self.idle, tick=0.02, clock=self.clock,
-            watching=lambda: self.watching, heartbeat=60.0,
+            watching=lambda: self.watching, heartbeat=60.0, jitter=jitter,
         )
 
     def later(self, seconds: float) -> None:
@@ -798,6 +798,33 @@ def test_pace(mock: MockService, folder: Path) -> None:
     check("a real interval keeps friends visible", friends.HEARTBEAT_SECONDS * 2 + 45 < friends.PRESENCE_TTL_SECONDS)
 
 
+def test_backoff(mock: MockService, folder: Path) -> None:
+    print("\nWhen the service is in trouble\n")
+    for index, (label, failure) in enumerate((("503", (503, b'{"error":"unavailable"}')), ("429", (429, b'{"error":"slow_down"}')),
+                                              ("an HTML error page", (500, b"<html>1027</html>")))):
+        waits: dict[float, list[int]] = {}
+        for spread in (0.0, 1.0):
+            uuid = f"b{index}{int(spread)}"
+            rig = Rig(mock, folder, jitter=lambda _s=spread: _s)
+            rig.service.set_account(uuid, "Pat")
+            rig.service.set_enabled(uuid, True)
+            wait_for(lambda: rig.service.state()["connected"])
+            mock.fail = failure
+            session = rig.service._session
+            waits[spread] = []
+            for tries in range(1, 8):
+                rig.later(10_000)
+                wait_for(lambda: session.failures == tries)
+                waits[spread].append(round(session.next_at - session.last_try))
+            mock.fail = None
+            rig.later(10_000)
+            check(f"{label}: it recovers by itself", wait_for(lambda: rig.service.state()["connected"]) and session.failures == 0)
+            rig.service.stop()
+        check(f"{label}: each try waits longer, up to ten minutes", waits[0.0] == [60, 120, 240, 480, 600, 600, 600], repr(waits))
+        check(f"{label}: launchers do not all come back at the same moment",
+              waits[1.0] == [75, 150, 300, 600, 750, 750, 750], repr(waits))
+
+
 def test_invites(mock: MockService, folder: Path) -> None:
     print("\nInvites\n")
     rig = Rig(mock, folder)
@@ -971,13 +998,13 @@ def main() -> int:
     secrets_seen: list[str] = []
     with tempfile.TemporaryDirectory(prefix="maestro-friends-") as name:
         root = Path(name)
-        for part in ("log", "store", "service", "pace", "invites", "switch", "offline"):
+        for part in ("log", "store", "service", "pace", "backoff", "invites", "switch", "offline"):
             (root / part).mkdir()
         test_log(root / "log")
         test_leaving(root / "log")
         test_connection(root / "log")
         test_store(root / "store")
-        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"),
+        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"), (test_backoff, "backoff"),
                            (test_invites, "invites"), (test_switching, "switch")):
             mock = MockService()
             try:

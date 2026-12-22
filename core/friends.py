@@ -19,6 +19,7 @@ import binascii
 import ipaddress
 import json
 import logging
+import random
 import re
 import secrets
 import threading
@@ -52,6 +53,9 @@ AWAY_AFTER_SECONDS = 600.0
 TICK_SECONDS = 2.0
 CHANGE_GAP_SECONDS = 10.0
 MAX_RETRY_SECONDS = 600.0
+# Up to this much is added to each wait, so launchers don't all return at once and
+# bring the service down again.
+RETRY_SPREAD = 0.25
 TIMEOUT = (4.0, 8.0)
 FAREWELL_TIMEOUT = (1.5, 1.5)
 MAX_REPLY_BYTES = 512 * 1024
@@ -704,6 +708,7 @@ class FriendsService:
         tick: float = TICK_SECONDS,
         change_gap: float = CHANGE_GAP_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        jitter: Callable[[], float] = random.random,
     ) -> None:
         self._data = data_directory
         self._url = url
@@ -712,7 +717,7 @@ class FriendsService:
         self._idle = idle_seconds
         self._watching = watching
         self._heartbeat, self._tick, self._change_gap = heartbeat, tick, change_gap
-        self._clock = clock
+        self._clock, self._jitter = clock, jitter
         self._cond = threading.Condition(threading.RLock())
         # Held around network calls so a goodbye can never overtake a heartbeat.
         # Always taken before _cond, never while holding it.
@@ -1090,7 +1095,7 @@ class FriendsService:
         session.error = message
         session.last_try = self._clock()
         delay = min(self._heartbeat * 2 ** min(session.failures - 1, 6), MAX_RETRY_SECONDS)
-        session.next_at = session.last_try + delay
+        session.next_at = session.last_try + delay * (1 + RETRY_SPREAD * self._jitter())
 
     def _ensure_registered(self, session: _Session) -> None:
         """Call with _net held."""

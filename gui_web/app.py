@@ -90,6 +90,7 @@ from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
 from gui_web.api_mods import ModsApi
+from gui_web.api_worlds import WorldsApi
 
 
 def _web_root() -> Path:
@@ -744,7 +745,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     return versions, warning
 
 
-class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
+class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled
@@ -1633,6 +1634,11 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
         if not version and not _is_pack(variant):
             LOG.warning("play() refused: no version selected.")
             return {"ok": False, "error": "Pick a version first."}
+        world = join.get("world") if isinstance(join, dict) else None
+        if world is not None:
+            if not isinstance(world, str) or not world or Path(world).name != world or len(world) > 255:
+                return {"ok": False, "error": "Refresh the list of worlds, then try again."}
+            join = None
         join_target, join_error = self._parse_join(join)
         if join_error:
             LOG.warning("play() refused: %s", join_error)
@@ -1671,7 +1677,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
                 "error": "Sign in first -- Minecraft will not start without an account.",
             }
         return self._start_job(
-            "maestro-play", self._play_worker, version, variant, memory, join_target, bool(accept_warnings)
+            "maestro-play", self._play_worker, version, variant, memory, join_target, bool(accept_warnings), world
         )
 
     # -- modpacks as versions ------------------------------------------------
@@ -1803,6 +1809,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
         memory_mb: int,
         join: Optional[tuple[str, int]] = None,
         accept_warnings: bool = False,
+        world: Optional[str] = None,
     ) -> None:
         LOG.info(
             "Play worker started: version=%s variant=%s memory_mb=%s join=%s",
@@ -1820,7 +1827,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
             "version": version,
             "variant": variant,
             "memoryMb": memory_mb,
-            "join": {"host": join[0], "port": join[1]} if join else None,
+            "join": {"host": join[0], "port": join[1]} if join else {"world": world} if world else None,
         }
 
         try:
@@ -1894,6 +1901,11 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
                 for note in installer.link_shared_data(game_directory, directory):
                     self._status(note)
 
+            if world and not (launch.can_open_world(profile_id, directory, world)
+                              and (game_directory / "saves" / world / "level.dat").is_file()):
+                self._notice("Minecraft can't open this world by itself here. Pick it under Singleplayer.")
+                world = None
+
             # Logged (not shown as status) because this is the exact call that
             # either produces a game log or doesn't -- the detail a bare
             # exception message below would otherwise lose.
@@ -1919,6 +1931,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
                 memory_mb=memory_mb,
                 game_directory=game_directory,
                 join=join,
+                **({"world": world} if world else {}),
                 **({"java_executable": java} if java else {}),
             )
         except (InstallError, ModError, LaunchError, instances.InstanceError) as exc:

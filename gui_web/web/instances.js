@@ -56,7 +56,7 @@
       ]), add
     ]), tabs, note, body
   ]);
-  var views = {manage: "Manage", launch: "Launch", packs: "Packs", recent: "Recent"};
+  var views = {manage: "Manage", worlds: "Worlds", launch: "Launch", packs: "Packs", recent: "Recent"};
   Object.keys(views).forEach(function (name) {
     tabs.appendChild(button("instance-tab-" + name, views[name], function () { show(name); }));
   });
@@ -88,6 +88,7 @@
     if (view === "pack") renderPackUpdate();
     else if (view === "delete") renderDelete();
     else if (editing) renderForm();
+    else if (view === "worlds") renderWorlds();
     else if (view === "launch") renderLaunch();
     else if (view === "packs") renderPacks();
     else if (view === "recent") renderRecent();
@@ -159,6 +160,14 @@
       hint(stats.lastPlayed ? duration(stats.seconds) + " played · " + when(stats.lastPlayed) : "Not played yet")
     );
     if (snapshot.running) message("Close Minecraft before copying or changing files.", "warn");
+  }
+
+  function renderWorlds() {
+    var shown = snapshot;
+    window.MaestroWorlds.open({
+      body: body, selection: snapshot, message: message, fail: fail,
+      isOpen: function () { return !panel.hidden && view === "worlds" && snapshot === shown; }
+    });
   }
 
   function edit(action) {

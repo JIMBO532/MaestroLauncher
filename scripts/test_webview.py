@@ -49,7 +49,11 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
-        self._steps = []
+        self._steps, self._world_actions, self._running = [], [], False
+        self._worlds = [
+            {"root": "own", "folder": "Home", "name": "<b>Home</b>", "size": 5000000, "version": "1.21.1", "lastPlayed": 1700000000,
+             "readable": True, "opens": True},
+            {"root": "own", "folder": "bad", "name": "bad", "size": 1, "version": "", "lastPlayed": 0, "readable": False, "opens": False}]
         self._pack_news, self._pack_updates = [], []
         self._undo = 0
         self._big = self._servers = None
@@ -149,6 +153,17 @@ class Fixture:
             self._instances = []
             result["deleted"] = True
         return self._send("instances", "onComplete", result)
+
+    def worlds_list(self, version: str, variant: str) -> dict:
+        self._listed = (version, variant)
+        return self._send("worlds", "onList", {"version": version, "variant": variant, "running": self._running, "worlds": self._worlds, "backups": [
+            {"name": "B.zip", "created": 1700000000, "size": 2000000, "worlds": [
+                {"folder": "home", "name": "<b>Home</b>", "version": "1.21.1"}, {"folder": "Gone", "name": "Gone", "version": ""}]}]})
+
+    def world_action(self, action: str, version: str, variant: str, root: str, folder: str, backup: str, copy: bool) -> dict:
+        self._world_actions.append((action, root, folder, backup, copy))
+        ok = action != "duplicate"
+        return self._send("worlds", "onComplete", {"version": version, "variant": variant, "ok": ok, "message": "Done here", "error": "Full disk"})
 
     def instance_contents(self, version: str, variant: str) -> dict:
         return {"ok": True, "worlds": ["<b>Home</b>", "Farm"], "mods": 1, "size": 3 * 1048576}
@@ -577,6 +592,51 @@ def badmod_scenario(api: Fixture, js, expect) -> None:
     js("esc()")
 
 
+def worlds_scenario(api: Fixture, js, expect) -> None:
+    text = "el('instances-panel').innerText"
+    plays = len(api._plays)
+    js("esc(); press('instances-toggle')")
+    expect("instances open", "el('instance-tab-worlds')")
+    js("press('instance-tab-worlds')")
+    expect("worlds and backups listed", f"{text}.includes('<b>Home</b>') && {text}.includes(\"Can't be read\") && {text}.includes('4.8 MB') && {text}.includes('BACKUPS')")
+    js("[...document.querySelectorAll('.i-world')][0].querySelector('button').click()")
+    end = time.monotonic() + 5
+    while len(api._plays) == plays and time.monotonic() < end:
+        time.sleep(0.05)
+    if api._plays[plays][3] != {"world": "Home"}:
+        raise AssertionError(f"Wrong world launch: {api._plays[plays:]}")
+    js("el('preflight').hidden = true")
+    expect("a world that can't open has no Play", "[...document.querySelectorAll('.i-world')][1].querySelector('button').disabled")
+    js("btn('instances-panel', 'Delete…').click()")
+    expect("deleting asks first", "document.activeElement.textContent === 'Cancel' && document.querySelector('.i-ask').innerText.includes('Delete <b>Home</b>?')")
+    js("document.activeElement.click()")
+    expect("cancel goes back", "!document.querySelector('.i-ask') && document.activeElement.textContent === 'Delete…'")
+    js("document.activeElement.click(); btn('instances-panel', 'Duplicate')")
+    js("document.querySelector('.i-ask .x-button--danger').click()")
+    expect("deleted", f"{text}.includes('Done here') && !document.querySelector('.i-ask')")
+    js("btn('instances-panel', 'Duplicate').click()")
+    expect("a failure is said and can be repeated", f"{text}.includes('Full disk') && !btn('instances-panel', 'Duplicate').disabled")
+    js("btn('instances-panel', 'Restore…').click()")
+    expect("replacing a world asks", "document.querySelector('.i-ask').innerText.includes('backed up first')")
+    js("btn('instances-panel', 'Restore as a copy').click()")
+    expect("copy restored", "!document.querySelector('.i-ask')")
+    js("[...document.querySelectorAll('.i-world')].pop().querySelector('button').click()")
+    end = time.monotonic() + 5
+    while len(api._world_actions) < 4 and time.monotonic() < end:
+        time.sleep(0.05)
+    if api._world_actions != [("delete", "own", "Home", "", False), ("duplicate", "own", "Home", "", False),
+                              ("restore", "", "home", "B.zip", True), ("restore", "", "Gone", "B.zip", False)]:
+        raise AssertionError(f"Wrong world actions: {api._world_actions}")
+    api._running = True
+    js("press('instance-tab-manage'); press('instance-tab-worlds')")
+    expect("nothing changes while the game runs", f"{text}.includes('Close Minecraft') && btn('instances-panel', 'Back up').disabled")
+    api._running = False
+    api._worlds = []
+    js("press('instance-tab-manage'); press('instance-tab-worlds')")
+    expect("no worlds yet", f"{text}.includes('No worlds yet')")
+    js("esc()")
+
+
 def pack_scenario(api: Fixture, js, expect) -> None:
     js("esc(); Maestro.selectInstance({variant:'pack:pack-example', version:'1.20.1'}); press('instances-toggle')")
     expect("a modpack can be updated", "el('instance-pack-update')")
@@ -864,6 +924,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         browse_scenario(api, js, expect)
         needs_scenario(api, js, expect)
         undo_scenario(api, js, expect)
+        worlds_scenario(api, js, expect)
         pack_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)

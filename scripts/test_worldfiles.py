@@ -15,7 +15,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from typing import Optional
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -281,6 +281,80 @@ class Restore(Base):
                         real(aside, self.saves / "W")
                     newest = worldfiles.list_archives(self.game)[0]
                     self.assertTrue(newest.worlds)
+
+
+class FromTheLauncher(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        from gui_web import app
+        self.app = app
+        self.api = app.Api()
+        self.api._directory = self.game
+        self.api._push = Mock()
+        self.api._spawn = lambda name, fn, *args: fn(*args) or {"ok": True}
+        self.at = VERSION, self.item.variant
+
+    def pushed(self, event: str) -> dict:
+        return [call.args[2] for call in self.api._push.call_args_list if call.args[:2] == ("worlds", event)][-1]
+
+    def act(self, action: str, *more: object) -> dict:
+        self.assertTrue(self.api.world_action(action, *self.at, "own", "W", *more)["ok"])
+        self.assertFalse(self.api._busy)
+        return self.pushed("onComplete")
+
+    def test_everything_from_the_list(self) -> None:
+        self.assertTrue(self.act("backup")["ok"])
+        self.api.worlds_list(*self.at)
+        listed = self.pushed("onList")
+        self.assertEqual([(w["folder"], w["opens"], w["readable"]) for w in listed["worlds"]], [("W", True, True)])
+        backup, = listed["backups"]
+        self.assertEqual(backup["worlds"], [{"folder": "W", "name": "Home", "version": VERSION}])
+        put(self.saves / "W" / "region" / "r.0.0.mca", b"newer")
+        self.assertIn("newest backup", self.act("restore", backup["name"])["message"])
+        self.assertEqual(self.blocks(), b"old")
+        self.assertIn("W - restored", self.act("restore", backup["name"], True)["message"])
+        self.assertIn("W - copy", self.act("duplicate")["message"])
+        self.assertIn("Recycle Bin", self.act("delete")["message"])
+        self.assertIn("not there any more", self.act("delete")["error"])
+        self.assertFalse(self.api.world_action("explode", *self.at, "own", "W")["ok"])
+        self.assertFalse(self.api.worlds_list(VERSION, "instance:nope")["ok"])
+
+    def test_refused_while_it_runs(self) -> None:
+        name = self.backup()
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api._running_instance = self.item.directory
+        for action in ("backup", "duplicate", "delete", "restore"):
+            self.assertIn("Close Minecraft first", self.act(action, name)["error"])
+        self.api.worlds_list(*self.at)
+        self.assertTrue(self.pushed("onList")["running"])
+        self.assertEqual([path.name for path in self.saves.iterdir()], ["W"])
+
+    def test_play_this_world(self) -> None:
+        api, launch = self.api, self.app.launch
+        api._account = Mock(access_token="t", username="T", uuid="0" * 32)
+        api._signed_in = lambda: True
+        api._restoring = False
+        api._session_for_play = lambda account, directory: account
+        api._ensure_instance_profile = lambda *args: VERSION
+        api._confirm_world_state = lambda *args: True
+        api._preflight_passes = Mock(return_value=False)
+        for bad in ("../W", "a/b", "", 5, "x" * 300):
+            self.assertFalse(api.play(*self.at, 2048, {"world": bad})["ok"], bad)
+        self.assertTrue(api.play(*self.at, 2048, {"world": "W"})["ok"])
+        self.assertEqual(api._preflight_passes.call_args.args[0]["join"], {"world": "W"}, "asked again with the same world")
+        api._preflight_passes.return_value = True
+        started = {}
+
+        def start(*args, **options):
+            started.update(options)
+            raise launch.LaunchError("far enough")
+
+        with patch.object(launch, "launch", side_effect=start):
+            api.play(*self.at, 2048, {"world": "W"})
+            self.assertEqual((started.pop("world"), started.pop("join")), ("W", None))
+            api.play(*self.at, 2048, {"world": "Deleted meanwhile"})
+            self.assertNotIn("world", started)
 
 
 if __name__ == "__main__":

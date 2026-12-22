@@ -31,7 +31,7 @@ import minecraft_launcher_lib as mll
 
 from core import __version__
 from core.installer import base_game_version, find_java_executable, is_installed
-from core.servers import ServerError, join_options
+from core.servers import ServerError, join_options, supports_quick_play
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
 DEFAULT_MEMORY_MB = 2048
@@ -240,6 +240,16 @@ def _memory_arguments(memory_mb: int, jvm_arguments: Sequence[str]) -> list[str]
     return [f"-Xmx{memory_mb}M"]
 
 
+def can_open_world(version_id: str, directory: Path | str, world: str) -> bool:
+    """Whether the game can be told to open this world (a folder name) as it starts.
+
+    Minecraft 1.20 and newer can. A name Java cannot read from its command line
+    would open nothing, and one that looks like an option must not become one.
+    """
+    return (bool(world) and not world.startswith("-") and is_java_encodable(world)
+            and supports_quick_play(minecraft_version_of(version_id, directory)))
+
+
 def build_command(
     version_id: str,
     directory: Path | str,
@@ -255,6 +265,7 @@ def build_command(
     launcher_name: str = "MaestroLauncher",
     launcher_version: str = __version__,
     join: Optional[tuple[str, int]] = None,
+    world: Optional[str] = None,
 ) -> list[str]:
     """Build the full command line that starts the game.
 
@@ -265,6 +276,7 @@ def build_command(
     ``join=(host, port)`` adds the flags that connect straight to a server:
     ``--quickPlayMultiplayer host:port`` on 1.20 and newer, ``--server host
     --port port`` before that. ``None`` leaves the command exactly as it was.
+    ``world`` is the folder name of a world to open, where :func:`can_open_world`.
 
     The returned list contains the access token; see :func:`redact`.
     """
@@ -283,6 +295,7 @@ def build_command(
         launcher_name=launcher_name,
         launcher_version=launcher_version,
         join=join,
+        world=world,
     )
     return command
 
@@ -316,6 +329,7 @@ def _build_command(
     launcher_name: str = "MaestroLauncher",
     launcher_version: str = __version__,
     join: Optional[tuple[str, int]] = None,
+    world: Optional[str] = None,
 ) -> tuple[list[str], Optional[str]]:
     """:func:`build_command`, plus the plain-ASCII temp folder the game must
     also get as TEMP/TMP, or None when no path needed rescuing."""
@@ -399,6 +413,11 @@ def _build_command(
             raise LaunchError(
                 "Can't join that server: its address isn't valid. Edit the server and try again."
             ) from exc
+
+    if world is not None:
+        if join is not None or not can_open_world(version_id, path, world):
+            raise LaunchError("This version can't open a world by itself. Press Play and pick the world in the game.")
+        options["quickPlaySingleplayer"] = world
 
     try:
         command = mll.command.get_minecraft_command(version_id, safe_directory, options)
@@ -608,6 +627,7 @@ def launch(
     demo: bool = False,
     log_path: Path | str | None = None,
     join: Optional[tuple[str, int]] = None,
+    world: Optional[str] = None,
 ) -> RunningGame:
     """Build the command and start the game, logging its output to a file.
 
@@ -631,6 +651,7 @@ def launch(
         resolution=resolution,
         demo=demo,
         join=join,
+        world=world,
     )
 
     destination = (

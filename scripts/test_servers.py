@@ -752,6 +752,26 @@ def test_build_command() -> None:
     check("IPv6 is bracketed in the command",
           v6[v6.index("--quickPlayMultiplayer") + 1] == "[::1]:25565")
 
+    from core.launch import can_open_world
+
+    def world(version: str, name: str, join=None) -> list[str]:
+        return build_command(version, directory, DUMMY_USERNAME, DUMMY_UUID, DUMMY_TOKEN, world=name, join=join)
+
+    opened = world("1.21.1", "My World (1)")
+    index = opened.index("--quickPlaySingleplayer")
+    check("a world opens by its folder name", opened[index + 1] == "My World (1)")
+    del opened[index:index + 2]
+    check("a world adds only that", opened == new_base)
+    check("which worlds can be opened",
+          can_open_world("1.21.1", directory, "World") and not can_open_world("1.16.5", directory, "World")
+          and not can_open_world("1.21.1", directory, "--demo") and not can_open_world("1.21.1", directory, ""))
+    for label, arguments in (("before 1.20", ("1.16.5", "World")), ("with a server", ("1.21.1", "World", ("a.b", 1)))):
+        try:
+            world(*arguments)
+            check(f"no world {label}", False, "nothing raised")
+        except LaunchError:
+            check(f"no world {label}", True)
+
     # Profiles that inherit from a vanilla version use its join style.
     _write_profile(directory, "test-fabric-1.16.5", "1.16.5")
     _write_profile(directory, "test-fabric-1.16.5-optimized", "test-fabric-1.16.5")

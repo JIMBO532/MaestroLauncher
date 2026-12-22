@@ -544,6 +544,10 @@
 .i-form .i-row:last-child { justify-content: flex-end; }
 .i-panel .x-hint { font-size: 12px; line-height: 1.4; }
 .i-panel .x-item { padding: 8px; }
+.i-world, .i-ask { flex-wrap: wrap; row-gap: 7px; }
+.i-world .x-item__main, .i-ask .x-item__main { flex-basis: 100%; }
+.i-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.i-panel .x-item__name.i-wrap { white-space: normal; }
 .i-panel .x-item__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-height: 700px) {
   .i-panel .x-panel__header { padding: 10px 12px 8px; }

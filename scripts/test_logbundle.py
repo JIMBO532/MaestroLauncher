@@ -228,8 +228,33 @@ def test_bundle(root: Path, user_home: str) -> None:
     check("empty install still produces a bundle", "(none found)" in empty)
 
 
+def test_friends_redaction() -> None:
+    print("\nFriends and joined servers\n")
+    secret, code = "mfs_" + "Ab3-_" * 9, "MF-ABCDE-12345"
+    text = (
+        f"token {secret} and code {code}\n"
+        "play() called: join={'host': 'one.friend-home.net', 'port': 25565}\n"
+        "Play worker started: join=('two.friend-home.net', 25570)\n"
+        "java --quickPlayMultiplayer three.friend-home.net:25565 --width 5\n"
+        "java --server 203.0.113.77 --port 25565\n"
+        "java --quickPlayMultiplayer [2606:4700::99]:25565\n"
+        "[12:51:51] [Render thread/INFO]: Connecting to Four.Friend-Home.net, 25565\n"
+        "Couldn't connect to four.friend-home.net/198.51.100.9:25565 and 203.0.113.77\n"
+        "java --server localhost --port 25565 on localhost\n"
+        "Minecraft 1.21.4, 25565 mods\n"
+    )
+    clean = logbundle.redact(text)
+    check("the friends secret and code are removed", secret not in clean and code not in clean, clean)
+    for private in ("friend-home", "203.0.113.77", "2606:4700", "198.51.100.9"):
+        check(f"{private} is removed everywhere", private not in clean.lower(), clean)
+    check("the rest stays readable", "--port 25565" in clean and "on localhost" in clean
+          and "Minecraft 1.21.4, 25565 mods" in clean and "Connecting to <server>, 25565" in clean, clean)
+    check("redacting twice changes nothing", logbundle.redact(clean) == clean)
+
+
 def main() -> int:
     user_home = str(Path.home())
+    test_friends_redaction()
     with tempfile.TemporaryDirectory(prefix="maestro-logbundle-") as temp:
         test_redact_unit(user_home)
         test_bundle(Path(temp), user_home)

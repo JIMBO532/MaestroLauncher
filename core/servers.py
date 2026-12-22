@@ -110,6 +110,9 @@ def _check_host(host: str) -> str:
             "A server address can't contain spaces or symbols like / or @. "
             "Type just the address, for example play.example.com."
         )
+    if host.startswith("-"):
+        # The host becomes a command-line argument: "--demo" would be read as one.
+        raise ServerError("A server address can't start with a dash. Check it was copied fully.")
     if ":" in host:
         if not _is_ipv6(host):
             raise ServerError(

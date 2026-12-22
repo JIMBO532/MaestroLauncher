@@ -121,6 +121,12 @@ def test_addresses() -> None:
 
 def test_join_options() -> None:
     print("\nJoin options\n")
+    for host in ("--demo", "-x", "--demo:25565"):
+        try:
+            parse_address(host)
+            check(f"{host} is refused as an address", False)
+        except ServerError as exc:
+            check(f"{host} is refused as an address", "dash" in str(exc), str(exc))
     for version in ("1.8.9", "1.16.5", "1.19.4", "1.19.4-rc1", "1.7.10", "b1.7.3",
                     "rd-132211", "22w45a", "23w13a", ""):
         options = join_options(version, "mc.example.com", 25570)

@@ -82,6 +82,29 @@ _USER_PATH_RE = re.compile(
     r"(?!<user>)(?!Public\b|Default\b|All Users\b)([^\\/\s\"'<>|:*?]+)",
     re.IGNORECASE,
 )
+# Friends: this account's identity secret, and anyone's friend code.
+_FRIENDS_SECRET_RE = re.compile(r"\bmfs_[A-Za-z0-9_\-]{16,}")
+_FRIEND_CODE_RE = re.compile(r"\bMF-[0-9A-Z]{5}-[0-9A-Z]{5}\b", re.IGNORECASE)
+# Every way a joined server's address gets into our log or the game's. It may be
+# a friend's home connection, so it is not ours to hand to whoever reads the file.
+_SERVER_RE = re.compile(
+    r"(?:--quickPlayMultiplayer[ =]\"?|--server[ =]\"?|\bjoin=\{'host': '|\bjoin=\('"
+    r"|\]: Connecting to )(\[[0-9A-Fa-f:.]+\]|[^\s\"',:<]+)",
+)
+SERVER_PLACEHOLDER = "<server>"
+_RESOLVED_RE = re.compile(re.escape(SERVER_PLACEHOLDER) + r"\.?/[0-9A-Fa-f.:\[\]]*[0-9A-Fa-f\]]")
+_THIS_PC = ("localhost", "127.0.0.1", "[::1]")
+
+
+def _hide_servers(text: str) -> str:
+    """Replace each joined server's address everywhere in ``text``."""
+    found = {match.group(1) for match in _SERVER_RE.finditer(text)}
+    for host in sorted(found, key=len, reverse=True):
+        if host.lower() in _THIS_PC:
+            continue
+        whole = r"(?<![A-Za-z0-9.\-])" + re.escape(host) + r"(?![A-Za-z0-9\-])"
+        text = re.sub(whole, SERVER_PLACEHOLDER, text, flags=re.IGNORECASE)
+    return _RESOLVED_RE.sub(SERVER_PLACEHOLDER, text)
 
 
 def _current_user_names() -> list[str]:
@@ -95,8 +118,9 @@ def redact(text: str, extra_secrets: Iterable[str] = ()) -> str:
     Exact strings in ``extra_secrets`` (the account's tokens, say) go first, so
     they disappear whatever shape they appear in; then the patterns: secret
     command-line flags, key=value / JSON pairs, Bearer headers, JWTs, Microsoft
-    refresh tokens, OAuth codes, old "Session ID is token:..." lines, e-mail
-    addresses, and ``C:\\Users\\<name>``. Player UUIDs are left alone.
+    refresh tokens, OAuth codes, old "Session ID is token:..." lines, friend
+    codes, addresses of joined servers, e-mail addresses, and
+    ``C:\\Users\\<name>``. Player UUIDs are left alone.
     """
     for secret in sorted({s for s in extra_secrets if s and len(s) >= 6}, key=len, reverse=True):
         text = text.replace(secret, REDACTED)
@@ -109,6 +133,9 @@ def redact(text: str, extra_secrets: Iterable[str] = ()) -> str:
     text = _CODE_QUERY_RE.sub(lambda m: m.group(1) + REDACTED, text)
     text = _CODE_JSON_RE.sub(lambda m: f'{m.group(1)}"{REDACTED}"', text)
     text = _SESSION_ID_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _FRIENDS_SECRET_RE.sub(REDACTED, text)
+    text = _FRIEND_CODE_RE.sub("<friend code>", text)
+    text = _hide_servers(text)
 
     def _key_value(match: re.Match) -> str:
         value = match.group(2)

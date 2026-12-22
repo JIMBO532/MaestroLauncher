@@ -1324,6 +1324,35 @@ def test_variant_instances() -> None:
         check(f"the page passes the variant: {call.split('(')[0]}", call in script)
 
 
+def test_unreadable_backgrounds() -> None:
+    """Pillow has error types of its own for these, beside the usual ones."""
+    print("\nBackground pictures that can't be used\n")
+    import base64
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    def png(size: int, *more: bytes) -> str:
+        header = chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 0, 0, 0, 0))
+        return "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + header + b"".join(more)).decode()
+
+    api = web.Api()
+    packed = zlib.compress(b"\0" * 72)
+    pixels = chunk(b"IDAT", packed)
+    # Half the pixels, then nonsense where the rest should be.
+    damaged = png(8, chunk(b"IDAT", packed[:5]), b"\0\0\0\x04\x89D\xe5\xe5abcdefgh")
+    for label, picture in (("a damaged one", damaged), ("a gigantic one", png(30000, pixels))):
+        try:
+            result: Any = api.import_background_data(picture)
+        except Exception as exc:  # noqa: BLE001 -- what this is about
+            result = {"ok": None, "error": repr(exc)}
+        check(f"{label} is refused with a reason", result["ok"] is False and bool(result["error"]), str(result))
+    check("a small good one still works", api.import_background_data(png(8, pixels, chunk(b"IEND", b"")))["ok"] is True)
+    api.reset_background()
+
+
 def test_robustness() -> None:
     """Phase 0 bug hunt: the paths that used to strand the launcher."""
     print("\nRobustness: stuck locks, double launches, stale logins\n")
@@ -2342,6 +2371,7 @@ def main() -> int:
         test_vanilla_variant()
         test_game_crash()
         test_variant_instances()
+        test_unreadable_backgrounds()
         test_robustness()
         test_preflight()
         test_repair()

@@ -955,6 +955,8 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
     def _import(self, raw: bytes) -> dict:
         try:
             jpeg_bytes = _compress_to_jpeg(raw)
+        except (SyntaxError, Image.DecompressionBombError):  # Pillow's, for a broken PNG and a gigantic one
+            return {"ok": False, "error": "That picture is damaged or far too large. Choose another PNG or JPEG."}
         except (UnidentifiedImageError, ValueError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
         path = custom_background_path()

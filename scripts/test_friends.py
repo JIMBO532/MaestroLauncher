@@ -147,11 +147,13 @@ class Rig:
     def __init__(self, mock: MockService | None, folder: Path, url: str = "") -> None:
         self.clock = Clock()
         self.idle: float | None = 0.0
+        self.watching = False
         self.activity = Activity()
         self.states: list[dict] = []
         self.service = FriendsService(
             lambda: folder, url or (mock.url if mock else ""), lambda _uuid: self.activity,
             self.states.append, idle_seconds=lambda: self.idle, tick=0.02, clock=self.clock,
+            watching=lambda: self.watching, heartbeat=60.0,
         )
 
     def later(self, seconds: float) -> None:
@@ -540,6 +542,91 @@ def test_service(mock: MockService, folder: Path) -> None:
     check("closing the launcher says goodbye", mock.syncs()[-1] == {"status": "offline"} and not service._thread.is_alive())
 
 
+def test_pace(mock: MockService, folder: Path) -> None:
+    print("\nHow often it checks\n")
+    rig = Rig(mock, folder)
+    service = rig.service
+    service.set_account("p1", "Pat")
+    service.set_enabled("p1", True)
+    wait_for(lambda: service.state()["connected"])
+
+    def syncs_after(seconds: float) -> bool:
+        count = len(mock.syncs())
+        rig.later(seconds)
+        time.sleep(0.12)
+        return len(mock.syncs()) > count
+
+    fast = friends.WATCHING_SECONDS
+    check("in the background nothing goes out early", not syncs_after(fast + 1))
+    rig.watching = True
+    check("looking at the launcher checks at once", wait_for(lambda: len(mock.syncs()) == 2))
+    check("and then about every ten seconds", not syncs_after(fast - 2) and syncs_after(3))
+    rig.idle = friends.AWAY_AFTER_SECONDS + 1
+    syncs_after(fast + 1)  # Becoming Away is itself news.
+    check("nobody at the PC: not even with the launcher in front", not syncs_after(61) and syncs_after(60))
+    rig.idle = 0.0
+    syncs_after(fast + 1)
+    mock.fail = (503, b"{}")
+    syncs_after(fast + 1)
+    check("looking does not hammer a service that is down", not syncs_after(fast + 1))
+    mock.fail = None
+    service.stop()
+    check("Windows says what is in front", idle.in_front() in (True, False))
+    check("a real interval keeps friends visible", friends.HEARTBEAT_SECONDS * 2 + 45 < friends.PRESENCE_TTL_SECONDS)
+
+
+def test_invites(mock: MockService, folder: Path) -> None:
+    print("\nInvites\n")
+    rig = Rig(mock, folder)
+    service = rig.service
+    service.set_account("i1", "Ivy")
+    service.set_enabled("i1", True)
+    wait_for(lambda: service.state()["connected"])
+    secret = mock.known[-1]
+    server = {"kind": "multiplayer", "version": "1.21.4", "loader": "vanilla", "host": "mc.example.org", "port": 25565}
+    good = {"id": BOB, "name": "Bob", "at": 1000, "activity": server}
+    bad = [{**good, "id": "x"}, {**good, "at": "1000"}, {**good, "at": True}, {**good, "at": -1}, {**good, "at": 2**60},
+           {**good, "activity": {**server, "host": "10.0.0.5"}}, {**good, "activity": {**server, "host": "--demo"}},
+           {**good, "activity": {**server, "kind": "singleplayer"}}, {**good, "activity": None}, "x", None]
+    mock.lists[secret] = {"invites": bad + [{**good, "name": "<b>"}]}
+    rig.later(61)
+    check("only invites to a real public server are shown", wait_for(lambda: service.state()["invites"])
+          and service.state()["invites"] == [{"id": BOB, "name": "Player", "at": 1000,
+                                              "activity": "Playing on mc.example.org · 1.21.4"}], repr(service.state()["invites"]))
+    check("it can be accepted", service.invitation("i1", BOB, 1000).activity.host == "mc.example.org")
+    for args in (("i1", BOB, 999), ("i1", ALICE, 1000), ("i2", BOB, 1000), ("i1", None, None)):
+        check(f"{args[0]} {str(args[1])[:3]} {args[2]} cannot", bool(raises(FriendsError, lambda a=args: service.invitation(*a))))
+    check("not now hides it", service.dismiss_invite("i1", BOB, 1000)["invites"] == [])
+    rig.later(61)
+    time.sleep(0.1)
+    check("and it stays hidden", service.state()["invites"] == [])
+    mock.lists[secret] = {"invites": [{**good, "at": 1300}]}
+    rig.later(61)
+    check("a newer one shows", wait_for(lambda: [i["at"] for i in service.state()["invites"]] == [1300]))
+    mock.fail = (503, b"{}")
+    rig.later(friends.PRESENCE_TTL_SECONDS)
+    check("a stale one is not offered", wait_for(lambda: service.state()["invites"] == [])
+          and "over" in raises(FriendsError, lambda: service.invitation("i1", BOB, 1300)))
+    mock.fail = None
+    service.set_enabled("i1", False)
+    service.set_enabled("i1", True)
+    wait_for(lambda: service.state()["connected"])
+
+    where = Activity("multiplayer", "1.21.4", "vanilla", host="Play.Example.net", port=25570)
+    service.invite("i1", BOB, where)
+    sent = next(p for _s, a, p in reversed(mock.calls) if a == "invite")
+    check("inviting names one friend and the server", sent["id"] == BOB
+          and (sent["activity"]["host"], sent["activity"]["port"]) == ("play.example.net", 25570))
+    check("and shares it with nobody else", mock.syncs(secret)[-1]["activity"]["host"] is None)
+    count = len(mock.calls)
+    for host in ("192.168.1.9", "localhost", None):
+        check(f"{host} is never sent", "can't reach" in raises(
+            FriendsError, lambda h=host: service.invite("i1", BOB, Activity("multiplayer", host=h, port=25565))))
+    check("nor a single-player world", bool(raises(FriendsError, lambda: service.invite(
+        "i1", BOB, Activity("singleplayer", host="play.example.net", port=25565)))) and len(mock.calls) == count)
+    service.stop()
+
+
 def test_switching(mock: MockService, folder: Path) -> None:
     print("\nSwitching accounts\n")
     rig = Rig(mock, folder)
@@ -660,11 +747,12 @@ def main() -> int:
     secrets_seen: list[str] = []
     with tempfile.TemporaryDirectory(prefix="maestro-friends-") as name:
         root = Path(name)
-        for part in ("log", "store", "service", "switch", "offline"):
+        for part in ("log", "store", "service", "pace", "invites", "switch", "offline"):
             (root / part).mkdir()
         test_log(root / "log")
         test_store(root / "store")
-        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_switching, "switch")):
+        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"),
+                           (test_invites, "invites"), (test_switching, "switch")):
             mock = MockService()
             try:
                 test(mock, root / part)

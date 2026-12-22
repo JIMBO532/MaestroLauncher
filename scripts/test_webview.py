@@ -35,10 +35,11 @@ class Fixture:
         self._friends = {
             "configured": True, "account": {"uuid": "alpha", "name": "Alpha"}, "enabled": False, "mode": "auto",
             "shareServer": False, "status": "offline", "code": "", "connected": False, "message": "",
-            "friends": [], "requests": [], "sent": [], "blocked": [],
+            "friends": [], "requests": [], "sent": [], "blocked": [], "invites": [],
         }
         self._friend_calls = []
         self._exact = False
+        self._invite_error = ""
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
         self._window.evaluate_js(f"window.__maestro.{channel}.{event}({json.dumps(payload)})")
@@ -183,6 +184,18 @@ class Fixture:
     def friends_block(self, uuid: str, friend_id: str, name: str) -> dict:
         return self._friends_change("block", uuid, friend_id, name, blocked=[{"id": friend_id, "name": "Blocked"}])
 
+    def friends_invite(self, uuid: str, friend_id: str) -> dict:
+        return self._friends_change("invite", uuid, friend_id)
+
+    def friends_dismiss_invite(self, uuid: str, friend_id: str, sent_at: int) -> dict:
+        left = [i for i in self._friends["invites"] if (i["id"], i["at"]) != (friend_id, sent_at)]
+        return self._friends_change("dismiss", uuid, friend_id, sent_at, invites=left)
+
+    def friends_invite_plan(self, uuid: str, friend_id: str, sent_at: int, version: str, variant: str) -> dict:
+        if self._invite_error:
+            return {"ok": False, "error": self._invite_error}
+        return self.friends_join_plan(uuid, friend_id, version, variant)
+
     def friends_join_plan(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
         self._friend_calls.append(("plan", uuid, friend_id, version, variant))
         return {
@@ -252,6 +265,7 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     if api._plays[-1][:2] + api._plays[-1][3:] != ("1.20.1", "fabric", {"host": "play.example.net", "port": 25565}, False):
         raise AssertionError(f"Wrong Join: {api._plays[-1]}")
     js("esc()")
+    invite_scenario(api, js, expect)
     js("press('friends-toggle')")
     js("__maestro.friends.onState({...%s, account:{uuid:'beta',name:'Beta'}, enabled:false, friends:[]})" % json.dumps(api._friends))
     expect("another account starts clean", "el('friends-enable').offsetWidth && el('friends-input').value === ''"
@@ -260,6 +274,60 @@ def friends_scenario(api: Fixture, js, expect) -> None:
         raise AssertionError(f"A call named the wrong account: {api._friend_calls}")
     js("esc()")
     expect("friends Escape", "el('friends-panel').hidden && document.activeElement.id === 'friends-toggle'")
+
+
+def invite_scenario(api: Fixture, js, expect) -> None:
+    """Inviting a friend, and the popup when a friend invites you."""
+    def arrive(*invites) -> None:
+        api._friends["invites"] = [
+            {"id": i, "name": n, "at": at, "activity": "Playing on play.example.net · 1.20.1 (Fabric)"} for i, n, at in invites]
+        js("__maestro.friends.onState(%s)" % json.dumps(api._friends))
+
+    js("press('friends-toggle')")
+    expect("friends who are here can be invited", "Array.from(el('friends-list').querySelectorAll('button'))"
+           ".filter(b => b.textContent === 'Invite').length === 2")
+    expect("both buttons fit", "Array.from(el('friends-list').querySelectorAll('button')).every(b => "
+           "b.getBoundingClientRect().right < rect('friends-panel').right) && "
+           "el('friends-list').querySelector('.x-item__main').offsetWidth > 100")
+    js("btn('friends-panel','Invite').click()")
+    expect("inviting says so", "el('friends-panel').innerText.includes('Invite sent to Bob')")
+    js("esc()")
+
+    js("el('play-button').focus()")
+    arrive(("b", "Bob", 1), ("c", "Cat", 2))
+    expect("an invite pops up", "!el('invite').hidden && el('invite-title').textContent === 'Bob invited you to play'"
+           " && el('invite-where').textContent.includes('play.example.net')")
+    expect("no button is focused by surprise", "document.activeElement.id === 'invite-card'")
+    js("el('invite-join').click()")
+    time.sleep(0.6)
+    expect("a click already under way does not accept it", "!el('invite').hidden && el('preflight').hidden")
+    arrive(("c", "Cat", 2), ("b", "Bob", 1))
+    expect("a second invite waits its turn", "el('invite-title').textContent.startsWith('Bob')")
+    js("esc()")
+    expect("Escape is Not now, and the next one follows", "!el('invite').hidden && el('invite-title').textContent.startsWith('Cat')")
+    arrive(("b", "Bob", 1), ("c", "Cat", 2))
+    api._invite_error = "Minecraft is already running."
+    time.sleep(0.6)
+    js("el('invite-join').click()")
+    expect("a problem is shown in place", "!el('invite').hidden && el('invite-problem').textContent.includes('already running')")
+    api._invite_error, api._exact = "", False
+    js("el('invite-join').click()")
+    expect("another version asks in the Friends tab", "el('invite').hidden && !el('friends-panel').hidden"
+           " && btn('friends-panel','Install Fabric 1.20.1 and join')")
+    js("btn('friends-panel','Cancel').click(); esc()")
+    api._exact = True
+    arrive(("b", "Bob", 9))
+    time.sleep(0.6)
+    js("el('invite-join').click()")
+    expect("the same version goes to pre-flight", "el('invite').hidden && el('friends-panel').hidden && !el('preflight').hidden")
+    if api._plays[-1][3] != {"host": "play.example.net", "port": 25565}:
+        raise AssertionError(f"Wrong invited Join: {api._plays[-1]}")
+    arrive(("c", "Cat", 10))
+    expect("a pre-flight question stays on top", "!el('invite').hidden && document.activeElement.id !== 'invite-card'")
+    js("esc()")
+    expect("and closes first", "el('preflight').hidden && !el('invite').hidden")
+    arrive()
+    expect("an invite that ends closes itself", "el('invite').hidden")
 
 
 def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:

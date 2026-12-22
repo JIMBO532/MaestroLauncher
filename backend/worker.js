@@ -7,8 +7,16 @@
 //
 // Privacy: a server address is only stored when the launcher sends it (the player
 // opted in), only while they are online, and only accepted friends can read it.
+// An invite shows it to the one friend who was invited, for a few minutes.
 
 const TTL_SECONDS = 150;
+// An unchanged heartbeat is only written down this often. Launchers ask far more
+// often than that, and the free plan counts written rows.
+const REWRITE_SECONDS = 45;
+const INVITE_SECONDS = 300;
+// Pressing Invite again this soon does not pop up a second time.
+const INVITE_REPEAT_SECONDS = 30;
+const MAX_INVITES = 20;
 const MAX_FRIENDS = 100;
 const MAX_SENT = 20;
 const MAX_INBOX = 50;
@@ -162,11 +170,13 @@ const actions = {
       db
         .prepare(
           "INSERT INTO presence (id, status, activity, seen_at) VALUES (?1, ?2, ?3, ?4) " +
-            "ON CONFLICT (id) DO UPDATE SET status = ?2, activity = ?3, seen_at = ?4",
+            "ON CONFLICT (id) DO UPDATE SET status = ?2, activity = ?3, seen_at = ?4 " +
+            `WHERE status != ?2 OR activity IS NOT ?3 OR seen_at <= ?4 - ${REWRITE_SECONDS}`,
         )
         .bind(me, body.status, activity, now),
     );
     if (body.status === "offline") {
+      writes.push(db.prepare("DELETE FROM invites WHERE sender = ?").bind(me));
       await db.batch(writes);
       return {};
     }
@@ -184,8 +194,16 @@ const actions = {
           "(SELECT 1 FROM friendships b WHERE b.owner = ?1 AND b.other = f.owner AND b.state = 'blocked')",
       )
       .bind(me);
-    const results = await db.batch([...writes, mine, inbox]);
-    const rows = results[results.length - 2].results;
+    writes.push(db.prepare("DELETE FROM invites WHERE recipient = ? AND sent_at <= ?").bind(me, now - INVITE_SECONDS));
+    const invited = db
+      .prepare(
+        "SELECT v.sender AS id, i.name, v.activity, v.sent_at FROM invites v JOIN identities i ON i.id = v.sender " +
+          "JOIN friendships f ON f.owner = v.recipient AND f.other = v.sender AND f.state = 'accepted' " +
+          `WHERE v.recipient = ? ORDER BY v.sent_at DESC LIMIT ${MAX_INVITES}`,
+      )
+      .bind(me);
+    const results = await db.batch([...writes, mine, inbox, invited]);
+    const [rows, requests, invites] = results.slice(-3).map((result) => result.results);
     const pick = (state) => rows.filter((r) => r.state === state).map((r) => ({ id: r.id, name: r.name }));
     return {
       friends: rows
@@ -196,7 +214,8 @@ const actions = {
           if (!shown) return { id: row.id, name: row.name, status: "offline" };
           return { id: row.id, name: row.name, status: row.status, activity: JSON.parse(row.activity) };
         }),
-      requests: results[results.length - 1].results,
+      requests,
+      invites: invites.map((row) => ({ id: row.id, name: row.name, at: row.sent_at, activity: JSON.parse(row.activity) })),
       sent: pick("pending"),
       blocked: pick("blocked"),
     };
@@ -231,6 +250,24 @@ const actions = {
     }
     if (body.accept === true) return accept(db, me, other, now);
     await db.prepare("DELETE FROM friendships WHERE owner = ? AND other = ? AND state = 'pending'").bind(other, me).run();
+    return {};
+  },
+
+  async invite({ db, me, body, now }) {
+    const other = cleanId(body.id, me);
+    const activity = cleanActivity(body.activity);
+    if (!activity.host) throw new Refusal(400, "bad_request");
+    if ((await state(db, me, other)) !== "accepted") throw new Refusal(404, "not_friends");
+    await db.batch([
+      db.prepare("DELETE FROM invites WHERE sent_at <= ?").bind(now - INVITE_SECONDS),
+      db
+        .prepare(
+          "INSERT INTO invites (recipient, sender, activity, sent_at) VALUES (?1, ?2, ?3, ?4) " +
+            "ON CONFLICT (recipient, sender) DO UPDATE SET activity = ?3, sent_at = ?4 " +
+            `WHERE activity != ?3 OR sent_at <= ?4 - ${INVITE_REPEAT_SECONDS}`,
+        )
+        .bind(other, me, JSON.stringify(activity), now),
+    ]);
     return {};
   },
 
@@ -273,6 +310,7 @@ const actions = {
     await db.batch([
       db.prepare("DELETE FROM friendships WHERE owner = ?").bind(me),
       db.prepare("DELETE FROM friendships WHERE other = ?").bind(me),
+      db.prepare("DELETE FROM invites WHERE sender = ?1 OR recipient = ?1").bind(me),
       db.prepare("DELETE FROM presence WHERE id = ?").bind(me),
       db.prepare("DELETE FROM identities WHERE id = ?").bind(me),
     ]);
@@ -306,6 +344,9 @@ function unlink(db, me, other) {
   return [
     db.prepare("DELETE FROM friendships WHERE owner = ? AND other = ?").bind(me, other),
     db.prepare("DELETE FROM friendships WHERE owner = ? AND other = ? AND state != 'blocked'").bind(other, me),
+    db
+      .prepare("DELETE FROM invites WHERE (recipient = ?1 AND sender = ?2) OR (recipient = ?2 AND sender = ?1)")
+      .bind(me, other),
   ];
 }
 
@@ -323,7 +364,7 @@ async function handle(request, env, now) {
     const me = await hash(secret);
     limit(`id:${me}`, 60, now);
     if (action === "register") limit(`register:${ip}`, 10, now);
-    if (action === "request") limit(`request:${me}`, 10, now);
+    if (action === "request" || action === "invite") limit(`${action}:${me}`, 10, now);
 
     const self = action === "register" ? null : await env.DB.prepare("SELECT name FROM identities WHERE id = ?").bind(me).first();
     if (action !== "register" && !self) throw new Refusal(401, "unauthorized");

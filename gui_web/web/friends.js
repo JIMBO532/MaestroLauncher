@@ -85,7 +85,7 @@
   var blocked = h("div", { class: "f-group", id: "friends-blocked" });
   var privacyView = h("div", { class: "x-scroll i-body" }, [
     share,
-    h("div", { class: "x-hint", text: "Lets friends see and join the server you're on. If a server runs at someone's home, its address can show where they connect from. Addresses on your own network and single-player worlds are never shared." }),
+    h("div", { class: "x-hint", text: "Lets all your friends see and join the server you're on. When it's off, only someone you invite sees it. If a server runs at someone's home, its address can show where they connect from. Addresses on your own network and single-player worlds are never shared." }),
     blocked,
     h("div", { class: "i-block" }, [
       h("div", { class: "x-row i-row" }, [
@@ -162,6 +162,11 @@
         type: "button", class: "x-button x-button--primary x-button--small", text: "Join",
         "aria-label": "Join " + friend.name, onclick: function () { join(friend); }
       }) : null,
+      friend.status !== "offline" ? h("button", {
+        type: "button", class: "x-button x-button--small", text: "Invite",
+        "aria-label": "Invite " + friend.name + " to your server",
+        onclick: function () { run("friends_invite", [friend.id], "Invite sent to " + friend.name + "."); }
+      }) : null,
       ui.iconButton("block", "Block " + friend.name, function () { run("friends_block", [friend.id, friend.name]); }),
       ui.iconButton("trash", "Remove " + friend.name, function () { run("friends_remove", [friend.id, friend.name]); })
     ]);
@@ -189,7 +194,7 @@
       ? "Friends isn't available in this version of the launcher yet."
       : !state.account
         ? "Sign in at the top right to use Friends."
-        : "See when your friends are online and join their server. Friends see your player name, whether you're online, and which version you play. Your current server stays private unless you share it. Nothing is sent until you turn this on.";
+        : "See when your friends are online and join their server. Friends see your player name, whether you're online, and which version you play. Your current server stays private unless you share it or invite someone. Nothing is sent until you turn this on.";
     turnOn.hidden = !state.configured || !state.account;
     reset.hidden = turnOn.hidden || !state.message;
 
@@ -230,7 +235,90 @@
       });
     }
     show(view);
+    showInvite();
   }
+
+  /* --------------------------------------------------------------- invites */
+
+  var inviteDialog = document.getElementById("invite");
+  var inviteCard = document.getElementById("invite-card");
+  var inviteProblem = document.getElementById("invite-problem");
+  var inviteJoin = document.getElementById("invite-join");
+  var invite = null;
+  var inviteShownAt = 0;
+  var answering = false;
+  var focusBefore = null;
+  var answered = {}; // So a list that was already on its way can't bring one back.
+
+  function sameInvite(a, b) { return a.id === b.id && a.at === b.at; }
+
+  // One at a time. The one on screen stays until it is answered or over, so a
+  // second invite never swaps the Join button under the pointer.
+  function showInvite() {
+    if (answering) return;
+    var waiting = state.invites.filter(function (other) { return !answered[other.id + other.at]; });
+    if (invite && waiting.some(function (other) { return sameInvite(invite, other); })) return;
+    var wasOpen = !!invite;
+    invite = waiting[0] || null;
+    inviteDialog.hidden = !invite;
+    if (!invite) {
+      if (wasOpen && focusBefore && focusBefore.isConnected) focusBefore.focus();
+      focusBefore = null;
+      return;
+    }
+    document.getElementById("invite-title").textContent = invite.name + " invited you to play";
+    document.getElementById("invite-where").textContent = invite.activity;
+    inviteProblem.textContent = "";
+    inviteShownAt = Date.now();
+    var others = Array.from(document.querySelectorAll(".report:not([hidden])")).some(function (node) { return node !== inviteDialog; });
+    if (others) return;
+    // Focus the card, not a button: a key pressed as this appears must not answer it.
+    if (!wasOpen) focusBefore = document.activeElement;
+    inviteCard.focus();
+  }
+
+  // A click already on its way when the invite appeared was meant for something else.
+  function tooSoon() { return Date.now() - inviteShownAt < 500; }
+
+  function dismissInvite() {
+    var bridge = api();
+    var seen = pushes;
+    if (!invite || !bridge || answering) return;
+    answered[invite.id + invite.at] = true;
+    bridge.friends_dismiss_invite(state.account.uuid, invite.id, invite.at).then(function (r) { if (r && r.ok) settle(seen, r); });
+    showInvite();
+  }
+
+  function acceptInvite() {
+    var bridge = api();
+    var selection = window.Maestro.selection() || {};
+    var account = state.account;
+    var asked = invite;
+    if (!asked || !bridge || !account || answering) return;
+    answering = true;
+    inviteJoin.disabled = true;
+    inviteProblem.textContent = "";
+    function failed(text) {
+      answering = false;
+      inviteJoin.disabled = false;
+      showInvite();
+      if (invite && sameInvite(invite, asked)) inviteProblem.textContent = text;
+    }
+    bridge.friends_invite_plan(account.uuid, asked.id, asked.at, selection.version || "", selection.variant || "").then(function (r) {
+      if (!r || !r.ok) { failed((r && r.error) || "Couldn't join. Try again."); return; }
+      answering = false;
+      inviteJoin.disabled = false;
+      dismissInvite();
+      plan = r;
+      if (r.exact) { start(r.options[0]); return; }
+      if (panel.hidden) toggle.click();
+      offer();
+    }, function () { failed("Couldn't join. Try again."); });
+  }
+
+  inviteDialog.addEventListener("click", function (event) { event.stopPropagation(); });
+  document.getElementById("invite-later").addEventListener("click", function () { if (!tooSoon()) dismissInvite(); });
+  inviteJoin.addEventListener("click", function () { if (!tooSoon()) acceptInvite(); });
 
   /* --------------------------------------------------------------- actions */
 

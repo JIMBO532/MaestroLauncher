@@ -1990,6 +1990,7 @@
     else if (!crashDialog.hidden) crashDialog.hidden = true;
     else if (!preflightDialog.hidden) closePreflight();
     else if (!reportDialog.hidden) closeReport();
+    else if (!document.getElementById("invite").hidden) document.getElementById("invite-later").click();
     else if (!versionMenu.hidden) { closeVersionMenu(); versionToggle.focus(); }
     else if (!settingsPanel.hidden) { closeSettingsPanel(); settingsToggle.focus(); }
     else if (!contentPanel.hidden) { closeContentPanel(); contentToggle.focus(); }

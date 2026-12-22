@@ -28,4 +28,14 @@ CREATE TABLE IF NOT EXISTS friendships (
   PRIMARY KEY (owner, other)
 ) WITHOUT ROWID;
 
+-- "Come and play": at most one per pair, holding the server the sender chose to
+-- show that one friend. Worthless after a few minutes, and deleted then.
+CREATE TABLE IF NOT EXISTS invites (
+  recipient TEXT NOT NULL,
+  sender    TEXT NOT NULL,
+  activity  TEXT NOT NULL,
+  sent_at   INTEGER NOT NULL,
+  PRIMARY KEY (recipient, sender)
+) WITHOUT ROWID;
+
 CREATE INDEX IF NOT EXISTS friendships_other ON friendships (other, state);

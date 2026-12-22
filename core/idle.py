@@ -1,13 +1,14 @@
-"""How long since anyone touched this PC's keyboard or mouse.
+"""Whether anyone is at this PC, and whether they are looking at the launcher.
 
-Uses the Win32 call screensavers use, so it covers the whole desktop (including
-the game's own window) without this package importing any GUI toolkit. It reports
-only *when* the last input was, never what it was.
+Plain Win32 calls, so this package still imports no GUI toolkit. The idle time is
+the one screensavers use: it covers the whole desktop (including the game's own
+window) and says only *when* the last input was, never what it was.
 """
 
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from typing import Optional
 
@@ -35,3 +36,17 @@ def idle_seconds() -> Optional[float]:
         return elapsed_ms(kernel32.GetTickCount(), info.dwTime) / 1000.0
     except (OSError, AttributeError):
         return None
+
+
+def in_front() -> bool:
+    """Whether the window being used right now belongs to this process."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        owner = ctypes.c_uint32()
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(user32.GetForegroundWindow()), ctypes.byref(owner))
+        return owner.value == os.getpid()
+    except (OSError, AttributeError):
+        return False

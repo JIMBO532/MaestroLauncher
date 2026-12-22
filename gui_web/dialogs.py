@@ -30,6 +30,8 @@ MB_OKCANCEL = 0x00000001
 MB_ICONWARNING = 0x00000030
 MB_SETFOREGROUND = 0x00010000
 IDOK = 1
+FLASHW_TRAY = 0x00000002
+FLASHW_TIMERNOFG = 0x0000000C
 GW_OWNER = 4
 
 # How long to wait for the window to be shown before giving up on an owner.
@@ -61,6 +63,15 @@ if _IS_WINDOWS:
     _user32.GetClassNameW.restype = ctypes.c_int
     _user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
     _user32.MessageBoxW.restype = ctypes.c_int
+
+    class _FlashInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+            ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD),
+        ]
+
+    _user32.FlashWindowEx.argtypes = [ctypes.POINTER(_FlashInfo)]
+    _user32.FlashWindowEx.restype = wintypes.BOOL
 
 
 def _window_text(hwnd: int) -> str:
@@ -124,6 +135,17 @@ def find_hwnd(window: "webview.Window") -> int | None:
     if hwnd is not None:
         _hwnd_cache[uid] = hwnd
     return hwnd
+
+
+def flash(window: "webview.Window") -> None:
+    """Blink the launcher's taskbar button until it is looked at.
+
+    Never takes the focus: whoever is typing or playing is not interrupted.
+    """
+    hwnd = find_hwnd(window)
+    if hwnd is not None:
+        info = _FlashInfo(ctypes.sizeof(_FlashInfo), hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0)
+        _user32.FlashWindowEx(ctypes.byref(info))
 
 
 def confirm(window: "webview.Window", title: str, message: str) -> bool:

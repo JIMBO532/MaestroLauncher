@@ -200,6 +200,7 @@ Requested 2026-12-17. Code signing is out of scope.
 - [x] Engine: per-account identity, heartbeats, Away detection, strict address checks (`core/friends.py`, `core/idle.py`)
 - [x] Service for Cloudflare Workers + D1, tested locally (`backend/`, setup steps in `wrangler.toml`)
 - [x] Friends tab: status, requests by code, privacy choices, Join with version matching
+- [x] Invite a friend to your server (popup with Join), and check every 10 seconds while the launcher is in front
 - [x] Remove joined servers and friend codes from support bundles
 - [x] Deploy the service and set `SERVICE_URL` in `gui_web/api_friends.py`
-- [ ] Live check with two PCs and two accounts: add, Online/Away/Offline, Appear offline, share, Join on 1.20+ and an older version
+- [ ] Live check with two PCs and two accounts: add, Online/Away/Offline, Appear offline, share, invite, Join on 1.20+ and an older version

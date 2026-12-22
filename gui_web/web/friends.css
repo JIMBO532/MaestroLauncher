@@ -4,6 +4,9 @@
 .f-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .f-group[hidden] { display: none; }
 .f-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+#invite-card:focus { outline: none; }
+#invite-where { overflow-wrap: anywhere; }
+#invite-problem:empty { display: none; }
 .f-text { margin: 0; font-size: 13px; line-height: 1.55; color: var(--fg); overflow-wrap: anywhere; }
 .f-code {
   flex: 1 1 auto;

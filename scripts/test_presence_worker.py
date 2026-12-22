@@ -84,7 +84,7 @@ ON_SERVER = {"kind": "multiplayer", "version": "1.21.4", "loader": "vanilla", "h
 def test_identity() -> None:
     print("\nIdentity\n")
     amy = Player("Amy")
-    identities, _presence, _friendships = control("dump")
+    identities = control("dump")[0]
     check("the secret is never stored", amy.secret not in json.dumps(control("dump")) and len(identities[0]["id"]) == 64)
     check("registering twice gives the same identity", amy.do("register", name="Amy")["code"] == amy.code)
     check("the code is one the launcher accepts", friends.clean_code(friends.format_code(amy.code)) == amy.code)
@@ -199,6 +199,78 @@ def test_presence() -> None:
     check("single-player carries no server, world name or odd fields", bob.sees(amy)["activity"] == {"kind": "singleplayer"})
 
 
+def test_invites() -> None:
+    print("\nInvites\n")
+    control("advance", seconds=61)
+    amy, bob, eve = Player("Amy"), Player("Bob"), Player("Eve")
+    befriend(amy, bob)
+    befriend(bob, eve)
+    amy.sync("online", {"kind": "multiplayer", "version": "1.21.4"})  # Sharing is off.
+    amy.do("invite", id=bob.id, activity=ON_SERVER)
+    got = bob.sync()["invites"]
+    check("the invited friend gets the server", len(got) == 1 and got[0]["activity"] == ON_SERVER
+          and (got[0]["id"], got[0]["name"]) == (amy.id, "Amy"), repr(got))
+    parsed = friends.Invite.from_payload(got[0])
+    check("the launcher understands it", parsed is not None and parsed.activity.host == "play.example.net")
+    check("only through the invite, not the friends list", "host" not in bob.sees(amy)["activity"])
+    check("nobody else sees it", eve.sync()["invites"] == [] and amy.sync()["invites"] == [])
+    control("advance", seconds=10)
+    amy.do("invite", id=bob.id, activity=ON_SERVER)
+    check("pressing it twice is one invite", bob.sync()["invites"] == got)
+    amy.do("invite", id=bob.id, activity={**ON_SERVER, "port": 25570})
+    moved = bob.sync()["invites"]
+    check("another server replaces it", [i["activity"]["port"] for i in moved] == [25570] and moved[0]["at"] > got[0]["at"])
+    control("advance", seconds=31)
+    amy.do("invite", id=bob.id, activity={**ON_SERVER, "port": 25570})
+    check("asking again later is a new invite", bob.sync()["invites"][0]["at"] > moved[0]["at"])
+    control("advance", seconds=299)
+    check("it lasts nearly five minutes", len(bob.sync()["invites"]) == 1)
+    control("advance", seconds=1)
+    check("then it is gone, address and all", bob.sync()["invites"] == [] and "play.example.net" not in json.dumps(control("dump")))
+    for label, activity in (("a private server", {**ON_SERVER, "host": "192.168.1.5"}), ("a hostile one", {**ON_SERVER, "host": "--demo"}),
+                            ("a single-player world", {**ON_SERVER, "kind": "singleplayer"}), ("nothing", None)):
+        check(f"{label} cannot be an invite", bool(refusal(lambda a=activity: amy.do("invite", id=bob.id, activity=a)))
+              and bob.sync()["invites"] == [])
+    check("strangers cannot invite", "not friends" in refusal(lambda: amy.do("invite", id=eve.id, activity=ON_SERVER)))
+    for label, end in (
+        ("closing the launcher", lambda: amy.do("sync", status="offline")),
+        ("removing the friend", lambda: amy.do("remove", id=bob.id)),
+        ("blocking", lambda: bob.do("block", id=amy.id)),
+        ("deleting the account", lambda: amy.do("delete")),
+    ):
+        control("advance", seconds=61)
+        if label == "blocking":
+            befriend(amy, bob)
+        if label == "deleting the account":
+            bob.do("unblock", id=amy.id)
+            befriend(amy, bob)
+        amy.do("invite", id=bob.id, activity=ON_SERVER)
+        before = len(bob.sync()["invites"])
+        end()
+        check(f"{label} withdraws it", before == 1 and bob.sync()["invites"] == [] and not control("dump")[3])
+    control("advance", seconds=61)
+    flood = [refusal(lambda: eve.do("invite", id=bob.id, activity=ON_SERVER)) for _ in range(12)]
+    check("flooding is slowed down", flood[0] == "" and "Too many requests" in flood[-1])
+
+    print("\nFrequent checks\n")
+    row = lambda: next(r for r in control("dump")[1] if r["id"] == eve.id)  # noqa: E731
+    control("advance", seconds=61)
+    eve.sync("online", {"kind": "launcher"})
+    first = row()["seen_at"]
+    control("advance", seconds=30)
+    eve.sync("online", {"kind": "launcher"})
+    check("an unchanged check soon after writes nothing", row()["seen_at"] == first)
+    eve.sync("online", {"kind": "playing"})
+    check("a change is always written", row()["seen_at"] == first + 30)
+    for _ in range(12):
+        control("advance", seconds=30)
+        eve.sync("online", {"kind": "playing"})
+        online = bob.sees(eve)["status"]
+        if online != "online":
+            break
+    check("and staying put never looks offline", online == "online")
+
+
 def test_limits() -> None:
     print("\nLimits and deletion\n")
     control("advance", seconds=61)
@@ -270,6 +342,10 @@ def test_two_launchers(folder: Path) -> None:
     a.set_share_server("a", True)
     check("sharing makes Join possible", wait(lambda: b.state()["friends"][0]["joinable"])
           and b.friend("b", shown["id"]).activity.port == 25570)
+    a.set_share_server("a", False)
+    a.invite("a", a.state()["friends"][0]["id"], doing["a"])
+    check("an invite arrives by itself, sharing off", wait(lambda: b.state()["invites"])
+          and b.state()["invites"][0]["activity"] == "Playing on mc.example.org:25570 · 1.21.4 (Optimized)", repr(b.state()["invites"]))
     a.stop()
     check("closing one launcher shows offline at the other", wait(lambda: b.state()["friends"][0]["status"] == "offline"))
     b.stop()
@@ -301,6 +377,7 @@ def main() -> int:
         test_identity()
         test_friendship()
         test_presence()
+        test_invites()
         test_limits()
         with tempfile.TemporaryDirectory(prefix="maestro-worker-") as name:
             test_two_launchers(Path(name))

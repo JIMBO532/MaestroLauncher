@@ -14,7 +14,16 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from core import instances, launch
-from core.friends import MULTIPLAYER, Activity, FriendsError, FriendsService, LogFollower, match_version
+from core.friends import (
+    MULTIPLAYER,
+    Activity,
+    FriendsError,
+    FriendsService,
+    LogFollower,
+    match_version,
+    public_address,
+)
+from gui_web import dialogs
 
 LOG = logging.getLogger("maestro.friends")
 
@@ -50,10 +59,15 @@ class FriendsApi:
     _f_launched: Optional[_Launched] = None
 
     def _friends_init(self) -> None:
-        self._friends = FriendsService(
-            self._x_data_dir, service_url(), self._friends_activity,
-            lambda state: self._push("friends", "onState", state),
-        )
+        self._f_invites: set[tuple[str, int]] = set()
+        self._friends = FriendsService(self._x_data_dir, service_url(), self._friends_activity, self._friends_changed)
+
+    def _friends_changed(self, state: dict) -> None:
+        self._push("friends", "onState", state)
+        invites = {(invite["id"], invite["at"]) for invite in state["invites"]}
+        fresh, self._f_invites = invites - self._f_invites, invites
+        if fresh and self._window is not None:
+            dialogs.flash(self._window)
 
     def _friends_close(self) -> None:
         """The window closed: tell friends now rather than after the timeout."""
@@ -157,19 +171,60 @@ class FriendsApi:
             return {"ok": False, "error": "Couldn't copy the code. Select it and press Ctrl+C."}
         return {"ok": True}
 
-    def friends_join_plan(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
-        """How to join a friend with the version selected beside Play.
+    def friends_invite(self, uuid: str, friend_id: str) -> dict:
+        """Ask a friend to join the server this account is playing on."""
+        try:
+            friend = self._friends.friend(uuid, friend_id)
+            if friend.status == "offline":
+                raise FriendsError(f"{friend.name} is offline, so they wouldn't see an invite.")
+            activity = self._friends_activity(uuid)
+            if activity.kind != MULTIPLAYER:
+                raise FriendsError(f"Join a multiplayer server first, then invite {friend.name}. "
+                                   "Friends can't join single-player worlds.")
+            address = public_address(activity.host, activity.port)
+            if address is None:
+                raise FriendsError(f"{friend.name} can't join the server you're on, because it's only on your own network.")
+        except FriendsError as exc:
+            return {"ok": False, "error": str(exc)}
+        if not self._friends.state()["shareServer"] and not self._confirm(
+            "Invite friend", f"Invite {friend.name} to {address[0]}?\n\nThey will see this server's address. "
+            "Your other friends won't."
+        ):
+            return {"ok": False, "cancelled": True}
+        # The activity that was asked about, not wherever the game has gone since.
+        return self._friends_answer(lambda: self._friends.invite(uuid, friend_id, activity))
 
-        Starts nothing. The page goes through play() with one of the options, so
+    def friends_dismiss_invite(self, uuid: str, friend_id: str, sent_at: int) -> dict:
+        return self._friends_answer(lambda: self._friends.dismiss_invite(uuid, friend_id, sent_at))
+
+    def friends_invite_plan(self, uuid: str, friend_id: str, sent_at: int, version: str, variant: str) -> dict:
+        """friends_join_plan for an invite: the server it named, shared or not."""
+        def target() -> tuple[str, Activity]:
+            invite = self._friends.invitation(uuid, friend_id, sent_at)
+            return invite.name, invite.activity
+
+        return self._friends_plan(target, version, variant)
+
+    def friends_join_plan(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
+        """How to join a friend with the version selected beside Play."""
+        def target() -> tuple[str, Activity]:
+            friend = self._friends.friend(uuid, friend_id)
+            if friend.activity.kind != MULTIPLAYER or friend.activity.host is None:
+                raise FriendsError(f"{friend.name} isn't on a server you can join any more.")
+            return friend.name, friend.activity
+
+        return self._friends_plan(target, version, variant)
+
+    # -- helpers -----------------------------------------------------------------
+
+    def _friends_plan(self, target: Callable[[], tuple[str, Activity]], version: str, variant: str) -> dict:
+        """Starts nothing. The page goes through play() with one of the options, so
         the pre-flight checks and the running-game guard apply as for any Join.
         """
         try:
             if self._game_running():
                 raise FriendsError("Minecraft is already running. Close it, then join your friend.")
-            friend = self._friends.friend(uuid, friend_id)
-            activity = friend.activity
-            if activity.kind != MULTIPLAYER or activity.host is None:
-                raise FriendsError(f"{friend.name} isn't on a server you can join any more.")
+            name, activity = target()
             choices = self._friends_choices()
             selected = next((c for c in choices if (c["version"], c["variant"]) == (version, variant)), None)
             if selected is None and version and variant in ("vanilla", "fabric", "optimized"):
@@ -182,9 +237,7 @@ class FriendsApi:
         except Exception as exc:  # noqa: BLE001 -- the page must never see a traceback
             LOG.warning("Planning a join failed (%s).", type(exc).__name__)
             return {"ok": False, "error": "Couldn't check your installed versions. Try again in a moment."}
-        return {"ok": True, "name": friend.name, "join": {"host": activity.host, "port": activity.port}, **plan}
-
-    # -- helpers -----------------------------------------------------------------
+        return {"ok": True, "name": name, "join": {"host": activity.host, "port": activity.port}, **plan}
 
     @staticmethod
     def _friends_name(name: object) -> str:

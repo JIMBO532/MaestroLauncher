@@ -39,12 +39,16 @@ LOG = logging.getLogger("maestro")
 STORE_FILENAME = "friends.json"
 STORE_FORMAT = 1
 
-HEARTBEAT_SECONDS = 60.0
+# How often to check. Quickly while someone is looking at the launcher, so a request
+# or an invite shows up soon; otherwise less often, and half that often with nobody
+# at the PC. Every check counts against the service's daily allowance.
+WATCHING_SECONDS = 10.0
+HEARTBEAT_SECONDS = 30.0
 # The service calls anyone unseen this long offline; a cached list this old is
 # no longer believed here either, so neither side can show a ghost.
 PRESENCE_TTL_SECONDS = 150.0
 AWAY_AFTER_SECONDS = 600.0
-TICK_SECONDS = 5.0
+TICK_SECONDS = 2.0
 CHANGE_GAP_SECONDS = 10.0
 MAX_RETRY_SECONDS = 600.0
 TIMEOUT = (4.0, 8.0)
@@ -246,6 +250,39 @@ def _people(data: object) -> list[Friend]:
     if not isinstance(data, list):
         return []
     return [person for person in map(Friend.from_payload, data[:MAX_LISTED]) if person]
+
+
+@dataclass(frozen=True)
+class Invite:
+    """A friend asking this player to join them. ``activity`` always has a server."""
+
+    id: str  # The friend's
+    name: str
+    sent_at: int  # The service's clock: only tells one invite from the next.
+    activity: Activity
+
+    @classmethod
+    def from_payload(cls, data: object) -> Optional["Invite"]:
+        if not isinstance(data, dict):
+            return None
+        identifier, sent_at = _matching(_ID_RE, data.get("id")), data.get("at")
+        activity = Activity.from_payload(data.get("activity"))
+        if not identifier or activity.host is None or type(sent_at) is not int or not 0 < sent_at < 2**53:
+            return None
+        return cls(identifier, clean_name(data.get("name")), sent_at, activity)
+
+    @property
+    def key(self) -> tuple[str, int]:
+        return self.id, self.sent_at
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "at": self.sent_at, "activity": self.activity.describe()}
+
+
+def _invites(data: object) -> list[Invite]:
+    if not isinstance(data, list):
+        return []
+    return [invite for invite in map(Invite.from_payload, data[:MAX_LISTED]) if invite]
 
 
 def decide_status(mode: str, idle_for: Optional[float]) -> str:
@@ -494,6 +531,7 @@ _REFUSALS = {
     "too_many_requests": "You have too many unanswered requests. Cancel some, then try again.",
     "inbox_full": "This player has too many unanswered requests. Try again later.",
     "gone": "That request is no longer there.",
+    "not_friends": "You're not friends any more, so the invite wasn't sent.",
 }
 _UNREACHABLE = "Can't reach the friends service. Playing Minecraft isn't affected."
 
@@ -572,6 +610,8 @@ class _Session:
     profile: Profile
     error: str = ""
     people: dict[str, list[Friend]] = field(default_factory=dict)
+    invites: list[Invite] = field(default_factory=list)
+    answered: set[tuple[str, int]] = field(default_factory=set)
     status: str = ""
     last_sent: Optional[dict[str, Any]] = None
     last_try: Optional[float] = None
@@ -598,6 +638,7 @@ class FriendsService:
         activity: Callable[[str], Activity],
         on_change: Callable[[dict[str, Any]], None],
         idle_seconds: Callable[[], Optional[float]] = idle.idle_seconds,
+        watching: Callable[[], bool] = idle.in_front,
         heartbeat: float = HEARTBEAT_SECONDS,
         tick: float = TICK_SECONDS,
         change_gap: float = CHANGE_GAP_SECONDS,
@@ -608,6 +649,7 @@ class FriendsService:
         self._activity = activity
         self._on_change = on_change
         self._idle = idle_seconds
+        self._watching = watching
         self._heartbeat, self._tick, self._change_gap = heartbeat, tick, change_gap
         self._clock = clock
         self._cond = threading.Condition(threading.RLock())
@@ -673,7 +715,7 @@ class FriendsService:
                 "configured": valid_service_url(self._url),
                 "account": None, "enabled": False, "mode": "auto", "shareServer": False,
                 "status": "offline", "code": "", "connected": False, "message": "",
-                **{name: [] for name in _LISTS},
+                **{name: [] for name in _LISTS}, "invites": [],
             }
             if session is None:
                 return state
@@ -695,6 +737,7 @@ class FriendsService:
                 "message": session.error,
                 "friends": [friend.to_dict() for friend in people["friends"]],
                 **{name: [{"id": p.id, "name": p.name} for p in people[name]] for name in _LISTS[1:]},
+                "invites": [i.to_dict() for i in session.invites if fresh and i.key not in session.answered],
             })
             return state
 
@@ -707,6 +750,23 @@ class FriendsService:
                 if friend.id == friend_id:
                     return friend
         raise FriendsError("That friend's status isn't available right now. Try again in a moment.")
+
+    def invitation(self, uuid: str, friend_id: str, sent_at: int) -> Invite:
+        """An invite that can still be accepted. Raises FriendsError if it is over."""
+        with self._cond:
+            session = self._require(uuid)
+            fresh = session.last_ok is not None and self._clock() - session.last_ok < PRESENCE_TTL_SECONDS
+            for invite in session.invites if fresh else []:
+                if invite.key == (friend_id, sent_at):
+                    return invite
+        raise FriendsError("That invite is over. Ask your friend to send another.")
+
+    def dismiss_invite(self, uuid: str, friend_id: str, sent_at: int) -> dict[str, Any]:
+        """Stop showing one invite. The friend is not told."""
+        with self._cond:
+            session = self._require(uuid)
+            session.answered.update(i.key for i in session.invites if i.key == (friend_id, sent_at))
+        return self._changed()
 
     # -- choices saved on this PC --
 
@@ -725,7 +785,7 @@ class FriendsService:
             self._save(session, enabled=enabled, secret=secret)
             session.error, session.next_at, session.failures = "", 0.0, 0
             session.last_ok = session.last_try = session.last_sent = None
-            session.people = {}
+            session.people, session.invites = {}, []
             self._nudge()
         return self._changed()
 
@@ -763,6 +823,13 @@ class FriendsService:
 
     def unblock(self, uuid: str, friend_id: str) -> dict[str, Any]:
         return self._act(uuid, "unblock", {"id": self._id(friend_id)})
+
+    def invite(self, uuid: str, friend_id: str, activity: Activity) -> dict[str, Any]:
+        """Ask one friend to join ``activity``'s server, which only they get to see."""
+        payload = activity.to_payload(share_server=True)
+        if payload["host"] is None:
+            raise FriendsError("Your friend can't reach the server you're on.")
+        return self._act(uuid, "invite", {"id": self._id(friend_id), "activity": payload})
 
     def replace_code(self, uuid: str) -> dict[str, Any]:
         """A new friend code; the old one stops working. Friends are kept."""
@@ -916,7 +983,14 @@ class FriendsService:
                 and session.last_try is not None
                 and now - session.last_try >= self._change_gap
             )
-            if now < session.next_at and not changed:
+            watched = (
+                not session.failures
+                and session.last_ok is not None
+                and now - session.last_ok >= WATCHING_SECONDS
+                and not self._deserted(idle_for)
+                and self._watching()
+            )
+            if now < session.next_at and not changed and not watched:
                 return
         with self._net:
             try:
@@ -927,6 +1001,10 @@ class FriendsService:
             except FriendsError as exc:
                 with self._cond:
                     self._failed(session, str(exc))
+
+    @staticmethod
+    def _deserted(idle_for: Optional[float]) -> bool:
+        return idle_for is not None and idle_for >= AWAY_AFTER_SECONDS
 
     def _forgotten(self, session: _Session) -> None:
         """The service does not know us. The next try registers again, and the
@@ -976,13 +1054,16 @@ class FriendsService:
             if self._session is not session or not session.profile.enabled:
                 return
             session.people = {key: _people(reply.get(key)) for key in _LISTS}
+            session.invites = _invites(reply.get("invites"))
+            session.answered &= {invite.key for invite in session.invites}
             session.status = presence["status"]
             session.last_sent = presence
             session.last_ok = self._clock()
             session.failures, session.error = 0, ""
             # A choice made while this was in flight still has to go out.
             settled = self._presence(session, activity, idle_for) == presence
-            session.next_at = session.last_ok + (self._heartbeat if settled else 0.0)
+            pause = self._heartbeat * (2 if self._deserted(idle_for) else 1)
+            session.next_at = session.last_ok + (pause if settled else 0.0)
             if not settled:
                 self._wake = True
                 self._cond.notify_all()

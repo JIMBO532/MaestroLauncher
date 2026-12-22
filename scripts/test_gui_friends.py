@@ -209,6 +209,69 @@ def test_join(tmp: Path, mock: MockService) -> None:
     api._friends_close()
 
 
+def test_invite(tmp: Path, mock: MockService) -> None:
+    print("\nInviting and being invited\n")
+    api, _window = make_api(tmp)
+    api._set_account(account("u4", "Dot"))
+    api.friends_set_enabled("u4", True)
+    wait_for(lambda: api.friends_open()["state"]["connected"])
+    secret = mock.known[-1]
+    server = {"kind": "multiplayer", "version": "1.21.4", "loader": "vanilla", "host": "mc.example.org", "port": 25570}
+
+    def lists(status: str = "online", **more) -> None:
+        mock.lists[secret] = {"friends": [{"id": BOB, "name": "Bob", "status": status, "activity": {"kind": "launcher"}}], **more}
+        api.friends_unblock("u4", BOB)  # Any action refreshes the list.
+
+    invites = lambda: [p for _s, a, p in mock.calls if a == "invite"]  # noqa: E731
+    asked: list[str] = []
+    answer = [False]
+    api._confirm = lambda _title, message: bool(asked.append(message)) or answer[0]
+    lists("offline")
+    check("an offline friend is explained", "is offline" in api.friends_invite("u4", BOB)["error"])
+    lists()
+    check("being in the launcher is explained", "Join a multiplayer server first" in api.friends_invite("u4", BOB)["error"])
+    api._game = FakeGame(tmp / "game.log")
+    api._friends_launched(api._game, "u4", "1.21.4", "vanilla", tmp, ("192.168.1.5", 25565))
+    check("a home-network server is explained", "your own network" in api.friends_invite("u4", BOB)["error"])
+    api._friends_launched(api._game, "u4", "1.21.4", "vanilla", tmp, ("play.example.net", 25565))
+    check("with sharing off it asks, naming the server", api.friends_invite("u4", BOB) == {"ok": False, "cancelled": True}
+          and "Invite Bob to play.example.net?" in asked[0] and not invites())
+    answer[0] = True
+    check("then it is sent", api.friends_invite("u4", BOB)["ok"] and invites()[-1]["activity"]["host"] == "play.example.net")
+    api.friends_set_share("u4", True)
+    asked.clear()
+    check("with sharing on there is nothing to ask", api.friends_invite("u4", BOB)["ok"] and not asked and len(invites()) == 2)
+    for bad in ((None, None), ("u1", BOB), ("u4", "x"), ("u4", {})):
+        check(f"odd arguments {str(bad)[:20]} are handled", api.friends_invite(*bad)["ok"] is False)
+
+    flashes: list[object] = []
+    real, api_friends.dialogs.flash = api_friends.dialogs.flash, flashes.append
+    try:
+        lists(invites=[{"id": BOB, "name": "Bob", "at": 1000, "activity": server}])
+        lists(invites=[{"id": BOB, "name": "Bob", "at": 1000, "activity": server}])
+        check("an invite reaches the page and blinks the taskbar once",
+              api.friends_open()["state"]["invites"][0]["name"] == "Bob" and len(flashes) == 1, repr(flashes))
+        check("a running game is explained", "already running" in api.friends_invite_plan("u4", BOB, 1000, "1.21.4", "vanilla")["error"])
+        api._game = None
+        plan = api.friends_invite_plan("u4", BOB, 1000, "1.21.4", "vanilla")
+        check("accepting plans a join to the invited server", plan["ok"] and plan["exact"]
+              and plan["join"] == {"host": "mc.example.org", "port": 25570}, repr(plan))
+        check("though Bob's own server is not shared", "can join any more" in
+              api.friends_join_plan("u4", BOB, "1.21.4", "vanilla")["error"])
+        check("another version asks first", not api.friends_invite_plan("u4", BOB, 1000, "1.20.1", "vanilla")["exact"])
+        check("dismissing clears it", api.friends_dismiss_invite("u4", BOB, 1000)["state"]["invites"] == [])
+        lists()
+        check("an invite that ended is explained", "over" in api.friends_invite_plan("u4", BOB, 1000, "1.21.4", "vanilla")["error"])
+        lists(invites=[{"id": BOB, "name": "Bob", "at": 2000, "activity": server}])
+        check("the next one blinks again", len(flashes) == 2)
+    finally:
+        api_friends.dialogs.flash = real
+    real(object())  # No launcher window here: must simply do nothing.
+    check("odd dismissals are handled", all(isinstance(api.friends_dismiss_invite("u4", a, b).get("ok"), bool)
+                                            for a, b in ((None, None), ([], {}), (BOB, "x"))))
+    api._friends_close()
+
+
 def test_wiring() -> None:
     print("\nWiring\n")
     page = ROOT / "gui_web" / "web"
@@ -218,7 +281,7 @@ def test_wiring() -> None:
           and 'href="friends.css"' in index)
     used = set(re.findall(r"[\"'.](friends_[a-z_]+)", script))
     missing = [name for name in used if not callable(getattr(web.Api, name, None))]
-    check("every bridge call exists", len(used) >= 13 and not missing, repr(missing))
+    check("every bridge call exists", len(used) >= 16 and not missing, repr(missing))
     check("friend text is never parsed as HTML", not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", script))
     log = (Path(_APPDATA.name) / "MaestroLauncher" / "launcher.log").read_text(encoding="utf-8")
     check("the launcher log holds no server, code, secret or friend id", log and not re.search(
@@ -236,6 +299,7 @@ def main() -> int:
             test_accounts_and_actions(Path(name) / "a", mock)
             test_activity(Path(name) / "b")
             test_join(Path(name) / "c", mock)
+            test_invite(Path(name) / "c", mock)
             os.environ.pop("MAESTRO_FRIENDS_URL")
             test_unset(Path(name) / "a")
         test_wiring()

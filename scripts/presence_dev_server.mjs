@@ -48,7 +48,7 @@ let now = 1_800_000_000;
 let broken = false;
 const control = {
   advance: (data) => (now += data.seconds),
-  dump: () => ["identities", "presence", "friendships"].map((table) => sqlite.prepare(`SELECT * FROM ${table}`).all()),
+  dump: () => ["identities", "presence", "friendships", "invites"].map((table) => sqlite.prepare(`SELECT * FROM ${table}`).all()),
   break: (data) => (broken = data.on),
 };
 

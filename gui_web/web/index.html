@@ -304,6 +304,21 @@
   <!-- A job's full report when it has more to say than the status line can
        hold -- the optimization pack's skipped mods and conflicts. Stays until
        Close; filled in by app.js from window.__maestro.report. -->
+  <!-- A friend asks this player to join their server (friends.js). First of the
+       dialogs, so any of the others covers it. -->
+  <div class="report" id="invite" role="dialog" aria-modal="true" aria-labelledby="invite-title" aria-describedby="invite-where" hidden>
+    <div class="report__card" id="invite-card" tabindex="-1">
+      <div class="report__title" id="invite-title"></div>
+      <p class="report__summary" id="invite-where"></p>
+      <p class="report__hint" id="invite-problem" role="status"></p>
+      <div class="report__actions">
+        <span class="report__spacer"></span>
+        <button class="settings-panel__mini-button" id="invite-later" type="button">Not now</button>
+        <button class="report__close" id="invite-join" type="button">Join</button>
+      </div>
+    </div>
+  </div>
+
   <div class="report" id="report" role="dialog" aria-modal="true" aria-labelledby="report-title" hidden>
     <div class="report__card">
       <div class="report__title" id="report-title"></div>

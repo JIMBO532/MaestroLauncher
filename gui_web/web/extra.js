@@ -11,6 +11,7 @@
 // document click handler sees the click on our rail item and closes itself).
 (function () {
   "use strict";
+  var t = window.MaestroText.t;
 
   var SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -163,7 +164,7 @@
   }
 
   function noBridge(target) {
-    setMessage(target, "This needs the launcher window, not a plain browser preview.", "error");
+    setMessage(target, t("This needs the launcher window, not a plain browser preview."), "error");
   }
 
   function setMessage(node, text, tone) {
@@ -198,7 +199,7 @@
   function progressBlock(onCancel) {
     var fill = h("span", { class: "x-progress__fill" });
     var status = h("span", { class: "x-progress__status" });
-    var cancel = h("button", { class: "x-button x-button--small", type: "button", text: "Cancel", onclick: onCancel });
+    var cancel = h("button", { class: "x-button x-button--small", type: "button", text: t("Cancel"), onclick: onCancel });
     var block = h("div", { class: "x-progress", hidden: true }, [
       h("div", { class: "x-progress__bar" }, [fill]),
       h("div", { class: "x-progress__row" }, [status, cancel])
@@ -224,7 +225,7 @@
     call.then(function (r) {
       if (r && r.ok) return;
       progress.cancel.disabled = false;
-      setMessage(message, (r && r.error) || "Couldn't cancel. Try again.", "error");
+      setMessage(message, (r && r.error) || t("Couldn't cancel. Try again."), "error");
     });
   }
 
@@ -366,27 +367,27 @@
     if (!bridge) return;
     stopJob(modsProgress, bridge.mods_cancel(), modsMessage);
   });
-  var refreshModsButton = h("button", { class: "x-button", type: "button", text: "Refresh", onclick: function () { loadMods(); } });
-  var checkButton = h("button", { class: "x-button", type: "button", text: "Check for updates", onclick: checkUpdates });
-  var updateButton = h("button", { class: "x-button x-button--primary", type: "button", text: "Update all", onclick: updateAll });
+  var refreshModsButton = h("button", { class: "x-button", type: "button", text: t("Refresh"), onclick: function () { loadMods(); } });
+  var checkButton = h("button", { class: "x-button", type: "button", text: t("Check for updates"), onclick: checkUpdates });
+  var updateButton = h("button", { class: "x-button x-button--primary", type: "button", text: t("Update all"), onclick: updateAll });
   var badmodButton = h("button", {
-    class: "x-button", id: "mods-badmod", type: "button", text: "Find the bad mod", hidden: true,
-    title: "Switches half of your mods off at a time until the one that crashes is found",
+    class: "x-button", id: "mods-badmod", type: "button", text: t("Find the bad mod"), hidden: true,
+    title: t("Switches half of your mods off at a time until the one that crashes is found"),
     onclick: function () {
       setModsControls(false);
       window.__maestro.badmod.open(mods.selection).then(function (r) {
         setModsControls(true);
         if (r && r.ok) loadMods();
-        else setMessage(modsMessage, (r && r.error) || "Could not start looking.", "error");
+        else setMessage(modsMessage, (r && r.error) || t("Could not start looking."), "error");
       });
     }
   });
   window.addEventListener("maestro-mods-changed", function () { if (!modsPanel.hidden) loadMods(); });
   var undoButton = h("button", {
-    class: "x-button", id: "mods-undo", type: "button", text: "Undo last update", hidden: true,
-    title: "Puts back the versions the last Update all replaced", onclick: undoUpdate
+    class: "x-button", id: "mods-undo", type: "button", text: t("Undo last update"), hidden: true,
+    title: t("Puts back the versions the last Update all replaced"), onclick: undoUpdate
   });
-  var importButton = h("button", { class: "x-button x-button--wide", type: "button", text: "Import modpack…", onclick: function () { showModsView("import"); } });
+  var importButton = h("button", { class: "x-button x-button--wide", type: "button", text: t("Import modpack…"), onclick: function () { showModsView("import"); } });
 
   // Off unless asked for: Update all otherwise keeps stable mods on stable builds.
   var BETA_KEY = "maestro.modBetas";
@@ -395,9 +396,9 @@
   }
   var betaToggle = h("button", {
     class: "x-switch-row", id: "mods-betas", type: "button", role: "switch", "aria-checked": String(wantsBetas()),
-    title: "Mods that already are a beta get newer betas either way"
+    title: t("Mods that already are a beta get newer betas either way")
   }, [
-    h("span", { text: "Include beta versions when updating" }),
+    h("span", { text: t("Include beta versions when updating") }),
     h("span", { class: "x-switch", "aria-hidden": "true" })
   ]);
   betaToggle.addEventListener("click", function () {
@@ -425,17 +426,17 @@
   var packInput = h("input", {
     class: "x-input",
     type: "text",
-    placeholder: "Modrinth link or name, or a friend's mod list",
+    placeholder: t("Modrinth link or name, or a friend's mod list"),
     autocomplete: "off",
     spellcheck: "false"
   });
-  var packLookupButton = h("button", { class: "x-button", type: "button", text: "Look up", onclick: function () { lookupPack(packInput.value); } });
+  var packLookupButton = h("button", { class: "x-button", type: "button", text: t("Look up"), onclick: function () { lookupPack(packInput.value); } });
   packInput.addEventListener("keydown", function (event) {
     if (event.key === "Enter") lookupPack(packInput.value);
   });
   var packDropzone = h("div", { class: "x-dropzone", id: "xpack-dropzone" }, [
-    h("div", { text: "Drop a .mrpack file here" }),
-    h("button", { class: "x-button x-button--small", type: "button", text: "Choose file…", onclick: choosePackFile })
+    h("div", { text: t("Drop a .mrpack file here") }),
+    h("button", { class: "x-button x-button--small", type: "button", text: t("Choose file…"), onclick: choosePackFile })
   ]);
   ["dragenter", "dragover"].forEach(function (t) {
     packDropzone.addEventListener(t, function () { packDropzone.classList.add("is-active"); });
@@ -448,15 +449,15 @@
   var previewTitle = h("div", { class: "x-preview__title" });
   var previewMeta = h("div", { class: "x-preview__meta" });
   var previewDescription = h("div", { class: "x-preview__description" });
-  var packVersionSelect = h("select", { class: "x-select", "aria-label": "Modpack version" });
+  var packVersionSelect = h("select", { class: "x-select", "aria-label": t("Modpack version") });
   var optionalToggle = h("button", { class: "x-switch-row", type: "button", role: "switch", "aria-checked": "true" }, [
-    h("span", { text: "Include optional mods" }),
+    h("span", { text: t("Include optional mods") }),
     h("span", { class: "x-switch", "aria-hidden": "true" })
   ]);
   optionalToggle.addEventListener("click", function () {
     optionalToggle.setAttribute("aria-checked", optionalToggle.getAttribute("aria-checked") === "true" ? "false" : "true");
   });
-  var packInstallButton = h("button", { class: "x-button x-button--primary x-button--wide", type: "button", text: "Install", onclick: installPack });
+  var packInstallButton = h("button", { class: "x-button x-button--primary x-button--wide", type: "button", text: t("Install"), onclick: installPack });
   var packProgress = progressBlock(function () {
     var bridge = api();
     if (!bridge) return;
@@ -465,7 +466,7 @@
   var packPreview = h("div", { class: "x-preview", hidden: true }, [
     h("div", { class: "x-preview__head" }, [previewIcon, h("div", { class: "x-preview__text" }, [previewTitle, previewMeta])]),
     previewDescription,
-    h("label", { class: "x-label", text: "Version" }),
+    h("label", { class: "x-label", text: t("Version") }),
     packVersionSelect,
     optionalToggle,
     packInstallButton
@@ -474,7 +475,7 @@
   var modsImportView = h("div", { class: "x-view", hidden: true }, [
     h("div", { class: "x-scroll" }, [
       packDropzone,
-      h("div", { class: "x-label", text: "Or paste a Modrinth modpack" }),
+      h("div", { class: "x-label", text: t("Or paste a Modrinth modpack") }),
       h("div", { class: "x-row" }, [packInput, packLookupButton]),
       packMessage,
       packPreview,
@@ -482,12 +483,12 @@
     ])
   ]);
 
-  var modsBack = iconButton("back", "Back to mods", function () { showModsView("list"); });
+  var modsBack = iconButton("back", t("Back to mods"), function () { showModsView("list"); });
   modsBack.hidden = true;
-  var modsHeading = h("div", { class: "x-panel__title", text: "Mods" });
+  var modsHeading = h("div", { class: "x-panel__title", text: t("Mods") });
 
-  var modsToggle = railItem("mods-toggle", "Mods", "mods", "mods-panel");
-  var modsPanel = h("div", { class: "x-panel", id: "mods-panel", role: "dialog", "aria-label": "Mods", hidden: true }, [
+  var modsToggle = railItem("mods-toggle", t("Mods"), "mods", "mods-panel");
+  var modsPanel = h("div", { class: "x-panel", id: "mods-panel", role: "dialog", "aria-label": t("Mods"), hidden: true }, [
     h("div", { class: "x-panel__header" }, [modsBack, h("div", { class: "x-panel__heading" }, [modsHeading, modsTitle])]),
     modsListView,
     modsImportView
@@ -503,11 +504,11 @@
     modsListView.hidden = view !== "list";
     modsImportView.hidden = view !== "import";
     modsBack.hidden = view === "list";
-    modsHeading.textContent = view === "list" ? "Mods" : "Import modpack";
+    modsHeading.textContent = view === "list" ? t("Mods") : t("Import modpack");
     if (view === "list") {
       loadMods();
     } else {
-      modsTitle.textContent = "Adds a new version you can pick beside Play";
+      modsTitle.textContent = t("Adds a new version you can pick beside Play");
       packInput.focus();
     }
   }
@@ -539,13 +540,13 @@
         clear(modsList);
         setModsControls(false);
         refreshModsButton.disabled = false;
-        setMessage(modsMessage, "Pick a version beside Play first, then open Mods again.", "info");
+        setMessage(modsMessage, t("Pick a version beside Play first, then open Mods again."), "info");
         return;
       }
-      setMessage(modsMessage, "Loading mods…", "info");
+      setMessage(modsMessage, t("Loading mods…"), "info");
       bridge.mods_list(selection.version, selection.variant).then(function (r) {
         if (!r || !r.ok) window.__maestro.modManager.onError({
-          key: key, message: (r && r.error) || "Couldn't load mods. Click Refresh to try again."
+          key: key, message: (r && r.error) || t("Couldn't load mods. Click Refresh to try again.")
         });
       });
     });
@@ -557,13 +558,13 @@
       type: "button",
       role: "switch",
       "aria-checked": mod.enabled ? "true" : "false",
-      "aria-label": (mod.enabled ? "Disable " : "Enable ") + mod.name,
-      title: mod.enabled ? "On -- click to turn off" : "Off -- click to turn on"
+      "aria-label": t(mod.enabled ? "Disable {name}" : "Enable {name}", {name: mod.name}),
+      title: mod.enabled ? t("On -- click to turn off") : t("Off -- click to turn on")
     }, [h("span", { class: "x-switch", "aria-hidden": "true" })]);
     toggle.addEventListener("click", function () {
       setModEnabled(mod, !mod.enabled, toggle);
     });
-    var tag = h("span", { class: "x-tag" + (mod.modrinth ? "" : " x-tag--local"), text: mod.modrinth ? "Modrinth" : "Local file" });
+    var tag = h("span", { class: "x-tag" + (mod.modrinth ? "" : " x-tag--local"), text: mod.modrinth ? "Modrinth" : t("Local file") });
     var meta = [mod.version, mod.fileName].filter(Boolean).join(" · ");
     return h("div", { class: "x-item" + (mod.enabled ? "" : " is-off") }, [
       thumb(mod.iconUrl, mod.name),
@@ -572,13 +573,13 @@
         h("div", { class: "x-item__meta", text: meta, title: meta })
       ]),
       toggle,
-      iconButton("trash", "Delete " + mod.name, function () { deleteMod(mod); })
+      iconButton("trash", t("Delete {name}", {name: mod.name}), function () { deleteMod(mod); })
     ]);
   }
 
   function guardModChange() {
     if (mods.running) {
-      setMessage(modsMessage, "Close Minecraft first -- mods can't be changed while the game using them is running. Then try again.", "error");
+      setMessage(modsMessage, t("Close Minecraft first -- mods can't be changed while the game using them is running. Then try again."), "error");
       return false;
     }
     return true;
@@ -591,7 +592,7 @@
     bridge.mods_set_enabled(mods.selection.version, mods.selection.variant, mod.fileName, enabled).then(function (r) {
       toggle.disabled = false;
       if (!r || !r.ok) {
-        setMessage(modsMessage, (r && r.error) || "Couldn't change that mod.", "error");
+        setMessage(modsMessage, (r && r.error) || t("Couldn't change that mod."), "error");
         return;
       }
       loadMods();
@@ -609,10 +610,10 @@
       deletingMod = false;
       if (r && r.cancelled) return;
       if (!r || !r.ok) {
-        setMessage(modsMessage, (r && r.error) || "Couldn't delete that mod.", "error");
+        setMessage(modsMessage, (r && r.error) || t("Couldn't delete that mod."), "error");
         return;
       }
-      shared("result", mod.name + (r.recycled ? " moved to the Recycle Bin." : " deleted."));
+      shared("result", t(r.recycled ? "{name} moved to the Recycle Bin." : "{name} deleted.", {name: mod.name}));
       loadMods();
     });
   }
@@ -622,11 +623,11 @@
     if (!bridge || !mods.selection) return;
     modsSummary.hidden = true;
     checkButton.disabled = true;
-    setMessage(modsMessage, "Checking Modrinth for updates…", "info");
+    setMessage(modsMessage, t("Checking Modrinth for updates…"), "info");
     bridge.mods_check_updates(mods.selection.version, mods.selection.variant, includeBetas()).then(function (r) {
       if (!r || !r.ok) {
         checkButton.disabled = false;
-        setMessage(modsMessage, (r && r.error) || "Couldn't check for updates.", "error");
+        setMessage(modsMessage, (r && r.error) || t("Couldn't check for updates."), "error");
       }
     });
   }
@@ -635,19 +636,19 @@
     var bridge = api();
     if (!bridge || !mods.selection || !guardModChange()) return;
     if (isBusy()) {
-      setMessage(modsMessage, "Something else is still running. Wait for it to finish, then try again.", "error");
+      setMessage(modsMessage, t("Something else is still running. Wait for it to finish, then try again."), "error");
       return;
     }
     modsSummary.hidden = true;
     setMessage(modsMessage, "", null);
     // A worker can finish before pywebview resolves the start request.
     setModsControls(false);
-    modsProgress.show("Starting…", 0);
+    modsProgress.show(t("Starting…"), 0);
     bridge.mods_update_all(mods.selection.version, mods.selection.variant, includeBetas()).then(function (r) {
       if (!r || !r.ok) {
         modsProgress.hide();
         setModsControls(true);
-        setMessage(modsMessage, (r && r.error) || "Couldn't start the update.", "error");
+        setMessage(modsMessage, (r && r.error) || t("Couldn't start the update."), "error");
       }
     });
   }
@@ -657,13 +658,13 @@
     if (!bridge || !mods.selection || !guardModChange()) return;
     setModsControls(false);
     modsSummary.hidden = true;
-    setMessage(modsMessage, "Putting the previous versions back…", "info");
+    setMessage(modsMessage, t("Putting the previous versions back…"), "info");
     var key = mods.key;
     bridge.mods_undo_update(mods.selection.version, mods.selection.variant).then(function (r) {
       if (mods.key !== key) return;
       setModsControls(true);
       if (!r || !r.ok) {
-        setMessage(modsMessage, (r && r.error) || "Couldn't undo the update.", "error");
+        setMessage(modsMessage, (r && r.error) || t("Couldn't undo the update."), "error");
         return;
       }
       showSummary({ text: r.text });
@@ -675,9 +676,9 @@
     clear(modsSummary);
     modsSummary.appendChild(h("div", { class: "x-summary__text", text: payload.text }));
     [
-      ["Updated", payload.updated],
-      ["Failed", payload.failed],
-      ["Skipped (not from Modrinth)", payload.skipped]
+      [t("Updated"), payload.updated],
+      [t("Failed"), payload.failed],
+      [t("Skipped (not from Modrinth)"), payload.skipped]
     ].forEach(function (pair) {
       if (!pair[1] || !pair[1].length) return;
       modsSummary.appendChild(h("div", { class: "x-summary__heading", text: pair[0] }));
@@ -699,13 +700,13 @@
       setModsControls(true);
       undoButton.hidden = !payload.undo;
       badmodButton.hidden = !payload.mods.some(function (mod) { return mod.enabled; }) && !payload.badmod;
-      badmodButton.textContent = payload.badmod ? "Go on finding the bad mod" : "Find the bad mod";
+      badmodButton.textContent = payload.badmod ? t("Go on finding the bad mod") : t("Find the bad mod");
       var notes = [];
-      if (payload.running) notes.push("Minecraft is running with these mods. Close it to change them.");
+      if (payload.running) notes.push(t("Minecraft is running with these mods. Close it to change them."));
       if (payload.offline) notes.push(payload.offlineMessage);
       if (!payload.mods.length) {
         modsList.appendChild(
-          h("div", { class: "x-empty", text: "No mods yet. Add some from Content, or import a modpack below." })
+          h("div", { class: "x-empty", text: t("No mods yet. Add some from Content, or import a modpack below.") })
         );
         checkButton.disabled = true;
         updateButton.disabled = true;
@@ -735,11 +736,9 @@
       checkButton.disabled = false;
       var n = payload.available.length;
       var text = n
-        ? n + " update" + (n === 1 ? "" : "s") + " available: " +
-          payload.available.map(function (u) { return u.fileName + " → " + (u.newVersion || u.newFileName); }).join(", ") +
-          ". Press Update all to install."
-        : "Everything from Modrinth is up to date.";
-      if (payload.untracked) text += " " + payload.untracked + " mod(s) aren't from Modrinth and can't be checked.";
+        ? (n === 1 ? t("{n} update available: {available}. Press Update all to install.", {n: n, available: payload.available.map(function (u) { return u.fileName + " → " + (u.newVersion || u.newFileName); }).join(", ")}) : t("{n} updates available: {available}. Press Update all to install.", {n: n, available: payload.available.map(function (u) { return u.fileName + " → " + (u.newVersion || u.newFileName); }).join(", ")}))
+        : t("Everything from Modrinth is up to date.");
+      if (payload.untracked) text += " " + t("{count} mod(s) aren't from Modrinth and can't be checked.", {count: payload.untracked});
       setMessage(modsMessage, text, n ? "warn" : "info");
     },
     onUpdatesError: function (payload) {
@@ -776,7 +775,7 @@
     bridge.packs_pick_file().then(function (r) {
       if (r && r.cancelled) return;
       if (!r || !r.ok) {
-        setMessage(packMessage, (r && r.error) || "Couldn't open the file picker.", "error");
+        setMessage(packMessage, (r && r.error) || t("Couldn't open the file picker."), "error");
         return;
       }
       lookupPack(r.path);
@@ -792,9 +791,9 @@
     if (pack.installing) return;
     packPreview.hidden = true;
     pack.preview = null;
-    setMessage(packMessage, "Looking up the modpack…", "info");
+    setMessage(packMessage, t("Looking up the modpack…"), "info");
     bridge.packs_lookup(text || "", sender || "").then(function (r) {
-      if (!r || !r.ok) setMessage(packMessage, (r && r.error) || "Couldn't look that up.", "error");
+      if (!r || !r.ok) setMessage(packMessage, (r && r.error) || t("Couldn't look that up."), "error");
     });
   }
 
@@ -810,12 +809,12 @@
     // a second install whose "still running" error then sat under the first.
     setPackInstalling(true);
     setMessage(packMessage, "", null);
-    packProgress.show("Starting…", 0);
+    packProgress.show(t("Starting…"), 0);
     bridge.packs_install(request, includeOptional).then(function (r) {
       if (!r || !r.ok) {
         setPackInstalling(false);
         packProgress.hide();
-        setMessage(packMessage, (r && r.error) || "Couldn't start the install.", "error");
+        setMessage(packMessage, (r && r.error) || t("Couldn't start the install."), "error");
       }
     });
   }
@@ -832,7 +831,7 @@
 
   window.__maestro.packImport = {
     onFileDropped: function (payload) {
-      if (payload.extra) setMessage(packMessage, "Only one modpack at a time -- using the first file.", "warn");
+      if (payload.extra) setMessage(packMessage, t("Only one modpack at a time -- using the first file."), "warn");
       lookupPack(payload.path);
     },
     onPreview: function (payload) {
@@ -843,8 +842,8 @@
       previewTitle.textContent = payload.title;
       previewMeta.textContent = payload.kind === "file"
         ? "Minecraft " + payload.minecraftVersion + " · " + payload.loader +
-          (payload.optionalCount ? " · " + payload.optionalCount + " optional file(s)" : "")
-        : "From Modrinth";
+          (payload.optionalCount ? " · " + t("{count} optional file(s)", {count: payload.optionalCount}) : "")
+        : t("From Modrinth");
       previewDescription.textContent = payload.description || "";
       previewDescription.hidden = !payload.description;
       clear(packVersionSelect);
@@ -865,7 +864,7 @@
       packPreview.hidden = true;
       pack.preview = null;
       packInput.value = "";
-      setMessage(packMessage, "Pack installed -- pick " + payload.name + " in the version menu and press Play.", "ok");
+      setMessage(packMessage, t("Pack installed -- pick {name} in the version menu and press Play.", {name: payload.name}), "ok");
       refreshVersions();
     },
     onCancelled: function (payload) {
@@ -886,11 +885,11 @@
 
   var serversMessage = h("div", { class: "x-note", hidden: true });
   var serversList = h("div", { class: "x-list" });
-  var refreshServersButton = h("button", { class: "x-button", type: "button", text: "Refresh", onclick: function () { pingServers(); } });
+  var refreshServersButton = h("button", { class: "x-button", type: "button", text: t("Refresh"), onclick: function () { pingServers(); } });
   var serversListView = h("div", { class: "x-view" }, [
     h("div", { class: "x-toolbar" }, [
-      h("button", { class: "x-button", type: "button", text: "Add server", onclick: function () { editServer(null); } }),
-      h("button", { class: "x-button", type: "button", text: "Import from Minecraft", onclick: scanImport }),
+      h("button", { class: "x-button", type: "button", text: t("Add server"), onclick: function () { editServer(null); } }),
+      h("button", { class: "x-button", type: "button", text: t("Import from Minecraft"), onclick: scanImport }),
       refreshServersButton
     ]),
     serversMessage,
@@ -898,20 +897,20 @@
   ]);
 
   // Add / Edit
-  var formName = h("input", { class: "x-input", type: "text", maxlength: "64", autocomplete: "off", spellcheck: "false", placeholder: "My friends' server" });
+  var formName = h("input", { class: "x-input", type: "text", maxlength: "64", autocomplete: "off", spellcheck: "false", placeholder: t("My friends' server") });
   var formAddress = h("input", { class: "x-input", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "play.example.com or 1.2.3.4:25565" });
-  var formVersion = h("select", { class: "x-select", "aria-label": "Version to join with" });
+  var formVersion = h("select", { class: "x-select", "aria-label": t("Version to join with") });
   var formMessage = h("div", { class: "x-note", hidden: true });
-  var formSave = h("button", { class: "x-button x-button--strong", type: "button", text: "Save", onclick: saveServer });
+  var formSave = h("button", { class: "x-button x-button--strong", type: "button", text: t("Save"), onclick: saveServer });
   var serversEditView = h("div", { class: "x-view", hidden: true }, [
     h("div", { class: "x-scroll" }, [
-      h("label", { class: "x-label", text: "Name" }), formName,
-      h("label", { class: "x-label", text: "Address" }), formAddress,
-      h("label", { class: "x-label", text: "Play it with" }), formVersion,
-      h("div", { class: "x-hint", text: "Join starts this version and connects straight to the server. Missing versions are installed first." }),
+      h("label", { class: "x-label", text: t("Name") }), formName,
+      h("label", { class: "x-label", text: t("Address") }), formAddress,
+      h("label", { class: "x-label", text: t("Play it with") }), formVersion,
+      h("div", { class: "x-hint", text: t("Join starts this version and connects straight to the server. Missing versions are installed first.") }),
       formMessage,
       h("div", { class: "x-row x-row--end" }, [
-        h("button", { class: "x-button", type: "button", text: "Cancel", onclick: function () { showServersView("list"); } }),
+        h("button", { class: "x-button", type: "button", text: t("Cancel"), onclick: function () { showServersView("list"); } }),
         formSave
       ])
     ])
@@ -925,21 +924,21 @@
   // Import from Minecraft
   var importMessage = h("div", { class: "x-note", hidden: true });
   var importList = h("div", { class: "x-list" });
-  var importAdd = h("button", { class: "x-button x-button--strong", type: "button", text: "Add selected", onclick: addImported });
+  var importAdd = h("button", { class: "x-button x-button--strong", type: "button", text: t("Add selected"), onclick: addImported });
   var serversImportView = h("div", { class: "x-view", hidden: true }, [
     importMessage,
     importList,
     h("div", { class: "x-footer x-row x-row--end" }, [
-      h("button", { class: "x-button", type: "button", text: "Cancel", onclick: function () { showServersView("list"); } }),
+      h("button", { class: "x-button", type: "button", text: t("Cancel"), onclick: function () { showServersView("list"); } }),
       importAdd
     ])
   ]);
 
-  var serversBack = iconButton("back", "Back to servers", function () { showServersView("list"); });
+  var serversBack = iconButton("back", t("Back to servers"), function () { showServersView("list"); });
   serversBack.hidden = true;
-  var serversHeading = h("div", { class: "x-panel__title", text: "Servers" });
-  var serversToggle = railItem("servers-toggle", "Servers", "servers", "servers-panel");
-  var serversPanel = h("div", { class: "x-panel", id: "servers-panel", role: "dialog", "aria-label": "Servers", hidden: true }, [
+  var serversHeading = h("div", { class: "x-panel__title", text: t("Servers") });
+  var serversToggle = railItem("servers-toggle", t("Servers"), "servers", "servers-panel");
+  var serversPanel = h("div", { class: "x-panel", id: "servers-panel", role: "dialog", "aria-label": t("Servers"), hidden: true }, [
     h("div", { class: "x-panel__header" }, [serversBack, h("div", { class: "x-panel__heading" }, [serversHeading])]),
     serversListView,
     serversEditView,
@@ -957,9 +956,9 @@
     serversImportView.hidden = view !== "import";
     serversBack.hidden = view === "list";
     serversHeading.textContent = {
-      list: "Servers",
-      edit: srv.editing ? "Edit server" : "Add server",
-      import: "Import from Minecraft"
+      list: t("Servers"),
+      edit: srv.editing ? t("Edit server") : t("Add server"),
+      import: t("Import from Minecraft")
     }[view];
   }
 
@@ -971,7 +970,7 @@
     }
     bridge.servers_list().then(function (r) {
       if (!r || !r.ok) {
-        setMessage(serversMessage, (r && r.error) || "Couldn't read your saved servers.", "error");
+        setMessage(serversMessage, (r && r.error) || t("Couldn't read your saved servers."), "error");
         return;
       }
       setMessage(serversMessage, "", null);
@@ -990,7 +989,7 @@
     renderServers(srv.list);
     bridge.servers_ping().then(function (r) {
       if (!r || !r.ok) window.__maestro.serverList.onPingError({
-        message: (r && r.error) || "Couldn't check servers. Click Refresh to try again."
+        message: (r && r.error) || t("Couldn't check servers. Click Refresh to try again.")
       });
     });
   }
@@ -1000,7 +999,7 @@
     clear(serversList);
     if (!srv.list.length) {
       serversList.appendChild(
-        h("div", { class: "x-empty", text: "No saved servers yet. Press Add server, or Import from Minecraft to bring in the ones you already have." })
+        h("div", { class: "x-empty", text: t("No saved servers yet. Press Add server, or Import from Minecraft to bring in the ones you already have.") })
       );
       return;
     }
@@ -1026,17 +1025,17 @@
     var status = srv.status[server.id] || {};
     var dotState = status.pinging ? "pinging" : status.online ? "online" : "offline";
     var stateText = status.pinging
-      ? "Checking…"
+      ? t("Checking…")
       : status.online
         ? [
             status.players_online !== null && status.players_online !== undefined
-              ? status.players_online + "/" + status.players_max + " players"
+              ? t("{online}/{max} players", {online: status.players_online, max: status.players_max})
               : "",
-            status.latency_ms !== null && status.latency_ms !== undefined ? status.latency_ms + " ms" : ""
+            status.latency_ms !== null && status.latency_ms !== undefined ? t("{number} ms", {number: status.latency_ms}) : ""
           ].filter(Boolean).join(" · ")
-        : status.error || (status.online === false ? "Offline" : "");
+        : status.error || (status.online === false ? t("Offline") : "");
     var motd = status.online ? status.motd || "" : "";
-    var join = h("button", { class: "x-button x-button--primary x-button--small", type: "button", text: "Join", onclick: function () { joinServer(server); } });
+    var join = h("button", { class: "x-button x-button--primary x-button--small", type: "button", text: t("Join"), onclick: function () { joinServer(server); } });
     return h("div", { class: "x-item x-item--server" }, [
       thumb(status.favicon, server.name, "data:image/png;base64,"),
       h("div", { class: "x-item__main" }, [
@@ -1051,10 +1050,10 @@
       h("div", { class: "x-item__actions" }, [
         join,
         h("div", { class: "x-item__tools" }, [
-          iconButton("edit", "Edit " + server.name, function () { editServer(server); }),
-          iconButton("up", "Move up", function () { moveServer(server, -1); }),
-          iconButton("down", "Move down", function () { moveServer(server, 1); }),
-          iconButton("trash", "Delete " + server.name, function () { deleteServer(server); })
+          iconButton("edit", t("Edit {name}", {name: server.name}), function () { editServer(server); }),
+          iconButton("up", t("Move up"), function () { moveServer(server, -1); }),
+          iconButton("down", t("Move down"), function () { moveServer(server, 1); }),
+          iconButton("trash", t("Delete {name}", {name: server.name}), function () { deleteServer(server); })
         ])
       ])
     ]);
@@ -1071,7 +1070,7 @@
     formAddress.value = server ? server.address : "";
     setMessage(formMessage, "", null);
     clear(formVersion);
-    formVersion.appendChild(h("option", { value: "|", text: "Loading versions…" }));
+    formVersion.appendChild(h("option", { value: "|", text: t("Loading versions…") }));
     showServersView("edit");
     formName.focus();
     Promise.all([bridge.extra_version_choices(), currentSelection()]).then(function (answers) {
@@ -1079,7 +1078,7 @@
       var selection = answers[1];
       clear(formVersion);
       var choices = (r && r.ok && r.choices) || [];
-      if (!r || !r.ok) setMessage(formMessage, (r && r.error) || "Couldn't list your installed versions.", "error");
+      if (!r || !r.ok) setMessage(formMessage, (r && r.error) || t("Couldn't list your installed versions."), "error");
       // The server's own version first, then what is selected beside Play,
       // kept on offer even when not installed (Join installs it).
       var extras = [];
@@ -1088,7 +1087,7 @@
         extras.push({
           version: selection.version,
           variant: selection.variant,
-          label: variantName(selection.variant) + " " + selection.version + " (selected beside Play)"
+          label: t("{name} {version} (selected beside Play)", {name: variantName(selection.variant), version: selection.version})
         });
       }
       var wanted = extras.length ? extras[0].version + "|" + extras[0].variant : "";
@@ -1100,14 +1099,14 @@
         formVersion.appendChild(h("option", { value: value, text: c.label, selected: value === wanted }));
       });
       if (!formVersion.options.length) {
-        formVersion.appendChild(h("option", { value: "|", text: "No versions installed -- pick one beside Play first" }));
+        formVersion.appendChild(h("option", { value: "|", text: t("No versions installed -- pick one beside Play first") }));
       }
     });
   }
 
   function variantName(variant) {
-    if (variant.indexOf("pack:") === 0) return "Modpack";
-    if (variant.indexOf("instance:") === 0) return "Instance";
+    if (variant.indexOf("pack:") === 0) return t("Modpack");
+    if (variant.indexOf("instance:") === 0) return t("Instance");
     return { fabric: "Fabric", optimized: "Fabric · Optimized", vanilla: "Vanilla" }[variant] || variant;
   }
 
@@ -1126,7 +1125,7 @@
     bridge.servers_save(payload).then(function (r) {
       formSave.disabled = false;
       if (!r || !r.ok) {
-        setMessage(formMessage, (r && r.error) || "Couldn't save the server.", "error");
+        setMessage(formMessage, (r && r.error) || t("Couldn't save the server."), "error");
         return;
       }
       showServersView("list");
@@ -1141,7 +1140,7 @@
     bridge.servers_delete(server.id).then(function (r) {
       if (r && r.cancelled) return;
       if (!r || !r.ok) {
-        setMessage(serversMessage, (r && r.error) || "Couldn't delete the server.", "error");
+        setMessage(serversMessage, (r && r.error) || t("Couldn't delete the server."), "error");
         return;
       }
       delete srv.status[server.id];
@@ -1154,7 +1153,7 @@
     if (!bridge) return;
     bridge.servers_move(server.id, delta).then(function (r) {
       if (!r || !r.ok) {
-        setMessage(serversMessage, (r && r.error) || "Couldn't move the server.", "error");
+        setMessage(serversMessage, (r && r.error) || t("Couldn't move the server."), "error");
         return;
       }
       renderServers(r.servers);
@@ -1187,21 +1186,21 @@
       return;
     }
     clear(importList);
-    setMessage(importMessage, "Looking for Minecraft's saved servers…", "info");
+    setMessage(importMessage, t("Looking for Minecraft's saved servers…"), "info");
     importAdd.disabled = true;
     showServersView("import");
     bridge.servers_import_scan().then(function (r) {
       if (!r || !r.ok) {
-        setMessage(importMessage, (r && r.error) || "Couldn't read Minecraft's server lists.", "error");
+        setMessage(importMessage, (r && r.error) || t("Couldn't read Minecraft's server lists."), "error");
         return;
       }
       srv.candidates = r.candidates;
       var fresh = r.candidates.filter(function (c) { return !c.saved; }).length;
       var notes = [];
-      if (!r.candidates.length) notes.push("No servers found in Minecraft's server lists in " + r.folder + ".");
-      else if (!fresh) notes.push("Every server Minecraft knows about is already saved here.");
-      else notes.push("Tick the servers to add.");
-      if (r.warnings.length) notes.push("Some lists couldn't be read: " + r.warnings.join(" "));
+      if (!r.candidates.length) notes.push(t("No servers found in Minecraft's server lists in {folder}.", {folder: r.folder}));
+      else if (!fresh) notes.push(t("Every server Minecraft knows about is already saved here."));
+      else notes.push(t("Tick the servers to add."));
+      if (r.warnings.length) notes.push(t("Some lists couldn't be read: {warnings}", {warnings: r.warnings.join(" ")}));
       setMessage(importMessage, notes.join(" "), r.warnings.length ? "warn" : "info");
       r.candidates.forEach(function (c, i) {
         var box = h("input", { type: "checkbox", class: "x-check", "data-index": String(i) });
@@ -1215,7 +1214,8 @@
               h("div", { class: "x-item__title" }, [h("span", { class: "x-item__name", text: c.name })]),
               h("div", {
                 class: "x-item__meta",
-                text: c.address + " · from " + c.source + (c.saved ? " · already saved" : c.variant ? "" : " · uses the version selected beside Play")
+                text: [c.address, t("from {source}", {source: c.source}), c.saved ? t("already saved") : c.variant ? "" : t("uses the version selected beside Play")]
+                  .filter(Boolean).join(" · ")
               })
             ])
           ])
@@ -1242,13 +1242,13 @@
     }).then(function (r) {
       if (!r || !r.ok) {
         importAdd.disabled = false;
-        setMessage(importMessage, (r && r.error) || "Couldn't add those servers.", "error");
+        setMessage(importMessage, (r && r.error) || t("Couldn't add those servers."), "error");
         return;
       }
       showServersView("list");
       renderServers(r.servers);
-      var text = r.added + " server" + (r.added === 1 ? "" : "s") + " added.";
-      if (r.errors.length) text += " Not added: " + r.errors.join(" ");
+      var text = (r.added === 1 ? t("{added} server added.", {added: r.added}) : t("{added} servers added.", {added: r.added}));
+      if (r.errors.length) text += " " + t("Not added: {errors}", {errors: r.errors.join(" ")});
       setMessage(serversMessage, text, r.errors.length ? "warn" : "ok");
       pingServers();
     });

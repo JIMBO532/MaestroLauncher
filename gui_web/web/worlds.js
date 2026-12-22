@@ -1,6 +1,7 @@
 /* The Worlds tab of Instances. instances.js shows it; api_worlds.py does the work. */
 (function () {
   "use strict";
+  var t = window.MaestroText.t;
   var ui = window.MaestroPanels;
   var m = window.Maestro;
   var h = ui.h;
@@ -13,10 +14,10 @@
   }
   function hint(text) { return h("div", { class: "x-hint", text: text }); }
   function size(bytes) {
-    return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(1) + " GB" : Math.max(bytes / 1048576, 0.1).toFixed(1) + " MB";
+    return bytes >= 1073741824 ? t("{number} GB", {number: (bytes / 1073741824).toFixed(1)}) : t("{number} MB", {number: Math.max(bytes / 1048576, 0.1).toFixed(1)});
   }
   function when(seconds) {
-    return new Date(seconds * 1000).toLocaleString(undefined, {
+    return new Date(seconds * 1000).toLocaleString(window.MaestroText.locale, {
       month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"
     });
   }
@@ -24,7 +25,7 @@
   function open(place) {
     target = place;
     data = asking = null;
-    target.body.appendChild(hint("Looking for worlds…"));
+    target.body.appendChild(hint(t("Looking for worlds…")));
     load();
   }
 
@@ -38,8 +39,8 @@
   function run(action, world, backup, copy) {
     var place = target;
     asking = null;
-    if (m.isBusy()) return place.fail("Wait for the current job to finish first.");
-    place.message("Working…");
+    if (m.isBusy()) return place.fail(t("Wait for the current job to finish first."));
+    place.message(t("Working…"));
     lock(true);
     ui.api().world_action(action, place.selection.version, place.selection.variant, world.root || "", world.folder,
                           backup || "", !!copy).then(function (result) {
@@ -57,7 +58,7 @@
   function ask(key, question, yes, action, extra) {
     return h("div", { class: "x-item i-ask" }, [
       h("div", { class: "x-item__main" }, [h("div", { class: "x-item__name i-wrap", text: question })]),
-      h("div", { class: "i-buttons" }, [button("Cancel", function () { asking = null; render(key); })].concat(
+      h("div", { class: "i-buttons" }, [button(t("Cancel"), function () { asking = null; render(key); })].concat(
         extra || [], [button(yes, action, "x-button--danger")]))
     ]);
   }
@@ -65,25 +66,25 @@
   function worldRow(world) {
     var key = "world/" + world.root + "/" + world.folder;
     if (asking === key) {
-      return ask(key, "Delete " + world.name + "? You can restore it from the Recycle Bin.", "Delete", function () { run("delete", world); });
+      return ask(key, t("Delete {name}? You can restore it from the Recycle Bin.", {name: world.name}), t("Delete"), function () { run("delete", world); });
     }
     var about = [world.version, size(world.size), world.lastPlayed ? when(world.lastPlayed) : "",
                  world.folder !== world.name ? world.folder : ""].filter(Boolean).join(" · ");
-    var play = button("Play", function () {
+    var play = button(t("Play"), function () {
       m.play({ version: data.version, variant: data.variant, join: { world: world.folder } });
     }, "x-button--primary");
-    play.title = world.opens ? "Starts Minecraft in this world" : "Minecraft 1.20 and newer can open a world directly. Here, press Play and pick it.";
+    play.title = world.opens ? t("Starts Minecraft in this world") : t("Minecraft 1.20 and newer can open a world directly. Here, press Play and pick it.");
     play.disabled = !world.opens || data.running;
     return h("div", { class: "x-item i-world", "data-key": key }, [
       h("div", { class: "x-item__main" }, [
         h("div", { class: "x-item__name", text: world.name, title: world.name }),
-        hint(world.readable ? about : "Can't be read. Restore a backup of it. " + about)
+        hint(world.readable ? about : t("Can't be read. Restore a backup of it.") + " " + about)
       ]),
       h("div", { class: "i-buttons" }, [
         play,
-        button("Back up", function () { run("backup", world); }),
-        button("Duplicate", function () { run("duplicate", world); }),
-        button("Delete…", function () { asking = key; render(key); })
+        button(t("Back up"), function () { run("backup", world); }),
+        button(t("Duplicate"), function () { run("duplicate", world); }),
+        button(t("Delete…"), function () { asking = key; render(key); })
       ])
     ]);
   }
@@ -92,17 +93,17 @@
     var key = "backup/" + backup.name + "/" + world.folder;
     var exists = data.worlds.some(function (item) { return item.folder.toLowerCase() === world.folder.toLowerCase(); });
     if (asking === key) {
-      return ask(key, "Replace the current " + world.name + " with this backup? The current one is backed up first.", "Replace",
+      return ask(key, t("Replace the current {name} with this backup? The current one is backed up first.", {name: world.name}), t("Replace"),
         function () { run("restore", world, backup.name); },
-        [button("Restore as a copy", function () { run("restore", world, backup.name, true); })]);
+        [button(t("Restore as a copy"), function () { run("restore", world, backup.name, true); })]);
     }
     return h("div", { class: "x-item i-world", "data-key": key }, [
       h("div", { class: "x-item__main" }, [
         h("div", { class: "x-item__name", text: world.name, title: world.name }),
-        hint([when(backup.created), world.version, size(backup.size) + (backup.worlds.length > 1 ? " with " + (backup.worlds.length - 1) + " more" : "")]
+        hint([when(backup.created), world.version, size(backup.size) + (backup.worlds.length > 1 ? " " + t("with {count} more", {count: backup.worlds.length - 1}) : "")]
           .filter(Boolean).join(" · "))
       ]),
-      h("div", { class: "i-buttons" }, [button("Restore…", function () {
+      h("div", { class: "i-buttons" }, [button(t("Restore…"), function () {
         if (!exists) return run("restore", world, backup.name);
         asking = key;
         render(key);
@@ -115,20 +116,20 @@
     var scrolled = body.scrollTop;
     body.replaceChildren();
     if (!data.worlds.length) {
-      body.append(h("div", { class: "x-empty", text: "No worlds yet. Make one in the game, or restore a backup below." }));
+      body.append(h("div", { class: "x-empty", text: t("No worlds yet. Make one in the game, or restore a backup below.") }));
     }
     data.worlds.forEach(function (world) { body.append(worldRow(world)); });
     if (data.backups.length) {
-      body.append(h("div", { class: "x-label i-block", text: "Backups" }));
+      body.append(h("div", { class: "x-label i-block", text: t("Backups") }));
       data.backups.slice(0, 60).forEach(function (backup) {
         backup.worlds.forEach(function (world) { body.append(backupRow(backup, world)); });
       });
-      if (data.backups.length > 60) body.append(hint("Older backups are in the maestro-backups folder."));
+      if (data.backups.length > 60) body.append(hint(t("Older backups are in the maestro-backups folder.")));
     }
     body.scrollTop = scrolled;
     if (data.running) {
       Array.prototype.forEach.call(body.querySelectorAll("button"), function (node) { node.disabled = true; });
-      target.message("Close Minecraft to change these worlds.", "warn");
+      target.message(t("Close Minecraft to change these worlds."), "warn");
     }
     var next = focus && (body.querySelector(".i-ask button") || body.querySelector('[data-key="' + CSS.escape(focus) + '"] button:last-child'));
     if (next) next.focus();

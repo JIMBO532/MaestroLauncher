@@ -68,6 +68,7 @@ class Fixture:
         self._asked_loaders = []
         self._undo = 0
         self._big = self._servers = None
+        self._language, self._job_open = "en", False
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
         self._window.evaluate_js(f"window.__maestro.{channel}.{event}({json.dumps(payload)})")
@@ -191,6 +192,16 @@ class Fixture:
     def options_set(self, name: str, on: bool) -> dict:
         self._options = {**self._options, name: on}
         return self.options_get()
+
+    def language_get(self) -> dict:
+        return {"ok": True, "language": self._language, "languages": [
+            {"code": "en", "name": "English"}, {"code": "el", "name": "Ελληνικά"}]}
+
+    def language_set(self, code: str) -> dict:
+        if self._job_open:
+            return {"ok": True, "now": False, "message": "The language changes the next time the launcher starts."}
+        self._language = code
+        return {"ok": True, "now": True}
 
     def take_launch_request(self) -> dict:
         wanted, self._wanted = self._wanted, None
@@ -876,6 +887,36 @@ def options_scenario(api: Fixture, js, expect) -> None:
     js("esc()")
 
 
+def language_scenario(api: Fixture, js, expect) -> None:
+    """Last, because the page loads again and forgets the helpers."""
+    get = "document.getElementById"
+
+    def pick(code: str) -> None:
+        js(f"window.old = true; {get}('option-language').value = '{code}'; {get}('option-language').dispatchEvent(new Event('change'))")
+
+    js("esc(); press('settings-toggle'); document.querySelector('[data-section=appearance]').click()")
+    expect("the language is the first thing in Settings", f"{get}('option-language').offsetWidth && {get}('option-language').value === 'en'")
+    api._job_open = True
+    pick("el")
+    expect("a running job keeps its page", "window.old && el('job-status').innerText.includes('next time')")
+    api._job_open = False
+    pick("el")
+    expect("the page is Greek at once", f"!window.old && /παίξε|παιξε/i.test({get}('play-button').textContent) && document.documentElement.lang === 'el'")
+    expect("the names of versions stay", "document.querySelector('[data-variant=vanilla]').textContent === 'Vanilla'")
+    expect("the picker remembers", f"{get}('option-language')?.value === 'el'")
+    expect("a text without a translation stays English", "MaestroText.t('Nobody translated {this}', {this: '<b>x</b>'}) === 'Nobody translated <b>x</b>'")
+    expect("nothing inherited is a translation", "MaestroText.t('constructor') === 'constructor'")
+    expect("the version list is Greek too", "Maestro.instanceChoices().private.length > 0")
+    js(f"{get}('version-toggle').click()")
+    expect("template texts are translated", f"/[α-ω]/.test({get}('version-list').querySelector('[data-variant=vanilla]').getAttribute('aria-label'))")
+    for name in ("mods", "servers", "instances", "friends", "settings", "about", "content"):
+        js(f"{get}('{name}-toggle').click()")
+        expect(f"{name} fits in Greek", f"document.documentElement.scrollWidth <= innerWidth && (p => p && !p.hidden && p.scrollWidth <= p.clientWidth + 1)({get}('{name}-panel'))")
+    js(f"{get}('settings-toggle').click()")
+    pick("en")
+    expect("and back to English", f"!window.old && {get}('play-button').textContent.toUpperCase().includes('PLAY')")
+
+
 def shortcut_scenario(api: Fixture, js, expect) -> None:
     api._wanted = {"version": "1.20.1", "variant": "pack:pack-example", "label": "Example · 1.20.1", "loader": "fabric"}
     plays = len(api._plays)
@@ -1285,6 +1326,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         expect("version Escape", "el('version-menu').hidden && document.activeElement.id === 'version-toggle'")
         big_scenario(api, js, expect)
         small_scenario(api, js, expect)
+        language_scenario(api, js, expect)
         expect("no script errors", "window.pageErrors.length === 0")
     except Exception as exc:
         failures.append(str(exc))

@@ -11,6 +11,8 @@ from typing import Any, Optional
 
 from core import accounts, discord, installer
 
+from gui_web import language
+
 LOG = logging.getLogger("maestro.options")
 
 # The number of MaestroLauncher's own application at discord.com/developers.
@@ -106,6 +108,25 @@ class OptionsApi:
     def guide_done(self) -> dict:
         self._x_app()._write_setting("guide", "done")
         return {"ok": True}
+
+    # -- the language ----------------------------------------------------------
+
+    def language_get(self) -> dict:
+        words = self._x_app().LANGUAGE
+        return {"ok": True, "language": words.code, "languages": words.available()}
+
+    def language_set(self, code: str) -> dict:
+        """Save the language. ``now`` tells the page that it may load again in it at once."""
+        app = self._x_app()
+        if not app.LANGUAGE.has(code):
+            return {"ok": False, "error": "That language is not here."}
+        if not app._write_setting(language.SETTING, code):
+            return {"ok": False, "error": "Could not save the setting. Check free disk space and try again."}
+        # A page that loads again forgets the job it was showing.
+        if self._busy or self._game_running():
+            return {"ok": True, "now": False, "message": "The language changes the next time the launcher starts."}
+        app.LANGUAGE.use(code)
+        return {"ok": True, "now": True}
 
     def options_get(self) -> dict:
         shown = {name: self._option(name) for name in NAMES}

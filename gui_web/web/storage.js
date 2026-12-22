@@ -1,6 +1,7 @@
 /* Settings > Storage: what fills the game folder, and what can go. */
 (function () {
   "use strict";
+  var t = window.MaestroText.t;
   var ui = window.MaestroPanels;
   var m = window.Maestro;
   var h = ui.h;
@@ -11,7 +12,7 @@
   var tone = "";
 
   function size(bytes) {
-    return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(1) + " GB" : (bytes / 1048576).toFixed(1) + " MB";
+    return bytes >= 1073741824 ? t("{number} GB", {number: (bytes / 1073741824).toFixed(1)}) : t("{number} MB", {number: (bytes / 1048576).toFixed(1)});
   }
   function selected() { return (m.selection() || {}).version || ""; }
 
@@ -22,20 +23,20 @@
   }
 
   function scan() {
-    view.replaceChildren(note(), h("div", { class: "x-hint", text: "Measuring the game folder…" }));
+    view.replaceChildren(note(), h("div", { class: "x-hint", text: t("Measuring the game folder…") }));
     ui.api().storage_scan(keep, selected()).then(function (result) {
       if (result && !result.ok) fail(result.error);
     });
   }
 
   function fail(text) {
-    words = text || "That did not work. Try again.";
+    words = text || t("That did not work. Try again.");
     tone = "error";
-    view.replaceChildren(note(), h("button", { class: "x-button x-button--small", type: "button", text: "Look again", onclick: open }));
+    view.replaceChildren(note(), h("button", { class: "x-button x-button--small", type: "button", text: t("Look again"), onclick: open }));
   }
 
   function clean(ids, button) {
-    if (m.isBusy()) return fail("Wait for the current job to finish first.");
+    if (m.isBusy()) return fail(t("Wait for the current job to finish first."));
     button.disabled = true;
     ui.api().storage_clean(ids, keep, selected()).then(function (result) {
       if (result && !result.ok) fail(result.error);
@@ -53,18 +54,18 @@
     function update() {
       var sum = chosen().reduce(function (total, item) { return total + item.size; }, 0);
       button.disabled = !chosen().length;
-      button.textContent = chosen().length ? "Clean up " + size(sum) : "Clean up";
+      button.textContent = chosen().length ? t("Clean up {size}", {size: size(sum)}) : t("Clean up");
     }
     var armed = false;
     button.addEventListener("click", function () {
       if (armed) return clean(chosen().map(function (item) { return item.id; }), button);
       armed = true;
-      button.textContent = "Press again to delete";
+      button.textContent = t("Press again to delete");
     });
 
-    var choose = h("select", { class: "x-select", id: "storage-keep", "aria-label": "Backups to keep of each world" },
+    var choose = h("select", { class: "x-select", id: "storage-keep", "aria-label": t("Backups to keep of each world") },
       [1, 3, 5, 10].map(function (count) {
-        return h("option", { value: count, text: "Keep the newest " + (count === 1 ? "backup" : count + " backups") + " of each world", selected: count === keep });
+        return h("option", { value: count, text: t(count === 1 ? "Keep the newest backup of each world" : "Keep the newest {count} backups of each world", {count: count}), selected: count === keep });
       }));
     choose.addEventListener("change", function () { keep = +choose.value; words = ""; scan(); });
 
@@ -74,7 +75,7 @@
         h("span", { class: "s-bar", "aria-hidden": "true" }, [h("span", { style: "width:" + Math.round(row.size / most * 100) + "%" })])
       ]);
     })), choose);
-    if (!can.length) view.append(h("div", { class: "x-empty", text: "Nothing to clean up. Everything here is in use." }));
+    if (!can.length) view.append(h("div", { class: "x-empty", text: t("Nothing to clean up. Everything here is in use.") }));
     can.forEach(function (item) {
       var box = h("input", { type: "checkbox", checked: !!picked[item.id] });
       box.addEventListener("change", function () { picked[item.id] = box.checked; armed = false; update(); });
@@ -83,10 +84,9 @@
         h("span", { class: "s-size", text: size(item.size) })
       ]));
     });
-    view.append(h("div", { class: "x-hint", text: "Worlds, mods, instances and accounts are never deleted here. Versions and backups go to the Recycle Bin. " +
-      "Play downloads a version again when you need it." }), button);
+    view.append(h("div", { class: "x-hint", text: t("Worlds, mods, instances and accounts are never deleted here. Versions and backups go to the Recycle Bin. Play downloads a version again when you need it.") }), button);
     if (stays.length) {
-      view.append(h("div", { class: "x-label", text: "In use" }));
+      view.append(h("div", { class: "x-label", text: t("In use") }));
       stays.forEach(function (item) {
         view.append(h("div", { class: "x-item" }, [
           h("span", { class: "x-item__main" }, [h("div", { class: "x-item__name", text: item.label }), h("div", { class: "x-hint", text: item.usedBy })]),

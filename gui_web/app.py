@@ -88,7 +88,7 @@ from core.auth import Account, AuthError, LoginCancelled, LoginRequired
 from core.installer import InstallError, Progress
 from core.launch import LaunchError
 from core.mods import ModError
-from gui_web import dialogs, placement, tray
+from gui_web import dialogs, language, placement, tray
 from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
@@ -117,6 +117,7 @@ def _web_root() -> Path:
 
 WEB_ROOT = _web_root()
 INDEX = WEB_ROOT / "index.html"
+LANGUAGE = language.Language(WEB_ROOT / "i18n")
 
 WINDOW_TITLE = "MaestroLauncher"
 
@@ -3764,11 +3765,13 @@ def create_window(instance: Optional[str] = None) -> "webview.Window":
     if not INDEX.is_file():
         raise FileNotFoundError(f"Frontend missing: {INDEX}")
 
+    settings = _read_settings()
+    LANGUAGE.use(settings.get(language.SETTING) or language.of_windows())
     api = Api()
     window = webview.create_window(
         WINDOW_TITLE,
-        str(INDEX),
-        **placement.fit(_read_settings().get("window"), *placement.screens()),
+        f"{INDEX}#{LANGUAGE.code}",  # i18n.js needs it before there is an api to ask.
+        **placement.fit(settings.get("window"), *placement.screens()),
         resizable=True,
         background_color=BACKGROUND,
         js_api=api,

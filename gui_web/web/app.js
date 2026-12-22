@@ -6,6 +6,7 @@
 
 (function () {
   "use strict";
+  var t = window.MaestroText.t;
 
   /* --------------------------------------------------------------- shell -- */
 
@@ -27,7 +28,7 @@
   // window.Maestro.bridge). A call that fails outright answers {ok: false,
   // error} just like app.py's own refusals, so whatever switched a button off
   // for the call always hears back, switches it on again and says why.
-  var CALL_FAILED = "Something went wrong inside the launcher. Try again; if it keeps happening, restart MaestroLauncher.";
+  var CALL_FAILED = t("Something went wrong inside the launcher. Try again; if it keeps happening, restart MaestroLauncher.");
 
   var bridge = new Proxy({}, {
     get: function (_, name) {
@@ -195,13 +196,13 @@
       if (root.dataset.theme === "black") setTheme("original");
       applyBackground(result.dataUrl);
     } else if (result && !result.cancelled) {
-      holdStatus(result.error || "Could not load this image. Choose a PNG or JPEG.", "error");
+      holdStatus(result.error || t("Could not load this image. Choose a PNG or JPEG."), "error");
     }
   }
 
   function handleChosenFile(file) {
     if (ACCEPTED_TYPES.indexOf(file.type) === -1) {
-      holdStatus("Choose a PNG or JPEG for your background.", "error");
+      holdStatus(t("Choose a PNG or JPEG for your background."), "error");
       return;
     }
     var request = ++backgroundRequest;
@@ -226,7 +227,7 @@
   }
 
   function backgroundError() {
-    holdStatus("Could not load your background. Choose a readable PNG or JPEG and try again.", "error");
+    holdStatus(t("Could not load your background. Choose a readable PNG or JPEG and try again."), "error");
   }
 
   function chooseBackground() {
@@ -249,7 +250,7 @@
       bridge.reset_background().then(function (result) {
         if (request !== backgroundRequest) return;
         if (result && result.ok) resetToDefault();
-        else holdStatus("Could not restore the default background. Check the launcher data folder.", "error");
+        else holdStatus(t("Could not restore the default background. Check the launcher data folder."), "error");
       }).catch(backgroundError);
     } else {
       resetToDefault();
@@ -317,7 +318,7 @@
     root.dataset.motion = reduced ? "reduced" : "full";
     reduce.setAttribute("aria-checked", String(reduced));
     reduce.disabled = systemMotion.matches;
-    reduce.title = systemMotion.matches ? "Reduced motion is enabled in Windows." : "";
+    reduce.title = systemMotion.matches ? t("Reduced motion is enabled in Windows.") : "";
   }
 
   themeButtons.forEach(function (button) {
@@ -342,7 +343,7 @@
   var ramValue = document.getElementById("ram-value");
 
   function formatGb(memoryMb) {
-    return (memoryMb / 1024).toFixed(1) + " GB";
+    return t("{number} GB", {number: (memoryMb / 1024).toFixed(1)});
   }
 
   function updateRamSliderFill() {
@@ -421,7 +422,7 @@
 
   onBridgeReady(function (available) {
     if (!available) {
-      setGameFolderDisplay("Not available in this preview", false);
+      setGameFolderDisplay(t("Not available in this preview"), false);
       resolveGameFolder();
       return;
     }
@@ -439,8 +440,7 @@
       // Kept in storage on purpose: an unplugged drive is the usual reason,
       // and plugging it back in should bring the choice back next start.
       holdStatus(
-        "Could not use the saved game folder " + saved + ": " +
-          ((result && result.error) || "unknown error") + " Using the default for now.",
+        t("Could not use the saved game folder {folder}: {reason} Using the default for now.", {folder: saved, reason: (result && result.error) || t("unknown error")}),
         "error"
       );
       showCurrentGameFolder().then(resolveGameFolder, resolveGameFolder);
@@ -459,7 +459,7 @@
       if (!result || !result.ok || !result.path) return;
       bridge.set_game_folder(result.path).then(function (applied) {
         if (!applied || !applied.ok) {
-          holdStatus((applied && applied.error) || "Could not use that folder.", "error");
+          holdStatus((applied && applied.error) || t("Could not use that folder."), "error");
           return;
         }
         var changed = typeof applied.changed === "boolean"
@@ -499,7 +499,7 @@
     }
     bridge.open_instance_folder(currentSelection.version, currentSelection.variant).then(function (result) {
       if (!result || !result.ok) {
-        holdStatus((result && result.error) || "Could not open the instance folder. Try again.", "error");
+        holdStatus((result && result.error) || t("Could not open the instance folder. Try again."), "error");
       }
     });
   }
@@ -619,7 +619,7 @@
     cataloguePending = true;
     var folder = currentGameFolder;
     function failed(message) {
-      if (folder === currentGameFolder) window.__maestro.versions.onError(message || "Try opening the list again.");
+      if (folder === currentGameFolder) window.__maestro.versions.onError(message || t("Try opening the list again."));
     }
     bridge.list_versions().then(function (reply) {
       if (!reply || !reply.ok) failed(reply && reply.error);
@@ -629,7 +629,7 @@
   // A desktop shortcut: select its instance and play it, once the saved login is back.
   function takeLaunchRequest() {
     bridge.take_launch_request().then(function (result) {
-      if (!result || !result.ok) return holdStatus((result && result.error) || "Could not open the shortcut.", "error");
+      if (!result || !result.ok) return holdStatus((result && result.error) || t("Could not open the shortcut."), "error");
       if (!result.entry) return;
       window.Maestro.selectInstance(result.entry, true);
       var tries = 0;
@@ -672,13 +672,13 @@
     versionsData = null;
     packsData = [];
     currentSelection = null;
-    versionList.innerHTML = "";
+    versionList.replaceChildren();
     groupElements = Object.create(null);
     matches = [];
     versionList.appendChild(versionEmpty);
     versionEmpty.hidden = false;
-    versionEmpty.textContent = "Loading versions…";
-    versionLabel.textContent = "Loading versions…";
+    versionEmpty.textContent = t("Loading versions…");
+    versionLabel.textContent = t("Loading versions…");
     statusInstalled.textContent = "—";
     updateVariantSwitch();
     cataloguePending = false;
@@ -712,7 +712,7 @@
     if (isolated) {
       privateProfile.replaceChildren();
       if (isolated.icon) privateProfile.appendChild(instanceIcon(isolated.icon));
-      privateProfile.appendChild(document.createTextNode(isolated.loader + " · " + isolated.version + " · Manage"));
+      privateProfile.appendChild(document.createTextNode(t("{loader} · {version} · Manage", {loader: isolated.loader, version: isolated.version})));
     }
     if (currentSelection && versionsData) {
       for (var i = 0; i < versionsData.length; i += 1) {
@@ -726,7 +726,8 @@
       option.tabIndex = checked ? 0 : -1;
       option.disabled = !currentSelection || jobBusy;
       var installed = entry && entry[variant + "Installed"];
-      option.title = !currentSelection ? "" : VARIANT_LABEL[variant] + (installed ? "" : " -- installs when you press Play");
+      option.title = !currentSelection ? "" : installed ? VARIANT_LABEL[variant]
+        : t("{variant} -- installs when you press Play", {variant: VARIANT_LABEL[variant]});
     });
   }
 
@@ -746,16 +747,16 @@
     if (!currentSelection) return;
     if (isPackVariant(currentSelection.variant)) {
       var pack = findPack(currentSelection.variant);
-      var name = pack ? pack.name : "Modpack";
+      var name = pack ? pack.name : t("Modpack");
       versionLabel.textContent = name;
-      versionToggle.setAttribute("aria-label", "Choose version. Currently " + (pack ? pack.label : name));
+      versionToggle.setAttribute("aria-label", t("Choose version. Currently {label}", {label: pack ? pack.label : name}));
       statusInstalled.textContent = pack ? pack.label : name;
       updateContentNote();
       return;
     }
     var label = currentSelection.version + " " + VARIANT_LABEL[currentSelection.variant];
     versionLabel.textContent = currentSelection.version;
-    versionToggle.setAttribute("aria-label", "Choose version. Currently " + label);
+    versionToggle.setAttribute("aria-label", t("Choose version. Currently {label}", {label: label}));
     statusInstalled.textContent = currentSelection.version + " · " + VARIANT_SHORT[currentSelection.variant];
     updateContentNote();
   }
@@ -776,8 +777,8 @@
     if (optionEl.getAttribute("data-state") !== "installing") {
       optionEl.setAttribute("data-state", installed ? "installed" : "not-installed");
       var release = optionEl.closest("[data-version]").dataset.version;
-      optionEl.setAttribute("aria-label", (installed ? "Select " : "Install ") +
-        VARIANT_LABEL[optionEl.dataset.variant] + " " + release);
+      optionEl.setAttribute("aria-label", t(installed ? "Select {variant} {version}" : "Install {variant} {version}",
+        {variant: VARIANT_LABEL[optionEl.dataset.variant], version: release}));
     }
   }
 
@@ -790,8 +791,8 @@
     if (entry.snapshot) {
       var badge = document.createElement("span");
       badge.className = "version-menu__snapshot";
-      badge.textContent = "Snapshot";
-      badge.title = "A test version. It can break worlds: back up first.";
+      badge.textContent = t("Snapshot");
+      badge.title = t("A test version. It can break worlds: back up first.");
       label.appendChild(badge);
     }
 
@@ -814,7 +815,7 @@
     group.setAttribute("data-version", PACKS_GROUP);
     var heading = document.createElement("div");
     heading.className = "version-menu__group-label";
-    heading.textContent = "Instances & modpacks";
+    heading.textContent = t("Instances & modpacks");
     group.appendChild(heading);
     var check = versionGroupTemplate.content.querySelector(".version-menu__check");
     items.forEach(function (pack) {
@@ -852,7 +853,7 @@
     matches = [];
     if (!versionsData.length && !packsData.length) {
       currentSelection = null;
-      versionLabel.textContent = "No versions";
+      versionLabel.textContent = t("No versions");
       statusInstalled.textContent = "—";
       updateVariantSwitch();
       return;
@@ -937,7 +938,7 @@
     versionList.replaceChildren(versionEmpty);
     versionList.scrollTop = 0;
     versionEmpty.hidden = !!(matches.length || packs.length);
-    versionEmpty.textContent = query ? "No matches. Try another version or instance name." : "No versions found.";
+    versionEmpty.textContent = query ? t("No matches. Try another version or instance name.") : t("No versions found.");
     if (packs.length) {
       var group = buildPacksGroup(packs);
       groupElements[PACKS_GROUP] = group;
@@ -1095,13 +1096,13 @@
         console.log("[versions] " + payload.warning);
       }
       if (!versionsData.length && !packsData.length) {
-        versionEmpty.textContent = "No versions found.";
+        versionEmpty.textContent = t("No versions found.");
         versionEmpty.hidden = false;
       }
     },
     onError: function (message) {
       finishVersionRequest();
-      versionEmpty.textContent = "Could not load versions: " + message;
+      versionEmpty.textContent = t("Could not load versions: {message}", {message: message});
       versionEmpty.hidden = false;
     },
     onInstallProgress: function (payload) {
@@ -1172,13 +1173,13 @@
         var outcome = result && result.outcome;
         if (!outcome) return;
         if (outcome.succeeded) {
-          flashStatus("Updated to " + outcome.version + ".");
+          flashStatus(t("Updated to {version}.", {version: outcome.version}));
         } else {
           showUpdateFailed(outcome.message, outcome.url);
         }
       });
     } else {
-      versionEmpty.textContent = "Version data requires the app window, not a plain browser preview.";
+      versionEmpty.textContent = t("Version data requires the app window, not a plain browser preview.");
     }
   });
 
@@ -1187,7 +1188,7 @@
   // file) wins.
   function carriesFiles(event) {
     var types = event.dataTransfer && event.dataTransfer.types;
-    return !!types && Array.prototype.indexOf.call(types, "Files") !== -1;
+    return !!types && Array.prototype.indexOf.call(types, t("Files")) !== -1;
   }
 
   // A background-image drop only makes sense on the bare home screen. With
@@ -1297,13 +1298,13 @@
   }
 
   function formatTransfer(bytes) {
-    if (bytes < 1024) return bytes + " B";
-    if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KiB";
-    return (bytes / 1048576).toFixed(1) + " MiB";
+    if (bytes < 1024) return t("{number} B", {number: bytes});
+    if (bytes < 1048576) return t("{number} KiB", {number: (bytes / 1024).toFixed(1)});
+    return t("{number} MiB", {number: (bytes / 1048576).toFixed(1)});
   }
 
   function progressText(payload) {
-    var parts = [payload.status || "Working"];
+    var parts = [payload.status || t("Working")];
     if (payload.unit === "bytes") {
       parts.push(formatTransfer(payload.current || 0) +
         (payload.total > 0 ? " / " + formatTransfer(payload.total) : ""));
@@ -1466,18 +1467,18 @@
     window.dispatchEvent(new Event("maestro-account"));
     if (accountUsername) {
       accountToggle.setAttribute("data-signed-in", "true");
-      accountToggle.setAttribute("aria-label", "Account: " + accountUsername + ". Open the account list.");
+      accountToggle.setAttribute("aria-label", t("Account: {name}. Open the account list.", {name: accountUsername}));
       accountLabel.textContent = accountUsername;
       statusDot.setAttribute("data-state", "on");
       statusAccountText.textContent = accountUsername;
     } else {
       accountToggle.setAttribute("data-signed-in", "false");
       accountToggle.setAttribute("aria-label", savedAccounts.length
-        ? "Signed out. Open the account list."
-        : "Sign in to your Microsoft account");
-      accountLabel.textContent = "Sign in";
+        ? t("Signed out. Open the account list.")
+        : t("Sign in to your Microsoft account"));
+      accountLabel.textContent = t("Sign in");
       statusDot.setAttribute("data-state", "off");
-      statusAccountText.textContent = "Signed out";
+      statusAccountText.textContent = t("Signed out");
       closeSkinsPanel();
     }
     var active = activeSavedAccount();
@@ -1492,11 +1493,11 @@
   }
 
   function renderAccounts() {
-    accountList.innerHTML = "";
+    accountList.replaceChildren();
     if (!savedAccounts.length) {
       var empty = document.createElement("div");
       empty.className = "account-panel__empty";
-      empty.textContent = "No accounts yet.";
+      empty.textContent = t("No accounts yet.");
       accountList.appendChild(empty);
     }
     savedAccounts.forEach(function (entry) {
@@ -1511,15 +1512,15 @@
       row.querySelector(".account-row__name").textContent = entry.username;
       var state = row.querySelector(".account-row__state");
       if (entry.needsSignIn) {
-        state.textContent = "Sign in again";
+        state.textContent = t("Sign in again");
         row.setAttribute("data-needs-sign-in", "true");
-        main.title = "This login expired. Click to sign in again.";
+        main.title = t("This login expired. Click to sign in again.");
       } else if (entry.active && !signedInHere) {
-        state.textContent = "Not signed in";
+        state.textContent = t("Not signed in");
       } else {
-        state.textContent = entry.active ? "Playing as" : "";
+        state.textContent = entry.active ? t("Playing as") : "";
       }
-      remove.setAttribute("aria-label", "Remove " + entry.username);
+      remove.setAttribute("aria-label", t("Remove {name}", {name: entry.username}));
       if (entry.skin) {
         drawFace(row.querySelector("canvas"), entry.skin, function (drawn) {
           if (drawn) row.querySelector(".account-row__head").setAttribute("data-has-face", "true");
@@ -1537,7 +1538,7 @@
 
   function startSignIn() {
     if (!hasBridge()) {
-      holdStatus("Signing in needs the app window, not a plain browser preview.", "error");
+      holdStatus(t("Signing in needs the app window, not a plain browser preview."), "error");
       return;
     }
     closeAccountPanel();
@@ -1623,7 +1624,7 @@
     playState = state;
     playButton.dataset.state = state;
     playButton.textContent =
-      state === "launching" ? "LAUNCHING..." : state === "playing" ? "PLAYING NOW" : "PLAY";
+      state === "launching" ? "LAUNCHING..." : state === "playing" ? t("PLAYING NOW") : t("PLAY");
   }
 
   function currentMemoryMb() {
@@ -1635,7 +1636,7 @@
   // here, so every one of them gets the same pre-flight check in app.py.
   function startPlay(version, variant, join, acceptWarnings) {
     if (!hasBridge()) {
-      holdStatus("Launching needs the app window, not a plain browser preview.", "error");
+      holdStatus(t("Launching needs the app window, not a plain browser preview."), "error");
       return Promise.resolve({ ok: false });
     }
     return bridge
@@ -1649,7 +1650,7 @@
 
   playButton.addEventListener("click", function () {
     if (!hasBridge()) {
-      holdStatus("Launching needs the app window, not a plain browser preview.", "error");
+      holdStatus(t("Launching needs the app window, not a plain browser preview."), "error");
       return;
     }
     if (playState === "playing") {
@@ -1659,7 +1660,7 @@
       return;
     }
     if (!currentSelection) {
-      holdStatus("Pick a version first.", "error");
+      holdStatus(t("Pick a version first."), "error");
       return;
     }
     // Play stays pressable while signed out on purpose: a button that
@@ -1691,19 +1692,19 @@
     onResult: function (text) {
       clearProgress();
       flashStatus(text);
-      activity("Done", text);
+      activity("done", text);
     },
     onError: function (text) {
       clearProgress();
       holdStatus(text, "error");
-      activity("Error", text);
+      activity("error", text);
     },
     // Something to read that is not a failure -- the mixed shared mods
     // folder, mods still skipped after a catch-up install. Held like an
     // error, without the error tone. A held error still outranks it: the
     // notice is added after the error rather than erasing it.
     onNotice: function (text) {
-      activity("Notice", text);
+      activity("notice", text);
       if (statusHeld && jobStatus.getAttribute("data-tone") === "error") {
         var current = jobStatus.textContent;
         if (current.indexOf(text) === -1) holdStatus(current + " " + text, "error");
@@ -1783,7 +1784,7 @@
   var preflightResult = null;
 
   var CHECK_ICONS = { ok: "✓", warn: "!", block: "✕" };
-  var CHECK_WORDS = { ok: "OK", warn: "Worth fixing", block: "Must fix" };
+  var CHECK_WORDS = { ok: t("OK"), warn: t("Worth fixing"), block: t("Must fix") };
 
   function updatePreflightLaunch() {
     if (!preflightResult) return;
@@ -1794,9 +1795,9 @@
     preflightResult = result;
     var problems = (result.checks || []).filter(function (check) { return check.status !== "ok"; });
     preflightSummary.textContent = result.blocked
-      ? "Minecraft can't start until the problem marked Must fix is fixed."
-      : "Minecraft will probably start, but " + (problems.length === 1 ? "this is" : "these are") + " worth fixing first.";
-    preflightList.innerHTML = "";
+      ? t("Minecraft can't start until the problem marked Must fix is fixed.")
+      : (problems.length === 1 ? t("Minecraft will probably start, but this is worth fixing first.") : t("Minecraft will probably start, but these are worth fixing first."));
+    preflightList.replaceChildren();
     var fixes = {};
     (result.checks || []).forEach(function (check) {
       var item = document.createElement("li");
@@ -1826,12 +1827,12 @@
       if (check.status !== "ok" && check.fix) fixes[check.fix] = true;
     });
     preflightRamButton.hidden = !fixes.auto_fix_ram;
-    preflightRamButton.textContent = "Auto-fix RAM (" + formatGb(result.recommendedMemoryMb) + ")";
+    preflightRamButton.textContent = t("Auto-fix RAM ({memory})", {memory: formatGb(result.recommendedMemoryMb)});
     preflightRepairButton.hidden = !fixes.repair;
     preflightMissingButton.hidden = !fixes.install_missing;
     preflightModsButton.hidden = !fixes.open_mods;
-    preflightLaunchButton.textContent = result.blocked ? "Launch" : "Launch anyway";
-    preflightLaunchButton.title = result.blocked ? "Fix the problem marked Must fix first." : "";
+    preflightLaunchButton.textContent = result.blocked ? t("Launch") : t("Launch anyway");
+    preflightLaunchButton.title = result.blocked ? t("Fix the problem marked Must fix first.") : "";
     updatePreflightLaunch();
     preflightDialog.hidden = false;
     var first = !preflightRamButton.hidden ? preflightRamButton
@@ -1872,20 +1873,20 @@
         .then(function (saved) {
           if (preflightResult !== result) return;
           if (!saved || !saved.ok) {
-            holdStatus((saved && saved.error) || "Could not save this instance’s memory.", "error");
+            holdStatus((saved && saved.error) || t("Could not save this instance’s memory."), "error");
             return;
           }
           closePreflight();
           startPlay(request.version, request.variant, request.join, false);
         }).catch(function () {
-          holdStatus("Could not save this instance’s memory. Please try again.", "error");
+          holdStatus(t("Could not save this instance’s memory. Please try again."), "error");
         }).finally(function () { preflightRamButton.disabled = jobBusy; });
       return;
     }
     setRamValue(result.recommendedMemoryMb);
     writeLocal("maestro.memoryMb", String(result.recommendedMemoryMb));
     closePreflight();
-    flashStatus("Memory set to " + formatGb(result.recommendedMemoryMb) + ". Checking again...");
+    flashStatus(t("Memory set to {memory}. Checking again...", {memory: formatGb(result.recommendedMemoryMb)}));
     startPlay(result.request.version, result.request.variant, result.request.join, false);
   });
   preflightRepairButton.addEventListener("click", function () {
@@ -1915,7 +1916,7 @@
 
   function startRepair(version, variant) {
     if (!hasBridge()) {
-      holdStatus("Repair needs the app window, not a plain browser preview.", "error");
+      holdStatus(t("Repair needs the app window, not a plain browser preview."), "error");
       return;
     }
     bridge.repair_game(version, variant).then(function (result) {
@@ -1925,7 +1926,7 @@
 
   function repairSelected() {
     if (!currentSelection) {
-      holdStatus("Pick a version first, then click Repair again.", "error");
+      holdStatus(t("Pick a version first, then click Repair again."), "error");
       return;
     }
     startRepair(currentSelection.version, currentSelection.variant);
@@ -1964,7 +1965,7 @@
   var supportOpenFolder = document.getElementById("support-open-folder");
   var supportClose = document.getElementById("support-close");
   var copyLogButtons = document.querySelectorAll('[data-action="copy-logs"]');
-  var COPY_LOGS_LABEL = "Copy logs for help";
+  var COPY_LOGS_LABEL = t("Copy logs for help");
 
   var crashWhy = document.getElementById("crash-why");
   var crashFix = document.getElementById("crash-fix");
@@ -1974,42 +1975,42 @@
   // Each gives a promise of {ok, error, text}, or nothing when it only opens something.
   var CRASH_FIXES = {
     memory: {
-      label: function (found) { return "Give it " + formatGb(found.memoryMb); },
+      label: function (found) { return t("Give it {memory}", {memory: formatGb(found.memoryMb)}); },
       run: function (found, request) {
         if (request.instanceMemory) return bridge.set_instance_memory(request.version, request.variant, found.memoryMb);
         setRamValue(found.memoryMb);
         writeLocal("maestro.memoryMb", String(found.memoryMb));
         return Promise.resolve({ ok: true });
       },
-      done: function (found) { return "Memory set to " + formatGb(found.memoryMb) + ". Press Play to try again."; }
+      done: function (found) { return t("Memory set to {memory}. Press Play to try again.", {memory: formatGb(found.memoryMb)}); }
     },
     missing: {
-      label: function () { return "Install missing mod"; },
+      label: function () { return t("Install missing mod"); },
       run: function (found, request) { return bridge.install_missing_mods(request.version, request.variant, null); }
     },
     mods: {
-      label: function () { return "Open Mods"; },
+      label: function () { return t("Open Mods"); },
       run: function (found, request) {
         window.Maestro.selectInstance(request);
         if (document.getElementById("mods-panel").hidden) document.getElementById("mods-toggle").click();
       }
     },
     repair: {
-      label: function () { return "Repair"; },
+      label: function () { return t("Repair"); },
       run: function (found, request) { startRepair(request.version, request.variant); }
     },
     java: {
-      label: function () { return "Use Minecraft's own Java"; },
+      label: function () { return t("Use Minecraft's own Java"); },
       run: function (found, request) { return bridge.choose_instance_java(request.version, request.variant, true); },
-      done: function () { return "Java is back to Automatic. Press Play to try again."; }
+      done: function () { return t("Java is back to Automatic. Press Play to try again."); }
     },
     javaOptions: {
-      label: function () { return "Remove Java options"; },
+      label: function () { return t("Remove Java options"); },
       run: function (found, request) { return bridge.set_instance_java_options(request.version, request.variant, "", 0); },
-      done: function () { return "Java options removed. Press Play to try again."; }
+      done: function () { return t("Java options removed. Press Play to try again."); }
     },
     config: {
-      label: function () { return "Reset that file"; },
+      label: function () { return t("Reset that file"); },
       run: function () { return bridge.crash_reset_config(); },
       done: function (found, result) { return result.text; }
     }
@@ -2022,7 +2023,7 @@
     var work = fix.run(found, found.request);
     if (!work) return;
     work.then(function (result) {
-      if (!result || !result.ok) holdStatus((result && result.error) || "That did not work. Please try again.", "error");
+      if (!result || !result.ok) holdStatus((result && result.error) || t("That did not work. Please try again."), "error");
       else if (fix.done) holdStatus(fix.done(found, result), "ok");
     });
   });
@@ -2045,7 +2046,7 @@
   function setCopyLogsSaving(saving) {
     Array.prototype.forEach.call(copyLogButtons, function (button) {
       button.disabled = saving;
-      button.textContent = saving ? "Saving logs…" : COPY_LOGS_LABEL;
+      button.textContent = saving ? t("Saving logs…") : COPY_LOGS_LABEL;
     });
   }
 
@@ -2053,7 +2054,7 @@
   // describes the game that just stopped (app.py remembers that one).
   function copyLogs(version, variant) {
     if (!hasBridge()) {
-      holdStatus("Copying logs needs the app window, not a plain browser preview.", "error");
+      holdStatus(t("Copying logs needs the app window, not a plain browser preview."), "error");
       return;
     }
     bridge.copy_logs(version || null, variant || null, currentMemoryMb()).then(function (result) {
@@ -2063,7 +2064,7 @@
 
   function copyLogsForSelection() {
     if (!currentSelection) {
-      holdStatus("Pick a version first, then click Copy logs again.", "error");
+      holdStatus(t("Pick a version first, then click Copy logs again."), "error");
       return;
     }
     copyLogs(currentSelection.version, currentSelection.variant);
@@ -2308,9 +2309,9 @@
 
   function describeSkin(info, offline) {
     var parts = [];
-    if (info.hasSkin) parts.push(info.slim ? "Slim model" : "Classic model");
-    if (info.hasCape) parts.push("Cape");
-    if (offline) parts.push("Offline copy");
+    if (info.hasSkin) parts.push(info.slim ? t("Slim model") : t("Classic model"));
+    if (info.hasCape) parts.push(t("Cape"));
+    if (offline) parts.push(t("Offline copy"));
     skinsMeta.textContent = parts.join(" · ");
   }
 
@@ -2323,21 +2324,21 @@
     if (!currentSkin || !currentSkin.skin) {
       clearCanvas(skinFront);
       clearCanvas(skinBack);
-      skinsMeta.textContent = currentSkin && currentSkin.offline ? "Offline" : "Default skin";
+      skinsMeta.textContent = currentSkin && currentSkin.offline ? t("Offline") : t("Default skin");
       return;
     }
     renderSkin(currentSkin.skin, currentSkin.cape, currentSkin.variant).then(function (info) {
       describeSkin(info, currentSkin.offline);
     }, function () {
-      setSkinNote("That skin image could not be read.");
+      setSkinNote(t("That skin image could not be read."));
     });
   }
 
   function showPendingSkin() {
     renderSkin(pendingSkinUrl, currentSkin && currentSkin.cape, pendingModel).then(function (info) {
-      skinsMeta.textContent = "Preview · " + (info.slim ? "Slim model" : "Classic model") + " · not uploaded yet";
+      skinsMeta.textContent = (info.slim ? t("Preview · Slim model · not uploaded yet") : t("Preview · Classic model · not uploaded yet"));
     }, function () {
-      setSkinNote("That file could not be shown. Choose another one.");
+      setSkinNote(t("That file could not be shown. Choose another one."));
     });
   }
 
@@ -2356,7 +2357,7 @@
 
   function openSkinsPanel() {
     if (!accountUsername) {
-      holdStatus("Sign in first to see your skin.", "error");
+      holdStatus(t("Sign in first to see your skin."), "error");
       return;
     }
     measureDockClearance();
@@ -2368,7 +2369,7 @@
     skinsWho.textContent = accountUsername;
     clearPending();
     setSkinNote("");
-    skinsMeta.textContent = "Loading your skin…";
+    skinsMeta.textContent = t("Loading your skin…");
     clearCanvas(skinFront);
     clearCanvas(skinBack);
     currentSkin = null;
@@ -2448,7 +2449,7 @@
     },
     onUploaded: function () {
       clearPending();
-      skinsMeta.textContent = "Uploaded. Loading your new skin…";
+      skinsMeta.textContent = t("Uploaded. Loading your new skin…");
     },
     onUploadFailed: function (text) {
       setSkinNote(text);
@@ -2477,9 +2478,9 @@
     aboutBadge.hidden = false;
     aboutUpdate.hidden = false;
     aboutUpdate.removeAttribute("data-tone");
-    aboutUpdateText.textContent = "Version " + payload.version + " is available.";
+    aboutUpdateText.textContent = t("Version {version} is available.", {version: payload.version});
     // A release without a published checksum is never installed from here.
-    aboutUpdateLink.textContent = updateInstallable ? "Update now" : "View release";
+    aboutUpdateLink.textContent = updateInstallable ? t("Update now") : t("View release");
   }
 
   // Once an install has failed, the only offer left is the release page.
@@ -2490,7 +2491,7 @@
     aboutUpdate.hidden = false;
     aboutUpdate.setAttribute("data-tone", "error");
     aboutUpdateText.textContent = message;
-    aboutUpdateLink.textContent = "Download it from the release page";
+    aboutUpdateLink.textContent = t("Download it from the release page");
     holdStatus(message, "error");
     openAboutPanel();
   }
@@ -2502,12 +2503,12 @@
     if (aboutLoaded) return;
     aboutLoaded = true;
     if (!hasBridge()) {
-      aboutVersion.textContent = "Version unavailable in this preview";
+      aboutVersion.textContent = t("Version unavailable in this preview");
       return;
     }
     bridge.get_about_info().then(function (result) {
       if (result && result.ok) {
-        aboutVersion.textContent = "Version " + result.version;
+        aboutVersion.textContent = t("Version {version}", {version: result.version});
       }
     });
   }
@@ -2556,7 +2557,7 @@
     manualCheck = true;
     clearTimeout(checkTimer);
     aboutCheckButton.disabled = true;
-    aboutCheckButton.textContent = "Checking…";
+    aboutCheckButton.textContent = t("Checking…");
     window.dispatchEvent(new Event("maestro-checking"));
     function failed() { window.__maestro.update.onChecked({ok: false}); }
     if (!hasBridge()) return failed();
@@ -2577,8 +2578,8 @@
       if (manualCheck) {
         manualCheck = false;
         aboutCheckButton.disabled = false;
-        aboutCheckButton.textContent = !payload.ok ? "Check failed · try again" :
-          payload.available ? "Update available" : "You’re up to date";
+        aboutCheckButton.textContent = !payload.ok ? t("Check failed · try again") :
+          payload.available ? t("Update available") : t("You’re up to date");
         checkTimer = setTimeout(function () { aboutCheckButton.textContent = checkLabel; }, 4000);
       }
       window.dispatchEvent(new Event("maestro-release"));
@@ -2610,7 +2611,7 @@
   function showReport(payload) {
     reportTitle.textContent = payload.title || "";
     reportSummary.textContent = payload.summary || "";
-    reportBody.innerHTML = "";
+    reportBody.replaceChildren();
     (payload.sections || []).forEach(function (section) {
       var heading = document.createElement("div");
       heading.className = "report__heading";
@@ -2658,7 +2659,15 @@
   // a background thread in app.py and push results back here, the same
   // fire-and-forget-then-push shape list_versions()/install_variant() use.
 
-  var CONTENT_TYPE_LABELS = { mod: "mods", resourcepack: "resource packs", shader: "shaders" };
+  // Whole sentences, because other languages change the words around the type too.
+  function contentText() {
+    var version = {version: currentSelection ? currentSelection.version : ""};
+    return {
+      mod: { search: t("Search Modrinth for mods."), looking: t("Looking up mods for {version}...", version) },
+      resourcepack: { search: t("Search Modrinth for resource packs."), looking: t("Looking up resource packs for {version}...", version) },
+      shader: { search: t("Search Modrinth for shaders."), looking: t("Looking up shaders for {version}...", version) }
+    }[currentContentType];
+  }
 
   var contentToggle = document.getElementById("content-toggle");
   var contentPanel = document.getElementById("content-panel");
@@ -2685,8 +2694,8 @@
     contentVanillaNote.hidden = !(currentSelection && (currentSelection.variant === "vanilla" ||
       (isolated && isolated.loader === "vanilla")));
     contentVanillaNote.textContent = isolated
-      ? "This Vanilla instance can use resource packs. Choose an instance with a mod loader for mods and shaders."
-      : "Vanilla is selected. Mods and shaders install for Fabric and only load when you play Fabric or Optimized.";
+      ? t("This Vanilla instance can use resource packs. Choose an instance with a mod loader for mods and shaders.")
+      : t("Vanilla is selected. Mods and shaders install for Fabric and only load when you play Fabric or Optimized.");
   }
 
   // How much room the dock and the readout under it need, measured rather
@@ -2752,7 +2761,7 @@
     [""].concat(categories[currentContentType] || []).forEach(function (name) {
       var option = document.createElement("option");
       option.value = name;
-      option.textContent = name ? name.charAt(0).toUpperCase() + name.slice(1).replace(/-/g, " ") : "All categories";
+      option.textContent = name ? name.charAt(0).toUpperCase() + name.slice(1).replace(/-/g, " ") : t("All categories");
       categorySelect.appendChild(option);
     });
   }
@@ -2786,7 +2795,7 @@
       });
       clearResults();
       fillCategories();
-      showHint("Search Modrinth for " + CONTENT_TYPE_LABELS[currentContentType] + ".");
+      showHint(contentText().search);
     });
   });
 
@@ -2797,22 +2806,22 @@
   function doContentSearch() {
     var query = searchInput.value.trim();
     if (!currentSelection) {
-      showHint("Pick a version on the home screen first.");
+      showHint(t("Pick a version on the home screen first."));
       return;
     }
     if (!hasBridge()) {
-      showHint("Search needs the app window, not a plain browser preview.");
+      showHint(t("Search needs the app window, not a plain browser preview."));
       return;
     }
     clearResults();
     showHint(query
-      ? 'Searching Modrinth for "' + query + '" (' + currentContentType + ", " + currentSelection.version + ")..."
-      : "Looking up " + CONTENT_TYPE_LABELS[currentContentType] + " for " + currentSelection.version + "...");
+      ? t("Searching Modrinth for \"{query}\" (Minecraft {version})...", {query: query, version: currentSelection.version})
+      : contentText().looking);
     lastSearch = {
       query: query, type: currentContentType, version: currentSelection.version,
       sort: sortSelect.value, category: categorySelect.value, offset: 0, variant: currentSelection.variant
     };
-    runSearch(function (error) { showHint(error || "Search could not start."); });
+    runSearch(function (error) { showHint(error || t("Search could not start.")); });
   }
 
   function runSearch(refused) {
@@ -2824,15 +2833,15 @@
 
   function resetMore(text) {
     moreButton.disabled = false;
-    moreButton.textContent = text || "Load more";
+    moreButton.textContent = text || t("Load more");
   }
 
   moreButton.addEventListener("click", function () {
     if (!lastSearch || !hasBridge()) return;
     moreButton.disabled = true;
-    moreButton.textContent = "Loading...";
+    moreButton.textContent = t("Loading...");
     runSearch(function (error) {
-      resetMore("Try again");
+      resetMore(t("Try again"));
       if (error) holdStatus(error, "error");
     });
   });
@@ -2865,7 +2874,7 @@
     if (!button) return;
     if (button.getAttribute("data-state") !== "not-installed") return;
     if (!currentSelection) {
-      showHint("Pick a version on the home screen first.");
+      showHint(t("Pick a version on the home screen first."));
       return;
     }
     installContent(button.closest(".content-panel__result").getAttribute("data-project"), []);
@@ -2896,12 +2905,12 @@
     var button = row && row.querySelector(".content-panel__result-install");
     if (!button) return;
     button.setAttribute("data-state", "not-installed");
-    button.textContent = "Install";
+    button.textContent = t("Install");
   }
 
   function chooseContentFiles() {
     if (!currentSelection) {
-      showHint("Pick a version on the home screen first.");
+      showHint(t("Pick a version on the home screen first."));
       return;
     }
     if (!hasBridge()) {
@@ -2956,7 +2965,7 @@
       if (!offset) clearResults();
       lastSearch = search;
       if (!results.length && !offset) {
-        showHint("Nothing matched that search.");
+        showHint(t("Nothing matched that search."));
         return;
       }
       resultsHint.hidden = true;
@@ -2968,7 +2977,7 @@
         row.setAttribute("data-project", hit.slug || hit.projectId);
         row.querySelector(".content-panel__result-title").textContent = hit.title;
         row.querySelector(".content-panel__result-meta").textContent =
-          hit.author + " — " + hit.downloads.toLocaleString() + " downloads";
+          t("{author} — {downloads} downloads", {author: hit.author, downloads: hit.downloads.toLocaleString(window.MaestroText.locale)});
         row.querySelector(".content-panel__result-about").textContent = hit.description || "";
         resultsList.insertBefore(fragment, moreButton);
       });
@@ -2977,8 +2986,8 @@
       moreButton.hidden = !lastSearch || !results.length || offset + results.length >= (payload.total || 0);
     },
     onError: function (message) {
-      if (lastSearch && lastSearch.offset) resetMore("Try again");
-      else showHint("Search failed: " + message);
+      if (lastSearch && lastSearch.offset) resetMore(t("Try again"));
+      else showHint(t("Search failed: {message}", {message: message}));
     },
     onInstallProgress: function (payload) {
       var row = findResultRow(payload.project);
@@ -2990,7 +2999,7 @@
       var button = row && row.querySelector(".content-panel__result-install");
       if (button) {
         button.setAttribute("data-state", "installed");
-        button.textContent = "Installed";
+        button.textContent = t("Installed");
       }
     },
     // Nothing is downloaded yet: say what comes along and let them decide.
@@ -3005,19 +3014,19 @@
       text.className = "content-panel__needs-text";
       text.setAttribute("role", "status");
       text.textContent = [
-        payload.needs.length ? "Also needs: " + payload.needs.join(", ") + "." : "",
-        payload.enable.length ? "Turns on: " + payload.enable.join(", ") + "." : ""
+        payload.needs.length ? t("Also needs: {names}.", {names: payload.needs.join(", ")}) : "",
+        payload.enable.length ? t("Turns on: {names}.", {names: payload.enable.join(", ")}) : ""
       ].filter(Boolean).join(" ");
       var all = document.createElement("button");
       all.type = "button";
       all.className = "content-panel__result-install";
       all.setAttribute("data-state", "needs");
-      all.textContent = payload.needs.length ? "Install all " + (payload.needs.length + 1) : "Install";
+      all.textContent = payload.needs.length ? t("Install all {count}", {count: payload.needs.length + 1}) : t("Install");
       all.addEventListener("click", function () { installContent(payload.project, payload.accept); });
       var cancel = document.createElement("button");
       cancel.type = "button";
       cancel.className = "content-panel__needs-cancel";
-      cancel.textContent = "Cancel";
+      cancel.textContent = t("Cancel");
       cancel.addEventListener("click", function () {
         clearNeeds(row);
         row.querySelector(".content-panel__result-install").focus();
@@ -3049,7 +3058,7 @@
       contentDropzone.textContent = payload.status + " (" + payload.percent + "%)";
     },
     onImportComplete: function (payload) {
-      contentDropzone.textContent = "Drop jars and pack zips here";
+      contentDropzone.textContent = t("Drop jars and pack zips here");
       console.log("[content] " + payload.summary);
     }
   };
@@ -3068,8 +3077,8 @@
       var version = opts.version || (currentSelection && currentSelection.version) || "";
       var variant = opts.variant || (currentSelection && currentSelection.variant) || "";
       if (!version && !isPackVariant(variant)) {
-        holdStatus("Pick a version first.", "error");
-        return Promise.resolve({ ok: false, error: "Pick a version first." });
+        holdStatus(t("Pick a version first."), "error");
+        return Promise.resolve({ ok: false, error: t("Pick a version first.") });
       }
       return startPlay(version, variant, opts.join || null, false);
     },

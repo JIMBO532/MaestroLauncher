@@ -1,6 +1,7 @@
 /* The Screenshots tab of Instances and the full-size viewer. */
 (function () {
   "use strict";
+  var t = window.MaestroText.t;
   var ui = window.MaestroPanels;
   var h = ui.h;
   var target = null;
@@ -20,7 +21,7 @@
 
   function key(shot) { return shot.place + "/" + shot.name; }
   function when(seconds) {
-    return new Date(seconds * 1000).toLocaleString(undefined, {
+    return new Date(seconds * 1000).toLocaleString(window.MaestroText.locale, {
       month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"
     });
   }
@@ -30,7 +31,7 @@
     shots = [];
     total = 0;
     tiles = {};
-    target.body.replaceChildren(h("div", { class: "x-hint", text: "Looking for screenshots…" }));
+    target.body.replaceChildren(h("div", { class: "x-hint", text: t("Looking for screenshots…") }));
     load(0);
   }
 
@@ -42,7 +43,7 @@
 
   function tile(shot, index) {
     var button = h("button", { class: "g-tile", type: "button", title: [shot.name, when(shot.taken), shot.where].filter(Boolean).join(" · "),
-      "aria-label": "Screenshot from " + when(shot.taken), onclick: function () { show(index); } });
+      "aria-label": t("Screenshot from {when}", {when: when(shot.taken)}), onclick: function () { show(index); } });
     tiles[key(shot)] = button;
     if (shot.image !== undefined) picture(shot);
     return button;
@@ -51,7 +52,7 @@
   function picture(shot) {
     var button = tiles[key(shot)];
     if (!button) return;
-    button.replaceChildren(shot.image ? h("img", { src: shot.image, alt: "", draggable: "false" }) : h("span", { text: "Damaged" }));
+    button.replaceChildren(shot.image ? h("img", { src: shot.image, alt: "", draggable: "false" }) : h("span", { text: t("Damaged") }));
   }
 
   function render() {
@@ -59,13 +60,13 @@
     tiles = {};
     target.body.replaceChildren();
     if (!shots.length) {
-      target.body.append(h("div", { class: "x-empty", text: "No screenshots yet. Press F2 in the game to take one." }));
+      target.body.append(h("div", { class: "x-empty", text: t("No screenshots yet. Press F2 in the game to take one.") }));
       return;
     }
     target.body.append(h("div", { class: "g-grid" }, shots.map(tile)));
     if (shots.length < total) {
       target.body.append(h("button", { class: "x-button x-button--wide", id: "screenshots-more", type: "button",
-        text: "Show more (" + (total - shots.length) + ")", onclick: function (event) {
+        text: t("Show more ({total})", {total: total - shots.length}), onclick: function (event) {
           event.target.disabled = true;
           load(shots.length);
         } }));
@@ -78,7 +79,7 @@
     if (!shot) return close();
     at = index;
     armed = false;
-    remove.textContent = "Delete";
+    remove.textContent = t("Delete");
     note.textContent = "";
     title.textContent = [when(shot.taken), shot.where].filter(Boolean).join(" · ");
     previous.disabled = index === 0;
@@ -101,7 +102,7 @@
     ui.api().screenshot_do(action, shot.place, shot.name).then(function (result) {
       if (at !== index || shots[index] !== shot) return;
       if (!result || !result.ok) {
-        note.textContent = (result && result.error) || "That did not work. Try again.";
+        note.textContent = (result && result.error) || t("That did not work. Try again.");
         return;
       }
       done(result);
@@ -133,12 +134,12 @@
   document.getElementById("viewer-close").addEventListener("click", close);
   document.getElementById("viewer-folder").addEventListener("click", function () { act("folder", function () {}); });
   document.getElementById("viewer-copy").addEventListener("click", function () {
-    act("copy", function () { note.textContent = "Copied. Paste it with Ctrl+V."; });
+    act("copy", function () { note.textContent = t("Copied. Paste it with Ctrl+V."); });
   });
   remove.addEventListener("click", function () {
     if (!armed) {
       armed = true;
-      remove.textContent = "Press again to delete";
+      remove.textContent = t("Press again to delete");
       return;
     }
     act("delete", function () {
@@ -148,7 +149,7 @@
       render();
       if (shots.length) show(Math.min(index, shots.length - 1));
       else close();
-      note.textContent = "Moved to the Recycle Bin.";
+      note.textContent = t("Moved to the Recycle Bin.");
     });
   });
 

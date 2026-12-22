@@ -1,13 +1,14 @@
 /* Settings > Game: the switches Python keeps (gui_web/api_options.py). */
 (function () {
   "use strict";
+  var t = window.MaestroText.t;
   var ui = window.MaestroPanels;
   var h = ui.h;
   var view = document.getElementById("options-view");
   var ROWS = [
-    ["tray", "Keep running when I close the window", "Friends can still see you and invite you. The launcher waits beside the clock; right-click its icon to quit."],
-    ["snapshots", "Show snapshots", "Minecraft's test versions, in the version list beside Play. They can break worlds, so back up first."],
-    ["discord", "Show my game in Discord", "Friends on Discord see the Minecraft version you play. Never the server or world."]
+    ["tray", t("Keep running when I close the window"), t("Friends can still see you and invite you. The launcher waits beside the clock; right-click its icon to quit.")],
+    ["snapshots", t("Show snapshots"), t("Minecraft's test versions, in the version list beside Play. They can break worlds, so back up first.")],
+    ["discord", t("Show my game in Discord"), t("Friends on Discord see the Minecraft version you play. Never the server or world.")]
   ];
 
   function render(options) {
@@ -21,9 +22,35 @@
     });
   }
 
+  // The list comes from the files in web/i18n, so a new language needs no new code.
+  var language = {
+    load: function () {
+      ui.api().language_get().then(function (result) {
+        if (!result || !result.ok) return;
+        var picker = h("select", { class: "x-select", id: "option-language" }, result.languages.map(function (entry) {
+          return h("option", { value: entry.code, text: entry.name, lang: entry.code, selected: entry.code === result.language });
+        }));
+        picker.addEventListener("change", function () {
+          var code = picker.value;
+          picker.disabled = true;
+          ui.api().language_set(code).then(function (answer) {
+            picker.disabled = false;
+            if (answer && answer.ok) return answer.now ? window.MaestroText.use(code) : window.Maestro.showResult(answer.message);
+            picker.value = result.language;
+            window.Maestro.showError((answer && answer.error) || t("Could not change that. Try again."));
+          });
+        });
+        // "Language" stays beside the translation, for whoever cannot read this one.
+        var label = t("Language");
+        document.getElementById("language-view").replaceChildren(h("label", { class: "settings-panel__row options-language" },
+          [h("span", { text: label === "Language" ? label : label + " / Language" }), picker]));
+      });
+    }
+  };
+
   function set(name, on) {
     ui.api().options_set(name, on).then(function (result) {
-      if (!result || !result.ok) return window.Maestro.showError((result && result.error) || "Could not change that. Try again.");
+      if (!result || !result.ok) return window.Maestro.showError((result && result.error) || t("Could not change that. Try again."));
       render(result.options);
       document.getElementById("option-" + name).focus();
       window.dispatchEvent(new CustomEvent("maestro-option", { detail: { name: name, on: on } }));
@@ -32,6 +59,7 @@
 
   function load() {
     if (!ui.api()) return;
+    language.load();
     ui.api().options_get().then(function (result) { if (result && result.ok) render(result.options); });
   }
 

@@ -4,6 +4,7 @@
    in the browser, and the launcher's own page never goes anywhere. */
 (function () {
   "use strict";
+  var t = window.MaestroText.t;
 
   var panel = document.getElementById("content-panel");
   var view = document.getElementById("content-details");
@@ -63,7 +64,7 @@
   function start(title) {
     view.textContent = "";
     var bar = make("div", "content-details__bar");
-    var back = make("button", "content-details__back", "← Back to results");
+    var back = make("button", "content-details__back", t("← Back to results"));
     back.type = "button";
     back.addEventListener("click", function (event) {
       event.stopPropagation();
@@ -100,7 +101,7 @@
     open: function (project, title, version, actions) {
       open = { project: project, actions: actions, version: version };
       start(title);
-      view.appendChild(make("p", "content-details__facts", "Loading…"));
+      view.appendChild(make("p", "content-details__facts", t("Loading…")));
       results.hidden = true;
       view.hidden = false;
       view.scrollTop = 0;
@@ -112,14 +113,14 @@
     },
     onError: function (payload) {
       if (!open || open.project !== payload.project) return;
-      view.lastChild.textContent = payload.error || "This page could not be loaded.";
+      view.lastChild.textContent = payload.error || t("This page could not be loaded.");
     },
     onLoaded: function (payload) {
       if (!open || open.project !== payload.project) return;
       var actions = open.actions;
       var bar = start(payload.title);
       if (payload.version) {
-        var install = make("button", "content-panel__result-install", "Install");
+        var install = make("button", "content-panel__result-install", t("Install"));
         install.type = "button";
         install.addEventListener("click", function (event) {
           event.stopPropagation();
@@ -130,15 +131,15 @@
       }
       view.appendChild(make("p", "", payload.description));
       view.appendChild(payload.version
-        ? facts([["Version", payload.version.number], ["from", payload.version.date], ["", payload.version.type === "release" ? "" : payload.version.type]])
+        ? facts([[t("Version"), payload.version.number], ["from", payload.version.date], ["", payload.version.type === "release" ? "" : payload.version.type]])
         : make("p", "content-details__facts", 
-            (payload.onlyBetas ? "Only beta versions for Minecraft " : "No version for Minecraft ") + open.version + " yet."));
+            (payload.onlyBetas ? t("Only beta versions for Minecraft {version} yet.", {version: open.version}) : t("No version for Minecraft {version} yet.", {version: open.version}))));
       view.appendChild(facts([
-        ["Downloads", payload.downloads.toLocaleString()], ["Followers", payload.followers.toLocaleString()],
-        ["Updated", payload.updated], ["License", payload.license], ["", payload.side]
+        [t("Downloads"), payload.downloads.toLocaleString(window.MaestroText.locale)], [t("Followers"), payload.followers.toLocaleString(window.MaestroText.locale)],
+        [t("Updated"), payload.updated], [t("License"), payload.license], ["", payload.side]
       ]));
-      if (payload.needs.length) view.appendChild(facts([["Also needs", payload.needs.join(", ")]]));
-      if (payload.optional.length) view.appendChild(facts([["Works well with", payload.optional.join(", ")]]));
+      if (payload.needs.length) view.appendChild(facts([[t("Also needs"), payload.needs.join(", ")]]));
+      if (payload.optional.length) view.appendChild(facts([[t("Works well with"), payload.optional.join(", ")]]));
       var links = make("div", "content-details__links");
       payload.links.forEach(function (entry) { links.appendChild(link(entry.label, entry.url)); });
       view.appendChild(links);

@@ -13,6 +13,8 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -24,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core import friends, idle, launch, servers  # noqa: E402
+from core import connections, friends, idle, launch, servers  # noqa: E402
 from core.friends import Activity, Friend, FriendsError, FriendsService, FriendsUnavailable  # noqa: E402
 
 _passed = 0
@@ -343,6 +345,106 @@ def test_leaving(folder: Path) -> None:
     world = follow("[Server thread/INFO]: Starting integrated minecraft server version 1.21.1",
                    "[Render thread/WARN]: Client disconnected with reason: Quitting")
     check("only a server can be left that way", world.kind == "singleplayer")
+
+
+def test_connection(folder: Path) -> None:
+    """Pressing Disconnect logs nothing on any version, so the connection says it."""
+    print("\nLeaving a server without a word in the log\n")
+    serial = iter(range(1000))
+    web, chat = (50001, "198.51.100.9", 443), (50002, "198.51.100.8", 8080)
+    game = (50003, "203.0.113.5", 25565)
+
+    class Game:
+        def __init__(self, *open_now: tuple, join: "tuple[str, int] | None" = None) -> None:
+            self.path = folder / f"conn-{next(serial)}.log"
+            self.path.write_text("", encoding="utf-8")
+            self.now, self.open = 0.0, frozenset(open_now)
+            self.log = friends.LogFollower(self.path, join, lambda: self.open, lambda: self.now)
+            self.log.poll()
+
+        def step(self, *open_now: tuple, line: str = "", after: float = 2.0) -> "Game":
+            self.now += after
+            self.open = None if open_now == (None,) else frozenset(open_now)
+            if line:
+                with self.path.open("a", encoding="utf-8") as handle:
+                    handle.write(f"[12:00:00] [Render thread/INFO]: {line}\n")
+            self.log.poll()
+            return self
+
+        @property
+        def on(self) -> "str | None":
+            return self.log.server[0] if self.log.server else None
+
+    joining = "Connecting to a.example.net, 25565"
+    here = Game(web).step(web, line=joining).step(web, game)
+    check("connected means still there", here.on == "a.example.net" and here.log.kind == "multiplayer")
+    here.step(game)
+    check("other connections closing changes nothing", here.on == "a.example.net")
+    here.step(web)
+    check("the connection closing means they left", here.on is None and here.log.kind == "playing")
+    here.step(web, line="Connecting to b.example.net, 25565").step(web, (50010, "203.0.113.6", 25565))
+    check("joining again is seen", here.on == "b.example.net")
+    here.step(web, (50011, "203.0.113.6", 25565))
+    check("pinging the same server from the list is not being on it", here.on is None)
+
+    srv = Game(web, chat).step(web, chat, line=joining).step(web, chat, (50004, "203.0.113.7", 30123))
+    check("a server behind another port (SRV) is found", srv.on == "a.example.net")
+    srv.step(web, chat)
+    check("and leaving it is seen, whatever else is open", srv.on is None)
+
+    late = Game(web).step(web, line=joining).step(web, chat).step(web, chat, game)
+    check("something else connecting first is not taken for the server", late.step(web, game).on == "a.example.net"
+          and late.step(web).on is None)
+    pinged = Game(web).step(web, line=joining).step(web, (50004, "203.0.113.7", 30123))
+    pinged.step(web, (50004, "203.0.113.7", 30123), (50012, "203.0.113.8", 25565), after=600)
+    check("nor is something that connects much later", pinged.step(web, (50004, "203.0.113.7", 30123)).on == "a.example.net")
+
+    blind = Game(web).step(None, line=joining).step(None, after=600)
+    check("not being able to look changes nothing", blind.on == "a.example.net")
+    unseen = Game().step(line=joining).step(after=600)
+    check("a process that never connects to anything says nothing", unseen.on == "a.example.net")
+    kicked = Game(web).step(web, line=joining).step(after=20)
+    check("a slow connection gets its time", kicked.on == "a.example.net")
+    kicked.step(after=60)
+    check("a join that never got anywhere is given up", kicked.on is None)
+    unsure = Game(chat).step(chat, line=joining).step(chat, (50005, "203.0.113.7", 443)).step(chat, (50005, "203.0.113.7", 443), after=600)
+    check("a server on a web port is not given up", unsure.on == "a.example.net")
+    loading = Game(web, join=("a.example.net", 25565)).step(web, after=300)
+    check("a launcher Join waits for the game to load", loading.on == "a.example.net")
+    world = Game(web).step(web, line="Starting integrated minecraft server version 1.8.9").step(after=600)
+    check("a world is not touched", world.log.server is None)
+
+    print("\nA real process's connections\n")
+    for host, family in (("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)):
+        if family == socket.AF_INET6 and not socket.has_ipv6:
+            continue
+        with socket.create_server((host, 0), family=family) as listener:
+            port = listener.getsockname()[1]
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import socket,sys\ns=socket.create_connection((sys.argv[1], int(sys.argv[2])))\n"
+                 "print('up', flush=True)\nsys.stdin.readline()\ns.close()\nprint('down', flush=True)\nsys.stdin.readline()",
+                 host, str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                accepted, _ = listener.accept()
+                child.stdout.readline()
+                seen = connections.established(child.pid)
+                check(f"{host}: an open connection is listed with its address and port", seen is not None
+                      and [(c[1], c[2]) for c in seen] == [(host, port)], repr(seen))
+                child.stdin.write("\n")
+                child.stdin.flush()
+                child.stdout.readline()
+                check(f"{host}: a closed one is gone", connections.established(child.pid) == frozenset())
+                accepted.close()
+            finally:
+                child.communicate("\n", timeout=10)
+    check("no such process has none", connections.established(0xFFFFFFF0) == frozenset())
+    real = connections._tables
+    try:
+        for broken in (OSError("no"), AttributeError("no")):
+            connections._tables = lambda _error=broken: (_ for _ in ()).throw(_error)
+            check(f"{type(broken).__name__} while looking means unknown", connections.established(1) is None)
+    finally:
+        connections._tables = real
 
 
 def test_matching() -> None:
@@ -794,6 +896,7 @@ def main() -> int:
             (root / part).mkdir()
         test_log(root / "log")
         test_leaving(root / "log")
+        test_connection(root / "log")
         test_store(root / "store")
         for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"),
                            (test_invites, "invites"), (test_switching, "switch")):

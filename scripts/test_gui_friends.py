@@ -148,6 +148,14 @@ def test_activity(tmp: Path) -> None:
     check("a running game is shown", api._friends_activity("u1") == Activity("playing", "1.21.4", "optimized"))
     log.write_text("[12:51:51] [Render thread/INFO]: Connecting to play.example.net, 25565\n", encoding="utf-8")
     check("a server joined from inside the game is found", api._friends_activity("u1").host == "play.example.net")
+    real, api_friends.connections.established = api_friends.connections.established, lambda pid: open_now if pid == game.pid else None
+    try:
+        open_now = frozenset({(50001, "203.0.113.5", 25565)})
+        check("still connected is still there", api._friends_activity("u1").host == "play.example.net")
+        open_now = frozenset()
+        check("leaving the server from its menu is noticed", api._friends_activity("u1").kind == "playing")
+    finally:
+        api_friends.connections.established = real
     check("a game started by another account is not shown", api._friends_activity("u2") == Activity())
     game.running = False
     check("closing the game is back to the launcher", api._friends_activity("u1") == Activity())

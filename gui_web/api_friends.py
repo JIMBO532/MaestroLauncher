@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from core import instances, launch
+from core import connections, instances, launch
 from core.friends import (
     MULTIPLAYER,
     Activity,
@@ -49,7 +49,7 @@ class _Launched:
     ) -> None:
         self.game, self.uuid = game, uuid
         self.version, self.loader, self.pack = version, loader, pack
-        self.log = LogFollower(game.log_path, join)
+        self.log = LogFollower(game.log_path, join, lambda: connections.established(game.pid))
 
 
 class FriendsApi:

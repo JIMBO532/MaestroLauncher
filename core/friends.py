@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 import requests
 
 from core import __version__, accounts, auth, idle
+from core.connections import Connection
 from core.servers import DEFAULT_PORT, ServerError, format_address, parse_address
 
 LOG = logging.getLogger("maestro")
@@ -316,17 +317,26 @@ _SERVER_LOST_RE = re.compile(
 )
 _QUITTING_RE = re.compile(_LOG_PREFIX + r"Stopping!")
 _LOG_CHUNK = 1024 * 1024
+# Minecraft gives up connecting after 30 seconds.
+CONNECT_SECONDS = 45.0
+_WEB_PORTS = (80, 443)
 
 
 class LogFollower:
     """Reads a running game's log as it grows and says where the player is.
 
-    The game logs joining a server and opening or closing a world. It does not
-    reliably log *leaving* a server, so a server stays current until the player
-    goes somewhere else or closes the game.
+    The game logs joining a server and opening or closing a world, but not
+    *leaving* a server from its menu. ``connections`` fills that gap: it returns
+    the game's open connections (see ``core.connections``), and a server whose
+    connection closed is over. When it cannot tell, a server stays current until
+    the player goes somewhere else or closes the game.
     """
 
-    def __init__(self, path: Path | str, join: Optional[tuple[str, int]] = None) -> None:
+    def __init__(
+        self, path: Path | str, join: Optional[tuple[str, int]] = None,
+        connections: Callable[[], Optional[frozenset[Connection]]] = lambda: None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._path = Path(path)
         self._offset = 0
         self._partial = b""
@@ -334,11 +344,48 @@ class LogFollower:
         self._lock = threading.Lock()
         self.kind = MULTIPLAYER if join else PLAYING
         self.server: Optional[tuple[str, int]] = join
+        self._connections, self._clock = connections, clock
+        self._joined_at: Optional[float] = None  # When a join was last read in the log.
+        self._port = 0
+        self._open: frozenset[Connection] = frozenset()
+        self._ignored: frozenset[Connection] = frozenset()  # Open before that join.
+        self._held: frozenset[Connection] = frozenset()  # The server's, as far as known.
+        self._online = False
 
     def poll(self) -> None:
         """Read whatever is new. A missing or locked log changes nothing."""
+        with self._lock:
+            # Looked at before the log is read, so a join found below is newer.
+            now_open = self._connections()
+            joined_at = self._joined_at
+            self._read()
+            if now_open is None:
+                return
+            if self._joined_at == joined_at:
+                self._check_connection(now_open)
+            self._open = now_open
+
+    def _check_connection(self, now_open: frozenset[Connection]) -> None:
+        self._online = self._online or bool(now_open)
+        if self.kind != MULTIPLAYER or self._joined_at is None:
+            return
+        if self._held and not self._held & now_open:
+            self.kind, self.server = PLAYING, None
+            return
+        new = now_open - self._ignored
+        waited = self._clock() - self._joined_at > CONNECT_SECONDS
+        if self._held and waited:
+            self._held &= now_open
+            return
+        # A server can really be on another port than the one that was typed.
+        exact = frozenset(c for c in new if c[2] == self._port)
+        self._held = self._held & exact or exact or frozenset(c for c in new if c[2] not in _WEB_PORTS)
+        if waited and self._online and not new:
+            self.kind, self.server = PLAYING, None
+
+    def _read(self) -> None:
         try:
-            with self._lock, self._path.open("rb") as handle:
+            with self._path.open("rb") as handle:
                 handle.seek(self._offset)
                 while chunk := handle.read(_LOG_CHUNK):
                     self._offset += len(chunk)
@@ -354,6 +401,8 @@ class LogFollower:
         connecting = _CONNECTING_RE.fullmatch(line)
         if connecting:
             self.kind = MULTIPLAYER
+            self._joined_at, self._port = self._clock(), int(connecting.group(2))
+            self._ignored, self._held = self._open, frozenset()
             try:
                 self.server = parse_address(connecting.group(1))[0], int(connecting.group(2))
             except ServerError:

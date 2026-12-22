@@ -85,7 +85,8 @@
     }
     title.textContent = snapshot.name + " · " + snapshot.loader + " · " + snapshot.version;
     title.title = title.textContent;
-    if (editing) renderForm();
+    if (view === "pack") renderPackUpdate();
+    else if (editing) renderForm();
     else if (view === "launch") renderLaunch();
     else if (view === "packs") renderPacks();
     else if (view === "recent") renderRecent();
@@ -140,6 +141,10 @@
       field("Selected beside Play", picker),
       hint(snapshot.shared ? "Built-in versions share worlds, resource packs and shaders."
                            : "Worlds, mods, packs and game options stay in this folder."),
+      snapshot.modpack ? h("div", { class: "i-block" }, [
+        h("div", { class: "x-label", text: "Modpack version " + (snapshot.modpack.version || "unknown") }),
+        row([button("instance-pack-update", "Update modpack", function () { edit("pack"); })])
+      ]) : "",
       row([button("instance-duplicate", "Duplicate", function () { edit("duplicate"); }), rename,
            button("instance-export", "Export", function () { edit("export"); }),
            button("instance-open", "Open folder", function () { openFolder("instance"); })]),
@@ -195,6 +200,56 @@
     if (!exporting) { input.focus(); input.select(); }
   }
 
+  function renderPackUpdate() {
+    var bridge = ui.api();
+    var picker = select("instance-pack-version", [["", "Looking for newer versions…"]], "");
+    var update = button("instance-pack-save", "Update", function () { run(picker.value); }, true);
+    var file = button("instance-pack-file", "Update from file…", function () { run(""); });
+    var cancel = button("instance-cancel", "Cancel", function () {
+      if (pending) bridge.packs_cancel();
+      else show("manage");
+    });
+    picker.disabled = update.disabled = true;
+    picker.hidden = !snapshot.modpack.online;
+    update.hidden = picker.hidden;
+    body.append(h("div", { class: "i-form" }, [
+      h("div", { class: "i-heading", text: "Update modpack" }),
+      hint("Installed: " + (snapshot.modpack.version || "unknown version")),
+      picker,
+      hint("Your worlds, the mods you added and the settings you changed stay. Everything is downloaded first; "
+         + "if anything goes wrong the modpack stays as it is. A world opened in a newer Minecraft can't go back, "
+         + "so make a backup first if the version changes."),
+      row([cancel, file, update])
+    ]));
+    if (snapshot.modpack.online) {
+      bridge.pack_versions(snapshot.version, snapshot.variant).then(function (result) {
+        if (result && !result.ok) window.__maestro.instances.onPackVersions({ variant: snapshot.variant, versions: [], error: result.error });
+      });
+    }
+
+    async function run(id) {
+      if (pending) return;
+      if (m.isBusy()) return fail("Wait for the current job to finish first.");
+      var job = {};
+      pending = job;
+      update.disabled = file.disabled = picker.disabled = true;
+      message("Updating…");
+      var result = await bridge.pack_update(snapshot.version, snapshot.variant, id);
+      if (pending !== job || (result && result.ok)) return;
+      pending = null;
+      packReady();
+      if (result && result.cancelled) message("");
+      else fail(result && result.error);
+    }
+  }
+
+  function packReady() {
+    var picker = document.getElementById("instance-pack-version");
+    if (!picker) return;
+    picker.disabled = document.getElementById("instance-pack-save").disabled = !picker.value;
+    document.getElementById("instance-pack-file").disabled = false;
+  }
+
   async function submit(action, name, version, loader) {
     if (!snapshot || pending) return;
     if (m.isBusy()) return fail("Wait for the current job to finish first.");
@@ -221,6 +276,17 @@
   }
 
   window.__maestro.instances = {
+    onPackVersions: function (result) {
+      var picker = document.getElementById("instance-pack-version");
+      if (!picker || pending || !snapshot || result.variant !== snapshot.variant) return;
+      var choices = result.versions.map(function (item) { return h("option", { value: item.id, text: item.label }); });
+      if (!choices.length) {
+        choices = [h("option", { value: "", text: result.error ? "Could not look for updates" : "This is the newest version" })];
+      }
+      picker.replaceChildren.apply(picker, choices);
+      packReady();
+      if (result.error) fail(result.error);
+    },
     onComplete: function (result) {
       pending = null;
       var directory = m.instanceChoices().directory;
@@ -228,11 +294,15 @@
       if (!result.ok) {
         var submitter = document.getElementById(result.action === "backup" ? "instance-backup" : "instance-save");
         if (submitter) submitter.disabled = false;
+        packReady();
         fail(result.error);
         return;
       }
       view = "manage";
-      if (result.entry) m.selectInstance(result.entry, true);
+      if (result.entry) {
+        m.selectInstance(result.entry, true);
+        if (result.action === "pack" && !panel.hidden) load(result.message);
+      }
       else if (!panel.hidden) load(result.message);
     }
   };

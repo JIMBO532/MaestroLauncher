@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sys
@@ -15,7 +16,7 @@ import threading
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -35,7 +36,7 @@ def bin_it(path: Path) -> bool:
     return True
 
 
-class PackUpdates(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory(prefix="maestro-packs-")
         self.addCleanup(temp.cleanup)
@@ -122,6 +123,12 @@ class PackUpdates(unittest.TestCase):
     def update(self, path: Path = None, **options) -> packupdate.Report:
         return packupdate.update_pack(mrpack.read_pack_instance(self.folder), path or self.two, self.game, **options)
 
+    def version(self, number: str, day: int) -> mrpack.PackVersion:
+        return mrpack.PackVersion("P", f"v{number}", f"{number}.0", "", "release", False, f"2026-01-{day:02d}T00:00:00Z", ("1.21.1",),
+                                  ("fabric",), f"{number}.mrpack", "https://cdn.modrinth.com/x", "", "", 0)
+
+
+class PackUpdates(Base):
     def test_what_is_the_packs_moves_on_and_what_is_yours_stays(self) -> None:
         self.play()
         report = self.update(version_id="v2")
@@ -219,10 +226,6 @@ class PackUpdates(unittest.TestCase):
         info = json.loads((self.folder / mrpack.PACK_INFO_NAME).read_text())
         (self.folder / mrpack.PACK_INFO_NAME).write_text(json.dumps({**info, "project_id": "P", "version_id": "v1"}))
 
-    def version(self, number: str, day: int) -> mrpack.PackVersion:
-        return mrpack.PackVersion("P", f"v{number}", f"{number}.0", "", "release", False, f"2026-01-{day:02d}T00:00:00Z", ("1.21.1",),
-                                  ("fabric",), f"{number}.mrpack", "https://cdn.modrinth.com/x", "", "", 0)
-
     def test_a_pack_from_before_there_was_a_record(self) -> None:
         self.play()
         self.older()
@@ -258,6 +261,61 @@ class PackUpdates(unittest.TestCase):
             with self.assertRaises(mrpack.PackError):
                 self.update()
         self.assertEqual(outside.read_bytes(), b"safe")
+
+
+class FromTheLauncher(Base):
+    """The same through the launcher's own calls. Only IDs cross from the page."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        logging.getLogger("maestro").addHandler(logging.NullHandler())  # Never the user's launcher log.
+        self.enterContext(patch.dict(os.environ, APPDATA=str(self.root), LOCALAPPDATA=str(self.root)))
+        from gui_web import app
+        self.api = app.Api()
+        self.api._directory = self.game
+        self.api._push = Mock()
+        self.api._spawn = lambda name, fn, *args: fn(*args) or {"ok": True}
+        self.variant = "pack:" + self.folder.name
+        self.at = "1.21.1", self.variant
+
+    def pushed(self, event: str) -> dict:
+        return [call.args[2] for call in self.api._push.call_args_list if call.args[1] == event][-1]
+
+    def test_from_modrinth(self) -> None:
+        self.assertEqual(self.api.get_instance_info(*self.at)["modpack"], {"version": "1.0", "online": False})
+        self.api.pack_versions(*self.at)
+        self.assertIn("Update from file", self.pushed("onPackVersions")["error"])
+        info = self.folder / mrpack.PACK_INFO_NAME
+        info.write_text(json.dumps({**json.loads(info.read_text()), "project_id": "P", "version_id": "v1"}))
+        self.assertFalse(self.api.pack_update(*self.at, "v2")["ok"], "nothing was listed yet")
+        with patch.object(mrpack, "list_pack_versions", return_value=[self.version("2", 2), self.version("1", 1)]):
+            self.api.pack_versions(*self.at)
+        self.assertEqual([item["id"] for item in self.pushed("onPackVersions")["versions"]], ["v2"])
+        self.write("options.txt", b"mine")
+        with patch.object(mrpack, "download_pack_version", return_value=self.two):
+            self.assertTrue(self.api.pack_update(*self.at, "v2")["ok"])
+        done = self.pushed("onComplete")
+        self.assertEqual((done["ok"], done["entry"]["version"], done["entry"]["variant"]), (True, "1.21.4", self.variant))
+        self.assertIn("now version 2.0. Kept 1 settings file you had changed.", done["message"])
+        self.assertFalse(self.api._busy)
+        self.assertFalse(self.api.pack_update(*self.at, "v2")["ok"], "the pack is not on 1.21.1 any more")
+
+    def test_from_a_file_and_refusals(self) -> None:
+        with patch.object(self.api, "packs_pick_file", return_value={"ok": False, "cancelled": True}):
+            self.assertTrue(self.api.pack_update(*self.at)["cancelled"])
+        before = self.state()
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api._running_instance = self.folder
+        with patch.object(self.api, "packs_pick_file", return_value={"ok": True, "path": str(self.two)}):
+            self.api.pack_update(*self.at)
+            self.assertIn("Close Minecraft first", self.pushed("onComplete")["error"])
+            self.assertEqual(self.state(), before)
+            self.api._game = None
+            self.api.pack_update(*self.at)
+        self.assertTrue(self.pushed("onComplete")["ok"])
+        self.assertIn("sodium-2.jar", self.mods())
+        self.assertFalse(self.api.pack_versions("1.21.1", "fabric")["ok"])
 
 
 if __name__ == "__main__":

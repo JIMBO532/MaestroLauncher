@@ -2985,7 +2985,7 @@
       };
     },
     selectInstance: function (entry, updated) {
-      if (updated && entry.variant.indexOf("instance:") === 0) {
+      if (updated && VARIANTS.indexOf(entry.variant) === -1) {
         packsData = [entry].concat(packsData.filter(function (row) { return row.variant !== entry.variant; }));
         renderVersions();
         applyFilter();

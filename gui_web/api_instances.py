@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import tempfile
+import threading
 from pathlib import Path
 from typing import Optional
 
 import webview
 
-from core import backups, installer, instances, preflight, profiles
+from core import backups, installer, instances, mrpack, packupdate, preflight, profiles
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -79,12 +81,14 @@ class InstanceApi:
             settings = profiles.settings(data, directory, version, variant)
             packs = {group: instances.packs(source, group) for group in instances.PACK_TYPES}
             recent = profiles.recent(data, directory)
+            pack = self._find_pack(variant, directory) if self._x_app()._is_pack(variant) else None
             if generation != self._folder_snapshot()[1]:
                 return {"ok": False, "error": "The game folder changed. Open Instances again."}
             return {
                 "ok": True, "name": source.name, "version": version, "variant": variant,
                 "named": instances.is_named(variant), "shared": source.shared, "loader": source.loader,
                 "settings": settings, "packs": packs, "recent": recent,
+                "modpack": {"version": pack.pack_version, "online": bool(pack.project_id)} if pack else None,
                 "running": self._shared_data_running(directory) if source.shared else self._instance_running(source.folder),
             }
         except (InstanceError, LaunchError) as exc:
@@ -158,6 +162,94 @@ class InstanceApi:
             raise InstanceError("There are no worlds to back up here yet. Pick another instance.")
         self._show_instance_file(saved[-1])
         return {"ok": True, "message": "Worlds backed up and verified in maestro-backups."}
+
+    # -- updating an imported modpack ---------------------------------------------
+
+    def _pack_to_update(self, version: str, variant: str) -> mrpack.PackInstance:
+        if not self._x_app()._is_pack(variant):
+            raise InstanceError("Select a modpack beside Play first.")
+        directory = self._x_game_dir()
+        self._instance_source(directory, version, variant)  # still the same pack and version
+        return self._find_pack(variant, directory)
+
+    def pack_versions(self, version: str, variant: str) -> dict:
+        """Ask Modrinth for newer versions of this pack. They arrive as instances.onPackVersions."""
+        try:
+            pack = self._pack_to_update(version, variant)
+        except (InstanceError, LaunchError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return self._spawn("maestro-pack-versions", self._pack_versions_worker, pack, variant)
+
+    def _pack_versions_worker(self, pack: mrpack.PackInstance, variant: str) -> None:
+        try:
+            versions = packupdate.newer_versions(pack)
+        except Exception as exc:  # noqa: BLE001 -- PackError says it in plain words
+            if not isinstance(exc, mrpack.PackError):
+                LOG.exception("Looking for modpack updates failed")
+                exc = mrpack.PackError("Could not look for updates. Try again in a moment.")
+            self._push("instances", "onPackVersions", {"variant": variant, "versions": [], "error": str(exc)})
+            return
+        self._pack_choices = {item.version_id: item for item in versions}
+        self._push("instances", "onPackVersions", {"variant": variant, "versions": [{
+            "id": item.version_id,
+            "label": f"{item.version_number} · Minecraft {', '.join(item.game_versions[:3])}"
+                     + ("" if item.version_type == "release" else f" · {item.version_type}"),
+        } for item in versions]})
+
+    def pack_update(self, version: str, variant: str, version_id: str = "") -> dict:
+        """Update the pack to one of the versions just listed, or with no ID to a file picked here."""
+        try:
+            pack = self._pack_to_update(version, variant)
+        except (InstanceError, LaunchError) as exc:
+            return {"ok": False, "error": str(exc)}
+        wanted = getattr(self, "_pack_choices", {}).get(version_id) if version_id else None
+        file: Optional[Path] = None
+        if version_id and (wanted is None or wanted.project_id != pack.project_id):
+            return {"ok": False, "error": "Look for updates again, then press Update."}
+        if not version_id:
+            picked = self.packs_pick_file()
+            if not picked.get("ok"):
+                return picked
+            file = Path(picked["path"])
+        if not self._claim():
+            return {"ok": False, "error": BUSY_MESSAGE}
+        self._x_pack_cancel = cancel = threading.Event()
+        return self._start_job("maestro-pack-update", self._pack_update_worker, pack, variant, wanted, file, cancel,
+                               finish=self._x_finish_pack)
+
+    def _pack_update_worker(
+        self, pack: mrpack.PackInstance, variant: str, wanted: Optional[mrpack.PackVersion], file: Optional[Path],
+        cancel: threading.Event,
+    ) -> None:
+        directory = self._x_game_dir()
+        try:
+            if self._instance_running(pack.directory):
+                raise InstanceError("Close Minecraft first, then update the modpack.")
+            self._status(f"Updating {pack.name}…")
+            progress = self._reporter()
+            with tempfile.TemporaryDirectory(prefix="maestro-pack-", ignore_cleanup_errors=True) as work:
+                if wanted:
+                    file = mrpack.download_pack_version(wanted, work, on_progress=progress, cancel_event=cancel)
+                report = packupdate.update_pack(
+                    pack, file, directory, on_progress=progress, cancel_event=cancel,
+                    version_id=wanted.version_id if wanted else None,
+                )
+        except mrpack.PackCancelled:
+            result = {"ok": False, "error": "Update cancelled. The modpack is as it was."}
+        except (InstanceError, mrpack.PackError) as exc:
+            result = {"ok": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001 -- the launcher must not stay locked
+            LOG.exception("Updating a modpack failed")
+            result = {"ok": False, "error": IO_MESSAGE}
+        else:
+            text = f"{report.pack.name} is now version {report.pack.pack_version}."
+            if report.kept:
+                text += f" Kept {len(report.kept)} settings file{'s' if len(report.kept) > 1 else ''} you had changed."
+            if report.replaced:
+                text += f" The pack now brings its own {', '.join(report.replaced)}."
+            result = {"ok": True, "message": text, "entry": self._pack_entry(report.pack)}
+        self._push("instances", "onComplete", {**result, "action": "pack", "directory": str(directory)})
+        (self._result if result["ok"] else self._failed)(result.get("message") or result["error"])
 
     def _show_instance_file(self, path: Path) -> None:
         try:

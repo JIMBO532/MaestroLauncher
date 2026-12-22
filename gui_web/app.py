@@ -1693,16 +1693,17 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
         except Exception:  # noqa: BLE001 -- a broken pack must not hide the version list
             LOG.exception("Listing modpacks in %s failed", directory)
             return []
-        return [
-            {
-                "variant": PACK_VARIANT_PREFIX + pack.directory.name,
-                "label": f"{pack.name} · {pack.minecraft_version}",
-                "name": pack.name,
-                "version": pack.minecraft_version,
-                "loader": "fabric" if pack.loader_version else "vanilla",
-            }
-            for pack in packs
-        ]
+        return [self._pack_entry(pack) for pack in packs]
+
+    @staticmethod
+    def _pack_entry(pack: mrpack.PackInstance) -> dict:
+        return {
+            "variant": PACK_VARIANT_PREFIX + pack.directory.name,
+            "label": f"{pack.name} · {pack.minecraft_version}",
+            "name": pack.name,
+            "version": pack.minecraft_version,
+            "loader": "fabric" if pack.loader_version else "vanilla",
+        }
 
     def _ensure_pack_profile(
         self, pack: mrpack.PackInstance, directory: Path, report: Callable[[Progress], None]

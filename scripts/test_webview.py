@@ -49,6 +49,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
+        self._pack_news, self._pack_updates = [], []
         self._undo = 0
         self._big = self._servers = None
 
@@ -105,11 +106,25 @@ class Fixture:
         return {
             "ok": True, "name": item["name"] if item else "Optimized", "version": version,
             "variant": variant, "loader": item["loader"] if item else "fabric",
-            "shared": not item, "named": bool(item),
+            "shared": not item and not variant.startswith("pack:"), "named": bool(item),
+            "modpack": {"version": "1", "online": True} if variant.startswith("pack:") else None,
             "settings": {"memoryMb": self._preferences.get(variant, 0), "seconds": 0, "lastPlayed": 0},
             "recent": [{"version": version, "variant": "optimized", "lastPlayed": 1000000, "seconds": 3900}],
             "packs": {"resourcepacks": [{"name": "Fixture.zip", "enabled": self._shown}], "shaderpacks": []},
         }
+
+    def pack_versions(self, version: str, variant: str) -> dict:
+        return self._send("instances", "onPackVersions", {"variant": variant, "versions": self._pack_news})
+
+    def pack_update(self, version: str, variant: str, version_id: str) -> dict:
+        self._pack_updates.append(version_id)
+        if not version_id:
+            return {"ok": False, "cancelled": True}
+        if version_id == "bad":
+            return self._send("instances", "onComplete", {"ok": False, "action": "pack", "error": "Not updated", "directory": "fixture"})
+        return self._send("instances", "onComplete", {
+            "ok": True, "action": "pack", "directory": "fixture", "message": "Example is now version 2.",
+            "entry": {"variant": variant, "label": "Example · 1.21.4", "name": "Example", "version": "1.21.4", "loader": "fabric"}})
 
     def instance_action(self, action: str, version: str, variant: str, name: str, loader: str) -> dict:
         result = {"ok": True, "action": action, "directory": "fixture", "message": "Fixture saved"}
@@ -512,6 +527,26 @@ def browse_scenario(api: Fixture, js, expect) -> None:
     js("el('content-panel').querySelector('[data-type=mod]').click()")
 
 
+def pack_scenario(api: Fixture, js, expect) -> None:
+    js("esc(); Maestro.selectInstance({variant:'pack:pack-example', version:'1.20.1'}); press('instances-toggle')")
+    expect("a modpack can be updated", "el('instance-pack-update')")
+    js("press('instance-pack-update')")
+    expect("the newest pack says so", "el('instance-pack-version').innerText.includes('newest version') && el('instance-pack-save').disabled")
+    js("press('instance-cancel')")
+    api._pack_news = [{"id": "bad", "label": "<b>1.5</b>"}, {"id": "good", "label": "2"}]
+    js("press('instance-pack-update')")
+    expect("newer versions to pick from", "el('instance-pack-version').options[0].text === '<b>1.5</b>' && !el('instance-pack-save').disabled")
+    js("press('instance-pack-file')")
+    expect("closing the file picker changes nothing", "!el('instance-pack-file').disabled && !el('instance-pack-save').disabled")
+    js("press('instance-pack-save')")
+    expect("a failed update can be repeated", "el('instances-panel').innerText.includes('Not updated') && !el('instance-pack-save').disabled")
+    js("el('instance-pack-version').value = 'good'; press('instance-pack-save')")
+    expect("an update selects the new version", "Maestro.selection().version === '1.21.4' && el('instance-pack-update') && el('instances-panel').innerText.includes('is now version 2')")
+    if api._pack_updates != ["", "bad", "good"]:
+        raise AssertionError(f"Wrong pack updates: {api._pack_updates}")
+    js("Maestro.selectInstance({variant:'optimized', version:'1.21.1'}); esc(); Maestro.refreshVersions()")
+
+
 def undo_scenario(api: Fixture, js, expect) -> None:
     js("esc(); press('mods-toggle')")
     expect("no undo without an update", "el('mods-panel').querySelector('.x-item') && el('mods-undo').hidden")
@@ -767,6 +802,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         browse_scenario(api, js, expect)
         needs_scenario(api, js, expect)
         undo_scenario(api, js, expect)
+        pack_scenario(api, js, expect)
         broken_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")
         expect("theme saved", "document.documentElement.dataset.theme === 'slate' && localStorage.getItem('maestro.theme') === 'slate'")
@@ -896,7 +932,7 @@ def main() -> int:
         api._window = webview.create_window("Maestro UI test", str(index), js_api=api,
                                             hidden=True, width=1024, height=640)
         placement.keep_page_whole(api._window)
-        watchdog = threading.Timer(75, lambda: os._exit(2))
+        watchdog = threading.Timer(150, lambda: os._exit(2))
         watchdog.daemon = True
         watchdog.start()
         webview.start(scenario, (api, passed, failures), private_mode=True, storage_path=str(root / "profile"))

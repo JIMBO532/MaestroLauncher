@@ -227,7 +227,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Check for missing required mods before Play, with Install missing
 - [x] Undo last update
 - [x] Mod browser: Load more, sorting, categories and mod details
-- [ ] Update an imported modpack, keeping worlds, settings and added mods
+- [x] Update an imported modpack, keeping worlds, settings and added mods
 - [ ] Find the bad mod: guided halving after a crash, original mods always restored
 
 ## M15 — Worlds, instances and storage

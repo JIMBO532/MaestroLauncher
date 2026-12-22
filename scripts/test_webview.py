@@ -52,6 +52,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
+        self._options = {"discord": False}
         self._wanted = self._icon = None
         self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []
@@ -170,6 +171,13 @@ class Fixture:
         self._world_actions.append((action, root, folder, backup, copy))
         ok = action != "duplicate"
         return self._send("worlds", "onComplete", {"version": version, "variant": variant, "ok": ok, "message": "Done here", "error": "Full disk"})
+
+    def options_get(self) -> dict:
+        return {"ok": True, "options": self._options}
+
+    def options_set(self, name: str, on: bool) -> dict:
+        self._options = {**self._options, name: on}
+        return self.options_get()
 
     def take_launch_request(self) -> dict:
         wanted, self._wanted = self._wanted, None
@@ -728,6 +736,18 @@ def storage_scenario(api: Fixture, js, expect) -> None:
     js("document.querySelector('[data-section=appearance]').click(); esc()")
 
 
+def options_scenario(api: Fixture, js, expect) -> None:
+    js("press('settings-toggle'); document.querySelector('[data-section=game]').click()")
+    for name in list(api._options):
+        expect(f"{name} starts off", f"el('option-{name}').offsetWidth && el('option-{name}').getAttribute('aria-checked') === 'false'")
+        js(f"press('option-{name}')")
+        expect(f"{name} turns on and keeps the keyboard", f"el('option-{name}').getAttribute('aria-checked') === 'true' && document.activeElement.id === 'option-{name}'"
+               f" && getComputedStyle(el('option-{name}').querySelector('.settings-panel__switch')).backgroundColor === 'rgb(52, 199, 89)'")
+        js(f"press('option-{name}')")
+        expect(f"{name} turns off", f"el('option-{name}').getAttribute('aria-checked') === 'false'")
+    js("esc()")
+
+
 def shortcut_scenario(api: Fixture, js, expect) -> None:
     api._wanted = {"version": "1.20.1", "variant": "pack:pack-example", "label": "Example · 1.20.1", "loader": "fabric"}
     plays = len(api._plays)
@@ -1064,6 +1084,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         storage_scenario(api, js, expect)
         screenshots_scenario(api, js, expect)
         shortcut_scenario(api, js, expect)
+        options_scenario(api, js, expect)
         pack_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)

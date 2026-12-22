@@ -90,6 +90,7 @@ from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
 from gui_web.api_mods import ModsApi
+from gui_web.api_options import OptionsApi
 from gui_web.api_screenshots import ScreenshotsApi
 from gui_web.api_storage import StorageApi
 from gui_web.api_worlds import WorldsApi
@@ -761,7 +762,7 @@ def _ordered_versions(directory: Path) -> tuple[list[dict], Optional[str]]:
     return versions, warning
 
 
-class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, FriendsApi):
+class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, OptionsApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled
@@ -3670,6 +3671,8 @@ def create_window(instance: Optional[str] = None) -> "webview.Window":
     singleton.listen(data_dir(), api._second_start)
     window.events.closed += api._friends_close
     window.events.closed += api._tray.close
+    window.events.closed += api._options_stop
+    api._options_start()
     placement.keep_page_whole(window)
     placement.remember(window, lambda place: _write_setting("window", place))
     _register_content_dropzone(window, api)

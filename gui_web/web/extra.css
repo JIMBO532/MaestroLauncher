@@ -549,6 +549,8 @@
 .version-menu__option .instance-icon { margin: 0; }
 .instance-icon--large { width: 44px; height: 44px; border-radius: 9px; margin: 0; }
 
+.options-hint { padding: 0 14px 10px; }
+
 .g-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .g-tile {
   aspect-ratio: 16 / 9; padding: 0; overflow: hidden; cursor: pointer; border-radius: 8px;

@@ -32,7 +32,7 @@ from typing import Any, Callable, Optional, Sequence
 
 import requests
 
-from core import __version__, net
+from core import __version__, disk, net
 from core.installer import Progress, ProgressCallback
 
 API_ROOT = "https://api.modrinth.com/v2"
@@ -208,7 +208,7 @@ def _prepare_directory(path: Path) -> Path:
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise ModError(f"Cannot create directory {path}: {exc}") from exc
+        raise ModError(f"Cannot create directory {path}. {disk.explain(exc)}") from exc
     return path
 
 
@@ -469,10 +469,10 @@ def download_file(
             time.sleep(DOWNLOAD_RETRY_DELAY_S * 2 ** (attempt - 1))
 
     try:
-        partial.replace(destination)
+        disk.replace(partial, destination)
     except OSError as exc:
         partial.unlink(missing_ok=True)
-        raise ModError(f"Could not move {file.filename} into {target_dir}: {exc}") from exc
+        raise ModError(f"Could not move {file.filename} into {target_dir}. {disk.explain(exc)}") from exc
 
     emit(f"Installed {file.filename}", written, written)
     return destination
@@ -527,7 +527,7 @@ def _download_once(
         ) from exc
     except OSError as exc:
         partial.unlink(missing_ok=True)
-        raise ModError(f"Failed writing {partial}: {exc}") from exc
+        raise ModError(f"Failed writing {partial}. {disk.explain(exc)}") from exc
     except BaseException:
         # Ctrl-C included: never leave a half-written .part behind.
         partial.unlink(missing_ok=True)
@@ -989,7 +989,7 @@ def _write_json_atomic(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    temp.replace(path)
+    disk.replace(temp, path)
 
 
 def skipped_path(directory: Path | str) -> Path:
@@ -1012,7 +1012,7 @@ def record_skipped(directory: Path | str, entries: Sequence[CollectionEntry]) ->
     try:
         _write_json_atomic(path, payload)
     except OSError as exc:
-        raise ModError(f"Could not record skipped mods in {path}: {exc}") from exc
+        raise ModError(f"Could not record skipped mods in {path}. {disk.explain(exc)}") from exc
     return path
 
 
@@ -1046,7 +1046,7 @@ def _write_skipped(directory: Path | str, skipped: Sequence[SkippedMod]) -> None
     try:
         _write_json_atomic(path, payload)
     except OSError as exc:
-        raise ModError(f"Could not record skipped mods in {path}: {exc}") from exc
+        raise ModError(f"Could not record skipped mods in {path}. {disk.explain(exc)}") from exc
 
 
 def remember_skipped(directory: Path | str, project_id: str, title: str, reason: str) -> None:
@@ -1122,9 +1122,9 @@ def _activate_mod(
     if reason:
         return replace(entry, path=None, error=reason)
     try:
-        entry.path.rename(target)
+        disk.rename(entry.path, target)
     except OSError as exc:
-        return replace(entry, path=None, error=f"Could not add {entry.title} to Mods: {exc}", retryable=True)
+        return replace(entry, path=None, error=f"Could not add {entry.title} to Mods. {disk.explain(exc)}", retryable=True)
     if meta and meta.mod_id:
         enabled.append(meta)
     return replace(entry, path=target)

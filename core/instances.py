@@ -18,7 +18,7 @@ from typing import Optional
 import uuid
 import zipfile
 
-from core import installer, mods, mrpack, preflight
+from core import disk, installer, mods, mrpack, preflight
 
 PREFIX = "instance:"
 FOLDER_PREFIX = "instance-"
@@ -85,7 +85,7 @@ def write_json(path: Path, payload: dict) -> None:
         temp = Path(handle.name)
     try:
         temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(temp, path)
+        disk.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -172,7 +172,7 @@ def rename(game: Path, variant: str, name: str) -> Instance:
     try:
         item._save()
     except OSError as exc:
-        raise InstanceError("Could not save this name. Check the game folder and try again.") from exc
+        raise InstanceError(f"Could not save this name. {disk.explain(exc)}") from exc
     return item
 
 
@@ -254,7 +254,7 @@ def create(
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(file, dest)
             replace(item, directory=staging)._save()
-            staging.rename(final)
+            disk.rename(staging, final)
     except (OSError, mrpack.PackError) as exc:
         raise InstanceError("Could not create the instance. Check free space and the source files.") from exc
     return item
@@ -290,7 +290,7 @@ def export_pack(source: Source) -> Path:
             with zipfile.ZipFile(temp) as archive:
                 if archive.testzip() is not None:
                     raise InstanceError("Could not verify the export. Check the drive and try again.")
-            temp.rename(final)
+            disk.rename(temp, final)
     except (OSError, zipfile.BadZipFile, mrpack.PackError) as exc:
         raise InstanceError("Could not export. Check free space and the selected mod and pack files.") from exc
     return final
@@ -333,6 +333,6 @@ def toggle_pack(source: Source, group: str, name: str, enable: bool) -> None:
         if new.exists():
             raise InstanceError("Another pack has the same name. Rename one in its folder first.")
         new.parent.mkdir(exist_ok=True)
-        original.rename(new)
+        disk.rename(original, new)
     except OSError as exc:
-        raise InstanceError("Could not move that pack. Close Minecraft and try again.") from exc
+        raise InstanceError(f"Could not move that pack. {disk.explain(exc)}") from exc

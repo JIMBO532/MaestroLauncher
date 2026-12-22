@@ -27,7 +27,7 @@ from typing import Any, Callable, Optional
 
 import requests
 
-from core import net
+from core import disk, net
 from core.installer import Progress, ProgressCallback
 from core.mods import (
     CHUNK_SIZE,
@@ -308,7 +308,7 @@ def _scan(instance_directory: Path | str) -> list[Path]:
     try:
         entries = list(folder.iterdir())
     except OSError as exc:
-        raise ModManagerError(f"Couldn't read the mods folder {folder}: {exc}") from exc
+        raise ModManagerError(f"Couldn't read the mods folder {folder}. {disk.explain(exc)}") from exc
     return sorted(
         (p for p in entries if p.is_file() and _is_mod_file_name(p.name)),
         key=lambda p: p.name.lower(),
@@ -426,7 +426,7 @@ def set_enabled(instance_directory: Path | str, file_name: str, enabled: bool) -
     try:
         # os.rename (not replace) refuses to overwrite on Windows, so a file
         # appearing between the check and here is never clobbered.
-        os.rename(path, target)
+        disk.rename(path, target)
     except FileExistsError as exc:
         raise ModManagerError(
             f"Can't rename '{file_name}': '{new_name}' already exists in the mods folder."
@@ -434,7 +434,7 @@ def set_enabled(instance_directory: Path | str, file_name: str, enabled: bool) -
     except PermissionError as exc:
         raise ModManagerError(_locked_message(file_name)) from exc
     except OSError as exc:
-        raise ModManagerError(f"Couldn't rename '{file_name}': {exc.strerror or exc}") from exc
+        raise ModManagerError(f"Couldn't rename '{file_name}'. {disk.explain(exc)}") from exc
     return new_name
 
 
@@ -509,7 +509,7 @@ def delete_mod(
     except FileNotFoundError:
         return False
     except OSError as exc:
-        raise ModManagerError(f"Couldn't delete '{file_name}': {exc.strerror or exc}") from exc
+        raise ModManagerError(f"Couldn't delete '{file_name}'. {disk.explain(exc)}") from exc
 
 
 # --------------------------------------------------------------------------- downloads (shared with core.mrpack)
@@ -606,8 +606,7 @@ def download_verified(
         except OSError as exc:
             destination.unlink(missing_ok=True)
             raise ModManagerError(
-                f"Couldn't save {destination.name}: {exc.strerror or exc}. "
-                "Check there is free disk space."
+                f"Couldn't save {destination.name}. {disk.explain(exc)}"
             ) from exc
         except BaseException:
             destination.unlink(missing_ok=True)
@@ -806,23 +805,23 @@ def _apply_update(folder: Path, update: ModUpdate, cancel_event: Optional[thread
         aside = aside_dir / f"{update.file_name}.{int(time.time())}.{random.randrange(1 << 20)}.replaced"
         # Move the old jar out first: if Minecraft holds it open this fails
         # before anything has changed.
-        os.rename(old_path, aside)
+        disk.rename(old_path, aside)
     except PermissionError as exc:
         temp.unlink(missing_ok=True)
         raise ModManagerError("it is in use -- close Minecraft first, then try again") from exc
     except OSError as exc:
         temp.unlink(missing_ok=True)
-        raise ModManagerError(f"couldn't move the old file aside ({exc.strerror or exc})") from exc
+        raise ModManagerError(f"couldn't move the old file aside. {disk.explain(exc)}") from exc
 
     try:
-        os.rename(temp, target)
+        disk.rename(temp, target)
     except OSError as exc:
         temp.unlink(missing_ok=True)
         try:
-            os.rename(aside, old_path)
+            disk.rename(aside, old_path)
         except OSError:
             pass
-        raise ModManagerError(f"couldn't put the new file in place ({exc.strerror or exc})") from exc
+        raise ModManagerError(f"couldn't put the new file in place. {disk.explain(exc)}") from exc
 
     try:
         _remove(aside, use_recycle_bin=True)
@@ -886,7 +885,7 @@ def update_all(
             summary.failed.append((update.file_name, str(exc)))
         except ModManagerError as exc:
             summary.failed.append(
-                (update.file_name, f"Couldn't update '{update.file_name}': {exc}.")
+                (update.file_name, f"Couldn't update '{update.file_name}': {str(exc).rstrip('.')}.")
             )
         else:
             summary.updated.append((update.file_name, new_name))

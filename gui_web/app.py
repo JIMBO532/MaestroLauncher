@@ -59,6 +59,7 @@ from core import (
     accounts,
     auth,
     backups,
+    disk,
     imports,
     instances,
     installer,
@@ -81,7 +82,7 @@ from core.auth import Account, AuthError, LoginCancelled, LoginRequired
 from core.installer import InstallError, Progress
 from core.launch import LaunchError
 from core.mods import ModError
-from gui_web import dialogs
+from gui_web import dialogs, placement
 from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
@@ -107,9 +108,6 @@ WEB_ROOT = _web_root()
 INDEX = WEB_ROOT / "index.html"
 
 WINDOW_TITLE = "MaestroLauncher"
-WINDOW_WIDTH = 1280
-WINDOW_HEIGHT = 760
-MIN_SIZE = (1024, 640)
 
 # Matches --bg in styles.css. Set on the window too so the native frame does not
 # flash white before the first paint.
@@ -279,18 +277,29 @@ def load_saved_game_folder() -> Optional[Path]:
     return directory
 
 
+_SETTINGS_LOCK = threading.Lock()
+
+
+def _write_setting(name: str, value: object) -> bool:
+    """Save one of the launcher's own settings. False if it could not be written."""
+    path = settings_path()
+    temp = path.with_suffix(".tmp")
+    with _SETTINGS_LOCK:
+        settings = _read_settings()
+        settings[name] = value
+        try:
+            temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+            disk.replace(temp, path)
+            return True
+        except OSError:
+            LOG.exception("Could not save %s to %s", name, path)
+            return False
+
+
 def save_game_folder(directory: Path) -> None:
     """Remember ``directory`` as the game folder. Best-effort: failing to
     write this costs a restart's memory of the choice, nothing more."""
-    settings = _read_settings()
-    settings["gameFolder"] = str(directory)
-    path = settings_path()
-    temp = path.with_suffix(".tmp")
-    try:
-        temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
-        os.replace(temp, path)
-    except OSError:
-        LOG.exception("Could not save the game folder to %s", path)
+    _write_setting("gameFolder", str(directory))
 
 
 def _configure_logging() -> logging.Logger:
@@ -964,7 +973,7 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
         temp = path.with_name(path.name + ".tmp")
         try:
             temp.write_bytes(jpeg_bytes)
-            os.replace(temp, path)
+            disk.replace(temp, path)
         except OSError as exc:
             return {"ok": False, "error": f"Could not save the background: {exc}"}
         return {"ok": True, "dataUrl": _as_data_url(jpeg_bytes)}
@@ -3559,15 +3568,15 @@ def create_window() -> "webview.Window":
     window = webview.create_window(
         WINDOW_TITLE,
         str(INDEX),
-        width=WINDOW_WIDTH,
-        height=WINDOW_HEIGHT,
-        min_size=MIN_SIZE,
+        **placement.fit(_read_settings().get("window"), *placement.screens()),
         resizable=True,
         background_color=BACKGROUND,
         js_api=api,
     )
     api.bind(window)
     window.events.closed += api._friends_close
+    placement.keep_page_whole(window)
+    placement.remember(window, lambda place: _write_setting("window", place))
     _register_content_dropzone(window, api)
     return window
 

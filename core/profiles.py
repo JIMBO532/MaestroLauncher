@@ -12,6 +12,7 @@ import time
 from typing import Optional
 
 from core import launch
+from core import disk
 from core.instances import InstanceError, checked_path, write_json
 
 _LOCK = threading.RLock()
@@ -48,7 +49,7 @@ def _store(path: Path, records: dict) -> None:
     try:
         write_json(path, records)
     except OSError as exc:
-        raise InstanceError("Could not save your settings. Check free disk space and try again.") from exc
+        raise InstanceError(f"Could not save your settings. {disk.explain(exc)}") from exc
 
 
 def _count(value: object) -> int:

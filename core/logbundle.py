@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
-from core import __version__, installer, launch, preflight
+from core import __version__, disk, installer, launch, preflight
 from core.mods import read_fabric_metadata
 
 LAUNCHER_LOG_LINES = 400
@@ -426,7 +426,7 @@ def write_bundle(
     try:
         folder.mkdir(parents=True, exist_ok=True)
         temp.write_text(text, encoding="utf-8")
-        os.replace(temp, target)
+        disk.replace(temp, target)
     except OSError as exc:
         try:
             temp.unlink(missing_ok=True)

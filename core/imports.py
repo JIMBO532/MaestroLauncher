@@ -27,6 +27,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
+from core import disk
 from core.installer import Progress, ProgressCallback
 
 # The marker file every resource pack has at the root of its archive.
@@ -102,7 +103,7 @@ def _open_zip(path: Path) -> zipfile.ZipFile:
             f"is not a readable zip file -- it may be truncated or corrupt ({exc})"
         ) from exc
     except OSError as exc:
-        raise ImportFileError(f"could not be opened ({exc})") from exc
+        raise ImportFileError(f"could not be opened. {disk.explain(exc)}") from exc
 
     try:
         names = archive.namelist()
@@ -237,7 +238,7 @@ def import_file(
                 error=f"already exists in {destination.parent.name}/ with different contents",
             )
     except OSError as exc:
-        return ImportResult(source=source, kind=kind, error=f"could not be checked ({exc})")
+        return ImportResult(source=source, kind=kind, error=f"could not be checked. {disk.explain(exc)}")
 
     # Copied under a temporary name and renamed into place, so a copy cut
     # short (disk full, unplugged drive) never leaves a truncated jar where
@@ -246,13 +247,13 @@ def import_file(
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, partial)
-        partial.replace(destination)
+        disk.replace(partial, destination)
     except OSError as exc:
         try:
             partial.unlink(missing_ok=True)
         except OSError:
             pass
-        return ImportResult(source=source, kind=kind, error=f"could not be copied ({exc})")
+        return ImportResult(source=source, kind=kind, error=f"could not be copied. {disk.explain(exc)}")
 
     return ImportResult(source=source, kind=kind, destination=destination)
 

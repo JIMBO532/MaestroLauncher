@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from core import __version__, net
+from core import __version__, disk, net
 from core.installer import Progress, ProgressCallback
 
 REPO = "JIMBO532/MaestroLauncher"
@@ -249,7 +249,7 @@ def download_installer(
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise UpdateError(f"Could not save the update: {exc}") from exc
+        raise UpdateError(f"Could not save the update. {disk.explain(exc)}") from exc
     partial = destination.with_name(destination.name + ".part")
 
     def emit(current: int, total: int) -> None:
@@ -284,16 +284,16 @@ def download_installer(
         raise UpdateError(f"Could not download the update. {net.explain(exc)}") from exc
     except OSError as exc:
         partial.unlink(missing_ok=True)
-        raise UpdateError(f"Could not save the update: {exc}") from exc
+        raise UpdateError(f"Could not save the update. {disk.explain(exc)}") from exc
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
 
     try:
-        partial.replace(destination)
+        disk.replace(partial, destination)
     except OSError as exc:
         partial.unlink(missing_ok=True)
-        raise UpdateError(f"Could not save the update: {exc}") from exc
+        raise UpdateError(f"Could not save the update. {disk.explain(exc)}") from exc
     return destination
 
 
@@ -430,7 +430,7 @@ def run_installer(
             encoding="utf-8",
         )
     except OSError as exc:
-        raise UpdateError(f"Could not prepare the update in {workdir}: {exc}") from exc
+        raise UpdateError(f"Could not prepare the update in {workdir}. {disk.explain(exc)}") from exc
 
     args = [
         str(installer),

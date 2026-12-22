@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from core import net
+from core import disk, net
 from core.installer import (
     INSTANCES_DIRNAME,
     InstallError,
@@ -387,7 +387,7 @@ def read_pack(path: Path | str) -> PackIndex:
     except _UNREADABLE as exc:
         raise PackError("This pack file is damaged and can't be read. Download it again.") from exc
     except OSError as exc:
-        raise PackError(f"Couldn't read the pack file: {exc.strerror or exc}") from exc
+        raise PackError(f"Couldn't read the pack file. {disk.explain(exc)}") from exc
     return _parse_index(raw)
 
 
@@ -546,7 +546,7 @@ def download_pack_version(
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise PackError(f"Couldn't create {folder}: {exc.strerror or exc}") from exc
+        raise PackError(f"Couldn't create {folder}. {disk.explain(exc)}") from exc
     destination = folder / version.file_name
     partial = folder / (version.file_name + ".part")
 
@@ -564,7 +564,7 @@ def download_pack_version(
             cancel_event=cancel_event,
             on_bytes=on_bytes,
         )
-        os.replace(partial, destination)
+        disk.replace(partial, destination)
     except ModManagerCancelled as exc:
         raise PackCancelled("Cancelled.") from exc
     except ModManagerUnavailable as exc:
@@ -573,7 +573,7 @@ def download_pack_version(
         raise PackError(str(exc)) from exc
     except OSError as exc:
         partial.unlink(missing_ok=True)
-        raise PackError(f"Couldn't save the pack: {exc.strerror or exc}") from exc
+        raise PackError(f"Couldn't save the pack. {disk.explain(exc)}") from exc
     return destination
 
 
@@ -609,7 +609,7 @@ def _download_one(file: PackFile, destination: Path, stop: threading.Event) -> N
             download_verified(
                 url, partial, sha512=file.sha512 or None, sha1=file.sha1 or None, cancel_event=stop
             )
-            os.replace(partial, destination)
+            disk.replace(partial, destination)
             return
         except ModManagerCancelled:
             raise
@@ -727,7 +727,7 @@ def _extract(
 def _write_json_atomic(path: Path, payload: dict) -> None:
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(temp, path)
+    disk.replace(temp, path)
 
 
 def _remove_tree(path: Path) -> None:
@@ -773,7 +773,7 @@ def install_pack(
         clear_abandoned(instances, STAGING_PREFIX)
         staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=instances))
     except OSError as exc:
-        raise PackError(f"Couldn't create a folder in {instances}: {exc.strerror or exc}") from exc
+        raise PackError(f"Couldn't create a folder in {instances}. {disk.explain(exc)}") from exc
 
     def emit(status: str, current: int, total: int) -> None:
         if on_progress:
@@ -832,13 +832,13 @@ def install_pack(
             if candidate.exists():
                 continue
             try:
-                os.rename(staging, candidate)
+                disk.rename(staging, candidate)
             except FileExistsError:
                 continue
             except OSError as exc:
                 if candidate.exists():
                     continue
-                raise PackError(f"Couldn't move the pack into place: {exc.strerror or exc}") from exc
+                raise PackError(f"Couldn't move the pack into place. {disk.explain(exc)}") from exc
             final = candidate
             break
         if final is None:
@@ -848,7 +848,7 @@ def install_pack(
         if isinstance(exc, ModManagerCancelled):
             raise PackCancelled("Pack import cancelled.") from exc
         if isinstance(exc, OSError):
-            raise PackError(f"Couldn't write the pack's files: {exc.strerror or exc}") from exc
+            raise PackError(f"Couldn't write the pack's files. {disk.explain(exc)}") from exc
         if isinstance(exc, (zipfile.BadZipFile, *_UNREADABLE)):
             raise PackError("This pack file is damaged and can't be unpacked.") from exc
         raise

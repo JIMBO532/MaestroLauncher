@@ -40,6 +40,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Any, Iterable, Optional, Sequence, Union
 
+from core import disk
+
 DEFAULT_PORT = 25565
 SERVERS_FILENAME = "servers.json"
 STORE_FORMAT = 1
@@ -429,7 +431,7 @@ def load_servers(data_directory: Path | str) -> list[ServerEntry]:
         except OSError as exc:
             raise ServerError(
                 "Some saved servers are damaged and a backup of the list couldn't be "
-                f"made ({exc}). Check there is free disk space and try again."
+                f"made. {disk.explain(exc)}"
             ) from exc
     return servers
 
@@ -458,8 +460,7 @@ def save_servers(data_directory: Path | str, servers: Sequence[ServerEntry]) -> 
         )
     except OSError as exc:
         raise ServerError(
-            f"Couldn't save your servers ({exc.strerror or exc}). "
-            "Check there is free disk space and try again."
+            f"Couldn't save your servers. {disk.explain(exc)}"
         ) from exc
 
     temp_path = Path(temp_name)
@@ -469,22 +470,14 @@ def save_servers(data_directory: Path | str, servers: Sequence[ServerEntry]) -> 
             handle.flush()
             os.fsync(handle.fileno())
         # Antivirus and indexers briefly lock freshly written files on Windows.
-        for attempt in range(10):
-            try:
-                os.replace(temp_path, path)
-                break
-            except PermissionError:
-                if attempt == 9:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
+        disk.replace(temp_path, path, seconds=2.0)
     except OSError as exc:
         try:
             temp_path.unlink()
         except OSError:
             pass  # The temp file is hidden and harmless; the real error is below.
         raise ServerError(
-            f"Couldn't save your servers ({exc.strerror or exc}). "
-            "Close anything that might be using the file and try again."
+            f"Couldn't save your servers. {disk.explain(exc)}"
         ) from exc
 
 

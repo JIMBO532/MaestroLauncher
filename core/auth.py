@@ -37,7 +37,7 @@ from typing import Callable, Optional
 import minecraft_launcher_lib as mll
 import requests
 
-from core import net
+from core import disk, net
 
 # Must match the redirect URI registered on the Azure app exactly, including the
 # path and the lack of a trailing slash.
@@ -441,26 +441,10 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        _replace_with_retry(tmp, path)
+        disk.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-
-
-def _replace_with_retry(src: Path, dst: Path, attempts: int = 20) -> None:
-    """``os.replace`` that rides out Windows' transient sharing violations.
-
-    A virus scanner or indexer briefly opening the target makes the replace
-    fail with PermissionError; a short retry is the standard cure.
-    """
-    for attempt in range(attempts):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == attempts - 1:
-                raise
-            time.sleep(0.05)
 
 
 def load_account(directory: Path | str) -> Optional[Account]:

@@ -13,7 +13,7 @@ import uuid
 import zipfile
 import zlib
 
-from core import installer, mods
+from core import disk, installer, mods
 from core.instances import InstanceError, checked_path
 
 FOLDER = "maestro-backups"
@@ -142,12 +142,12 @@ def save(
                     raise InstanceError("The world backup failed verification. Check your drive and try again.")
             if files != _scan(game, saves, names):
                 raise InstanceError("A world changed during backup. Close Minecraft and try again.")
-            partial.rename(final)
+            disk.rename(partial, final)
         report("World backup verified.", 1, 1)
         return final
     except InstanceError:
         raise
     except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, EOFError, zlib.error) as exc:
         raise InstanceError(
-            "Could not finish the world backup. Check free space and close other apps using your saves."
+            f"Could not finish the world backup. {disk.explain(exc)}"
         ) from exc

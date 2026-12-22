@@ -20,7 +20,7 @@ from typing import Callable, Optional
 
 import minecraft_launcher_lib as mll
 
-from core import net
+from core import disk, net
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
 
@@ -82,7 +82,7 @@ def _prepare_directory(directory: Path | str) -> Path:
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise InstallError(f"Cannot create game directory {path}: {exc}") from exc
+        raise InstallError(f"Cannot create game directory {path}. {disk.explain(exc)}") from exc
     return path
 
 
@@ -325,7 +325,7 @@ def install_version(
             "download it once more."
         ) from exc
     except OSError as exc:
-        raise InstallError(f"Failed writing game files to {path}: {exc}") from exc
+        raise InstallError(f"Failed writing game files to {path}. {disk.explain(exc)}") from exc
     except Exception as exc:  # noqa: BLE001 -- the GUI must never see a library traceback
         raise InstallError(f"Installing Minecraft {version_id} failed unexpectedly: {exc}") from exc
 
@@ -433,13 +433,13 @@ def install_fabric_loader(
         # arrives as CalledProcessError rather than the old ExternalProgramError.
         # It carries no captured output; the installer writes to our own stderr.
         raise InstallError(
-            f"The Fabric installer exited with code {exc.returncode}. Check your "
-            "internet connection and try again."
+            f"The Fabric installer stopped with code {exc.returncode}. Close Minecraft, check that "
+            "the drive has free space and that you are online, then try again."
         ) from exc
     except net.NETWORK_ERRORS as exc:
         raise InstallError(f"Could not download Fabric. {net.explain(exc)}") from exc
     except OSError as exc:
-        raise InstallError(f"Failed writing Fabric files to {path}: {exc}") from exc
+        raise InstallError(f"Failed writing Fabric files to {path}. {disk.explain(exc)}") from exc
     except Exception as exc:
         raise InstallError(f"Installing Fabric failed unexpectedly: {exc}") from exc
 
@@ -530,7 +530,7 @@ PACK_MARKER = "maestro-pack.json"
 def _write_json_atomic(path: Path, payload: object) -> None:
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(temp, path)
+    disk.replace(temp, path)
 
 
 def read_instance_marker(instance: Path | str) -> Optional[dict]:
@@ -558,7 +558,7 @@ def mark_optimized_instance(instance: Path | str, minecraft_version: str, origin
             {"variant": "optimized", "version": minecraft_version, "origin": origin},
         )
     except OSError as exc:
-        raise InstallError(f"Could not set up the instance folder {path}: {exc}") from exc
+        raise InstallError(f"Could not set up the instance folder {path}. {disk.explain(exc)}") from exc
 
 
 def optimized_pack_complete(instance: Path | str) -> bool:
@@ -575,7 +575,7 @@ def record_optimized_pack(instance: Path | str, details: dict) -> None:
             path / PACK_MARKER, {"completed": time.strftime("%Y-%m-%dT%H:%M:%S"), **details}
         )
     except OSError as exc:
-        raise InstallError(f"Could not record the finished pack in {path}: {exc}") from exc
+        raise InstallError(f"Could not record the finished pack in {path}. {disk.explain(exc)}") from exc
 
 
 SODIUM_PROJECT = "sodium"
@@ -929,7 +929,7 @@ def _require_directory(path: Path, notes: list[str]) -> None:
     except OSError as exc:
         if os.path.isdir(str(path)):
             return  # a concurrent caller fixed it first
-        raise InstallError(f"Could not create the folder {path}: {exc}") from exc
+        raise InstallError(f"Could not create the folder {path}. {disk.explain(exc)}") from exc
 
 
 def _ensure_usable_directory(path: Path, notes: list[str]) -> None:
@@ -965,8 +965,8 @@ def _ensure_usable_directory(path: Path, notes: list[str]) -> None:
         path.mkdir()
     except OSError as exc:
         raise InstallError(
-            f"{path} is broken (not a folder) and could not be repaired: {exc}. "
-            "Delete it and press Play again."
+            f"{path} is broken (not a folder) and could not be repaired. {disk.explain(exc)} "
+            "Or delete it and press Play again."
         ) from exc
     notes.append(note)
 
@@ -1082,7 +1082,7 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                 try:
                     os.unlink(str(link))
                 except OSError as exc:
-                    notes.append(f"Could not replace {link}: {exc}")
+                    notes.append(f"Could not replace {link}. {disk.explain(exc)}")
                     continue
                 if os.path.isdir(previous):
                     notes.append(
@@ -1123,7 +1123,7 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                 try:
                     moved_to = _set_aside(link)
                 except OSError as exc:
-                    notes.append(f"Could not move {link} out of the way: {exc}")
+                    notes.append(f"Could not move {link} out of the way. {disk.explain(exc)}")
                     continue
                 notes.append(f"{link} was a file, not a folder; moved it to {moved_to.name}")
 
@@ -1136,7 +1136,7 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                 # and this attempt. That is the outcome we wanted; only a
                 # link to something else is a real problem.
                 if not _is_link_to(link, target):
-                    notes.append(f"Could not share {name}: {exc}")
+                    notes.append(f"Could not share {name}. {disk.explain(exc)}")
 
         # Whatever happened above, the game must find a usable folder (or
         # nothing, which it creates itself) at each of these paths: anything
@@ -1184,7 +1184,7 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
                 except OSError:
                     already_shared = False
                 if not already_shared:
-                    notes.append(f"Could not share {name}: {exc}")
+                    notes.append(f"Could not share {name}. {disk.explain(exc)}")
     finally:
         _release_link_lock(lock)
 
@@ -1313,7 +1313,7 @@ def install_optimized_profile(
         # fail outright.
         _write_json_atomic(target / f"{profile_id}.json", data)
     except OSError as exc:
-        raise InstallError(f"Could not write the profile {profile_id}: {exc}") from exc
+        raise InstallError(f"Could not write the profile {profile_id}. {disk.explain(exc)}") from exc
 
     return profile_id
 

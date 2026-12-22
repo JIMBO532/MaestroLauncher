@@ -33,7 +33,7 @@ from typing import Optional
 import minecraft_launcher_lib as mll
 import requests
 
-from core import installer, mods, net, preflight
+from core import disk, installer, mods, net, preflight
 from core.installer import InstallError, Progress, ProgressCallback
 
 SNAPSHOT_FOLDERS = ("versions", "libraries", "assets", "runtime")
@@ -379,7 +379,7 @@ def _save_index(instance: Path, index: dict) -> None:
     target = instance / MOD_INDEX_NAME
     temp = target.with_name(target.name + ".tmp")
     temp.write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(temp, target)
+    disk.replace(temp, target)
 
 
 def _primary_file(version: dict, filename: Optional[str] = None) -> Optional[dict]:
@@ -448,7 +448,7 @@ def _download_atomic(url: str, destination: Path, sha1: str) -> None:
             raise RepairError(
                 f"The new copy of {destination.name} arrived damaged. Click Repair again."
             )
-        os.replace(temp, destination)
+        disk.replace(temp, destination)
     except requests.RequestException as exc:
         raise RepairError(
             f"Could not download {destination.name} from Modrinth. {net.explain(exc)}"
@@ -489,7 +489,7 @@ def repair_mods(
     except FileNotFoundError:
         return result
     except OSError as exc:
-        result.notes.append(f"The mods folder could not be read ({exc.strerror or exc}).")
+        result.notes.append(f"The mods folder could not be read. {disk.explain(exc)}")
         return result
 
     result.checked = len(jars)
@@ -504,7 +504,7 @@ def repair_mods(
         try:
             healthy[_sha1(jar)] = jar
         except OSError as exc:
-            result.notes.append(f"{jar.name} could not be read ({exc.strerror or exc}).")
+            result.notes.append(f"{jar.name} could not be read. {disk.explain(exc)}")
 
     index = _load_index(instance)
     if healthy:
@@ -544,7 +544,7 @@ def repair_mods(
                 _save_index(instance, index)
             except OSError as exc:
                 result.notes.append(
-                    f"The list of known mods could not be saved ({exc.strerror or exc})."
+                    f"The list of known mods could not be saved. {disk.explain(exc)}"
                 )
 
     for position, jar in enumerate(damaged, 1):
@@ -578,7 +578,7 @@ def repair_mods(
             _save_index(instance, index)
         except OSError as exc:
             result.notes.append(
-                f"The list of known mods could not be saved ({exc.strerror or exc})."
+                f"The list of known mods could not be saved. {disk.explain(exc)}"
             )
     return result
 

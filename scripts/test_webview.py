@@ -24,6 +24,8 @@ import webview
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from gui_web import placement  # noqa: E402
+
 WEB = ROOT / "gui_web" / "web"
 
 
@@ -456,6 +458,29 @@ def broken_scenario(api: Fixture, js, expect) -> None:
     js("window.pywebview.api = working; __maestro.job.onBusy(true); __maestro.job.onBusy(false); esc()")
 
 
+def small_scenario(api: Fixture, js, expect) -> None:
+    """A Full HD screen at 200% leaves 960x492: everything still has to be in reach."""
+    window = api._window
+    window.resize(960, 492)
+    window.show()  # WebView2 does not lay a hidden page out again.
+    expect("small window is zoomed out", "innerWidth >= 1000 && innerHeight >= 590")
+    js("""window.outside = selector => [...document.querySelectorAll(selector)].filter(node => {
+             const box = node.getBoundingClientRect();
+             return box.width && (box.left < 0 || box.top < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1);
+          }).map(node => node.id || node.className)""")
+    expect("nothing on Home is cut off", "!outside('button, .status__value, .account').length")
+    for toggle in ("content", "settings", "about", "account", "mods", "servers", "friends", "instances"):
+        if not js(f"Boolean(document.getElementById('{toggle}-toggle'))"):
+            continue
+        js(f"document.getElementById('{toggle}-toggle').click()")
+        expect(f"{toggle} opens in a small window", f"!document.getElementById('{toggle}-panel').hidden")
+        expect(f"{toggle} panel is whole", f"!outside('#{toggle}-panel').length && el('{toggle}-panel').clientHeight > 60")
+        js(f"document.getElementById('{toggle}-toggle').click()")
+    window.resize(1280, 760)
+    expect("a bigger window is back to normal", "innerWidth > 1200 && innerWidth < 1300")
+    window.hide()
+
+
 def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
     window = api._window
     js = window.evaluate_js
@@ -615,6 +640,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         expect("install label includes version", "document.activeElement.getAttribute('aria-label') === 'Install Fabric 1.21.199'")
         js("key('Escape')")
         expect("version Escape", "el('version-menu').hidden && document.activeElement.id === 'version-toggle'")
+        small_scenario(api, js, expect)
         expect("no script errors", "window.pageErrors.length === 0")
     except Exception as exc:
         failures.append(str(exc))
@@ -694,6 +720,7 @@ def main() -> int:
         api = Fixture()
         api._window = webview.create_window("Maestro UI test", str(index), js_api=api,
                                             hidden=True, width=1024, height=640)
+        placement.keep_page_whole(api._window)
         watchdog = threading.Timer(75, lambda: os._exit(2))
         watchdog.daemon = True
         watchdog.start()

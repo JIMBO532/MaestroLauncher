@@ -369,6 +369,8 @@ def main() -> int:
         (home / "mods").mkdir(parents=True)
         there = home / "mods" / fresh.name
         there.write_bytes(b"\0" * fresh.stat().st_size)
+        # The same time too, which is all filecmp's cache of old answers looks at.
+        os.utime(there, ns=(fresh.stat().st_mtime_ns,) * 2)
         result = import_file(fresh, home)
         check("a damaged copy is not taken for the real one", not result.skipped and "different contents" in str(result.error),
               str(result))

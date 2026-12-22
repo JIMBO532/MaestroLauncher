@@ -225,6 +225,8 @@ def import_file(
 
     try:
         if destination.exists() and not overwrite:
+            # It remembers answers by size and time, which a replaced file can share.
+            filecmp.clear_cache()
             if filecmp.cmp(source, destination, shallow=False):
                 return ImportResult(
                     source=source, kind=kind, destination=destination, skipped=True

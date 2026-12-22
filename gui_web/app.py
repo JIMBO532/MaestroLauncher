@@ -179,6 +179,33 @@ def start_options() -> dict:
     return options
 
 
+def _never_cache_page_files() -> None:
+    """Keep WebView2 from showing an older copy of the page's own files.
+
+    pywebview means to turn caching off, but Bottle's ``static_file`` answers with
+    headers of its own and pywebview's never go out. The profile persists, and the
+    installed launcher and one run from source share it, so one could show the
+    other's styles for hours. Going by dates does not help: the installed one
+    unpacks its files at every start, which makes an old version's look newer.
+    """
+    import bottle
+
+    serve = bottle.static_file
+    if getattr(serve, "never_cached", False):
+        return
+
+    def static_file(*args, **kwargs):
+        # Without these Bottle can't answer "yours is still good" to a wrong copy.
+        for asked in ("HTTP_IF_MODIFIED_SINCE", "HTTP_IF_NONE_MATCH"):
+            bottle.request.environ.pop(asked, None)
+        response = serve(*args, **kwargs)
+        response.set_header("Cache-Control", "no-store")
+        return response
+
+    static_file.never_cached = True
+    bottle.static_file = static_file
+
+
 # pywebview's DEFAULT_HTTP_PORT, which it uses whenever private mode is off.
 STABLE_HTTP_PORT = 42001
 
@@ -3529,6 +3556,7 @@ def main() -> int:
         )
         return 0
     create_window()
+    _never_cache_page_files()
     webview.start(**start_options())
     return 0
 

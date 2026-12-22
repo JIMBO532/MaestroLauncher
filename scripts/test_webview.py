@@ -244,7 +244,8 @@ def friends_scenario(api: Fixture, js, expect) -> None:
     expect("server sharing starts off", "el('friends-share').getAttribute('aria-checked') === 'false'")
     js("press('friends-share')")
     expect("server sharing turns on", "el('friends-share').getAttribute('aria-checked') === 'true'")
-    time.sleep(0.4)  # The colour fades in.
+    # The colour fades in, but Windows pauses that while the window is covered.
+    js("document.getAnimations().forEach(a => a instanceof CSSTransition && a.finish())")
     expect("every switch is green exactly when it is on", "(all => all.length >= 3 && all.every(s => "
            "(getComputedStyle(s.querySelector('.x-switch, .settings-panel__switch')).backgroundColor === 'rgb(52, 199, 89)')"
            " === (s.getAttribute('aria-checked') === 'true')))(Array.from(document.querySelectorAll('[role=switch]')))")

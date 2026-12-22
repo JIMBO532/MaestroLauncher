@@ -431,6 +431,19 @@ def test_webview_storage_persists() -> None:
         repr(storage),
     )
 
+    # main() ran above, so pywebview's own server must now always send the real file.
+    from webview.http import BottleServer
+
+    address, _root, _server = BottleServer.start_server([str(web.INDEX)], http_port=web._free_port())
+    for name in ("index.html", "extra.css", "friends.js"):
+        answer = web.requests.get(address + name, timeout=5)
+        again = web.requests.get(address + name, timeout=5, headers={
+            "If-None-Match": answer.headers.get("ETag", ""), "If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"})
+        check(f"{name} is never kept", answer.status_code == 200
+              and answer.headers.get("Cache-Control") == "no-store", repr(dict(answer.headers)))
+        check(f"an old copy of {name} is always replaced", again.status_code == 200 and again.content == answer.content,
+              str(again.status_code))
+
     with tempfile.TemporaryDirectory(prefix="maestro-test-gui-") as temp:
         api = web.Api()
         api.bind(FakeWindow())  # type: ignore[arg-type]

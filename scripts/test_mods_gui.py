@@ -138,6 +138,79 @@ class MissingBeforePlay(ModsCase):
         self.assertIn("Close Minecraft first", self.pushed("onError")[0])
 
 
+class Browsing(ModsCase):
+    def setUp(self) -> None:
+        super().setUp()
+        for number in range(45):
+            self.service.add(f"lamp-{number}", f"L{number}", jar(f"lamp-{number}"))
+
+    def search(self, *args) -> dict:
+        self.api._push.reset_mock()
+        self.assertTrue(self.api.search_content(*args)["ok"])
+        self.assertFalse(self.api._busy)
+        return self.pushed("onResults")[0] if self.pushed("onResults") else {}
+
+    def test_pages_until_the_end(self) -> None:
+        seen = []
+        for offset, count in ((0, 20), (20, 20), (40, 5)):
+            page = self.search("lamp", "mod", VERSION, "downloads", "utility", offset)
+            self.assertEqual((page["offset"], page["total"], len(page["results"])), (offset, 45, count))
+            seen += [hit["slug"] for hit in page["results"]]
+        self.assertEqual(len(set(seen)), 45)
+        sent = self.service.searches[-1]
+        self.assertEqual((sent["index"], sent["offset"]), ("downloads", "40"))
+        self.assertIn("categories:utility", sent["facets"])
+        self.assertIn("categories:fabric", sent["facets"])
+
+    def test_what_the_page_sends_is_checked(self) -> None:
+        self.search("lamp", "mod", VERSION, "sideways", 'x"],["versions:1.0', "20")
+        sent = self.service.searches[-1]
+        self.assertEqual((sent["index"], sent["offset"]), ("relevance", "0"))
+        self.assertNotIn("1.0", sent["facets"])
+        self.search("lamp", "plugin", VERSION)
+        self.assertEqual((len(self.service.searches), len(self.pushed("onError"))), (1, 2))
+
+    def test_no_words_shows_the_most_used(self) -> None:
+        self.assertEqual(self.search("  ", "shader", VERSION)["total"], 45)
+        self.assertEqual(self.service.searches[-1]["index"], "downloads")
+
+    def details(self, project: str, version: str = VERSION) -> dict:
+        self.api._push.reset_mock()
+        self.assertTrue(self.api.content_details(project, version)["ok"])
+        return (self.pushed("onLoaded") or self.pushed("onError"))[0]
+
+    def test_one_project(self) -> None:
+        self.service.add("fabric-api", "API", jar("fabric-api"))
+        self.service.add("menu", "MENU", jar("menu"))
+        self.service.add("torch", "TORCH", jar("torch"), version="2.5", dependencies=[
+            {"project_id": "API", "version_id": None, "dependency_type": "required"},
+            {"project_id": "MENU", "version_id": None, "dependency_type": "optional"}])
+        self.service.projects["TORCH"].update(
+            body="# Hi <script>hidden</script>\n[x](javascript:hidden)", source_url="javascript:hidden",
+            wiki_url="https://example.org/wiki", client_side="required", server_side="unsupported", license={"id": "MIT"})
+        self.api._busy = True  # Reading goes on while something installs.
+        page = self.details("torch")
+        self.assertEqual((page["needs"], page["optional"], page["version"]["number"]), (["Fabric Api"], ["Menu"], "2.5"))
+        self.assertEqual([entry["label"] for entry in page["links"]], ["Modrinth page", "Wiki"])
+        self.assertEqual((page["side"], page["license"]), ("Works on any server", "MIT"))
+        self.assertNotIn("hidden", str(page["body"]))
+        self.assertIsNone(self.details("torch", "1.20.1")["version"])
+
+    def test_no_such_project(self) -> None:
+        self.assertIn("no such project", self.details("gone")["error"])
+        for name in ("../../user", "a/b", "", None, "a" * 99, "a?b"):
+            self.assertFalse(self.api.content_details(name, VERSION)["ok"], name)
+
+    def test_links_open_only_ordinary_addresses(self) -> None:
+        with patch("webbrowser.open") as opened:
+            for bad in ("javascript:x", "file:///C:/x.txt", "ms-settings:", "https://", None, "https://user:pass@example.org",
+                        "https://example.org\\@other", "https://a b", "C:/x.txt", "https://a:b/"):
+                self.assertFalse(self.api.open_link(bad)["ok"], bad)
+            opened.assert_not_called()
+            self.assertTrue(self.api.open_link("https://example.org/a?b=c#d")["ok"])
+            opened.assert_called_once_with("https://example.org/a?b=c#d")
+
+
 class UndoButton(ModsCase):
     def test_update_undo_and_refusals(self) -> None:
         self.enterContext(patch.object(disk, "recycle", side_effect=lambda p: shutil.rmtree(p) or True))

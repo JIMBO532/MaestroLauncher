@@ -3,19 +3,51 @@
 from __future__ import annotations
 
 import logging
+import re
+import webbrowser
 from typing import Optional
 
-from core import dependencies, installer, modundo
+from core import browse, dependencies, installer, markdown, modundo
 from core.installer import InstallError
 from core.mods import ModError
 from core.modundo import UndoError
-from gui_web.api_extra import BUSY_MESSAGE, UNEXPECTED, _Refusal
+from gui_web.api_extra import BUSY_MESSAGE, MOD_LOADER, UNEXPECTED, _Refusal
 
 LOG = logging.getLogger("maestro.mods")
+_PROJECT = re.compile(r"[\w!@$()`.+,\"\-']{1,64}", re.ASCII)  # Modrinth's own rule for slugs
 
 
 class ModsApi:
     """Mixed into app.Api. Only version and selection IDs cross the bridge."""
+
+    # -- browsing Modrinth -----------------------------------------------------
+
+    def content_categories(self) -> dict:
+        return {"ok": True, "categories": browse.CATEGORIES}
+
+    def content_details(self, project: str, version: str) -> dict:
+        """One project's page, pushed as details.onLoaded. Reading never waits for another job."""
+        if not isinstance(project, str) or not _PROJECT.fullmatch(project):
+            return {"ok": False, "error": "Modrinth has no such project."}
+        return self._spawn("maestro-content-details", self._content_details_worker, project, str(version))
+
+    def _content_details_worker(self, project: str, version: str) -> None:
+        try:
+            found = browse.details(project, version, MOD_LOADER)
+        except Exception as exc:  # noqa: BLE001 -- ModError says it in plain words
+            if not isinstance(exc, ModError):
+                LOG.exception("Reading a project page failed")
+                exc = ModError("Modrinth's answer could not be read. Try again later.")
+            self._push("details", "onError", {"project": project, "error": str(exc)})
+            return
+        self._push("details", "onLoaded", {**found, "project": project})
+
+    def open_link(self, url: str) -> dict:
+        """Open a link from a project page in the browser: an ordinary web address or nothing."""
+        if not (link := markdown.safe_link(url)):
+            return {"ok": False, "error": "That link is not an ordinary web address, so it was not opened."}
+        webbrowser.open(link)
+        return {"ok": True}
 
     # -- undo the last update --------------------------------------------------
 

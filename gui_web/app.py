@@ -59,6 +59,7 @@ from core import (
     accounts,
     auth,
     backups,
+    browse,
     dependencies,
     disk,
     imports,
@@ -126,8 +127,6 @@ MOD_LOADER = "fabric"
 VARIANTS = ("fabric", "optimized", "vanilla")
 VARIANT_LABELS = {"fabric": "Fabric", "optimized": "Fabric · Optimized", "vanilla": "Vanilla"}
 
-# Enough to fill the list without a scrollbar marathon.
-CONTENT_SEARCH_LIMIT = 10
 
 # Same treatment as the bundled screenshot: cap the long edge and re-encode
 # as JPEG so a phone photo dropped in here doesn't ship at multiple megabytes.
@@ -2719,24 +2718,23 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
     # thread and report back through window.__maestro.content rather than
     # making the page wait on this call's return value.
 
-    def search_content(self, query: str, project_type: str, version: str) -> dict:
+    def search_content(
+        self, query: str, project_type: str, version: str, sort: str = "relevance", category: str = "", offset: int = 0,
+    ) -> dict:
         if not self._claim():
             return {"ok": False, "error": "Something else is still running."}
         return self._start_job(
-            "maestro-content-search", self._search_content_worker, query, project_type, version
+            "maestro-content-search", self._search_content_worker, str(query), project_type, version,
+            sort, category, offset if isinstance(offset, int) else 0,
         )
 
-    def _search_content_worker(self, query: str, project_type: str, version: str) -> None:
-        self._push("content", "onStatus", f'Searching Modrinth for "{query}"...')
-        self._status(f'Searching Modrinth for "{query}" ({project_type}, {version})...')
+    def _search_content_worker(
+        self, query: str, project_type: str, version: str, sort: str = "relevance", category: str = "", offset: int = 0,
+    ) -> None:
+        self._status(f'Searching Modrinth for "{query}" ({project_type}, {version})...' if query.strip()
+                     else f"Asking Modrinth ({project_type}, {version})...")
         try:
-            results = mods.search_projects(
-                query,
-                game_version=version or None,
-                loader=MOD_LOADER,
-                project_type=project_type,
-                limit=CONTENT_SEARCH_LIMIT,
-            )
+            page = browse.search(query, project_type, version, MOD_LOADER, sort, category, offset)
         except Exception as exc:  # noqa: BLE001 -- ModError, or anything that would keep the lock
             if not isinstance(exc, ModError):
                 LOG.exception("Searching Modrinth failed unexpectedly")
@@ -2754,10 +2752,10 @@ class Api(ModsApi, ExtraApi, InstanceApi, FriendsApi):
                 "downloads": r.downloads,
                 "iconUrl": r.icon_url,
             }
-            for r in results
+            for r in page.results
         ]
-        self._push("content", "onResults", {"results": payload})
-        self._result(f"{len(payload)} result(s) for “{query}”.")
+        self._push("content", "onResults", {"results": payload, "offset": offset, "total": page.total})
+        self._result(f"{page.total:,} result(s)" + (f" for “{query}”." if query.strip() else "."))
 
     def install_content(
         self, project: str, project_type: str, version: str, variant: str = "fabric",

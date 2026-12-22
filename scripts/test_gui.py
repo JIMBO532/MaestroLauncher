@@ -218,7 +218,7 @@ def test_failed_jobs_unlock() -> None:
     """A job that fails must release the busy flag and say what happened."""
     print("\nThe page after a failed job\n")
 
-    real_search = mods.search_projects
+    real_search = mods.search_page
     real_install = dependencies.plan_install
     real_ensure = web.Api._ensure_profile
 
@@ -239,7 +239,7 @@ def test_failed_jobs_unlock() -> None:
         try:
             cases: list[tuple[str, str, Callable[[web.Api], dict]]] = []
 
-            mods.search_projects = raiser(ModError("modrinth returned 503"))
+            mods.search_page = raiser(ModError("modrinth returned 503"))
             dependencies.plan_install = raiser(ModError("no version for 1.21.1"))
 
             cases.append(
@@ -278,7 +278,7 @@ def test_failed_jobs_unlock() -> None:
             check("a second job is refused while one runs", refused.get("ok") is False, repr(refused))
             check("the refusal leaves the job running", api._busy is True)
         finally:
-            mods.search_projects = real_search
+            mods.search_page = real_search
             dependencies.plan_install = real_install
             web.Api._ensure_profile = real_ensure
 
@@ -1404,7 +1404,7 @@ def test_robustness() -> None:
                 "a version install (RuntimeError)", "maestro-install",
                 lambda api: api.install_variant("1.21.1", "fabric"), temp, TEST_ACCOUNT,
             )
-            patch(mods, "search_projects", raiser(RuntimeError("boom")))
+            patch(mods, "search_page", raiser(RuntimeError("boom")))
             run_case(
                 "a search (RuntimeError)", "maestro-content-search",
                 lambda api: api.search_content("sodium", "mod", "1.21.1"), temp, TEST_ACCOUNT,

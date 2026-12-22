@@ -1332,7 +1332,10 @@
       preflightRamButton,
       preflightRepairButton,
       preflightMissingButton,
-      preflightLaunchButton
+      preflightLaunchButton,
+      sortSelect,
+      categorySelect,
+      moreButton
     ];
     Array.prototype.forEach.call(
       contentPanel.querySelectorAll(".content-panel__type, .content-panel__result-install"),
@@ -2600,6 +2603,7 @@
   }
 
   function openContentPanel() {
+    loadCategories();
     measureDockClearance();
     contentPanel.hidden = false;
     contentToggle.setAttribute("aria-expanded", "true");
@@ -2629,7 +2633,37 @@
     resultsHint.hidden = false;
   }
 
+  var sortSelect = document.getElementById("content-sort");
+  var categorySelect = document.getElementById("content-category");
+  var moreButton = document.getElementById("content-more");
+  // The search on screen, so Load more goes on with it and not with what was typed since.
+  var lastSearch = null;
+  var categories = {};
+
+  function fillCategories() {
+    categorySelect.textContent = "";
+    [""].concat(categories[currentContentType] || []).forEach(function (name) {
+      var option = document.createElement("option");
+      option.value = name;
+      option.textContent = name ? name.charAt(0).toUpperCase() + name.slice(1).replace(/-/g, " ") : "All categories";
+      categorySelect.appendChild(option);
+    });
+  }
+
+  function loadCategories() {
+    if (!hasBridge() || categories.mod) return;
+    bridge.content_categories().then(function (result) {
+      if (!result || !result.ok) return;
+      categories = result.categories;
+      fillCategories();
+    });
+  }
+  fillCategories();
+
   function clearResults() {
+    lastSearch = null;
+    moreButton.hidden = true;
+    closeDetails();
     var rows = resultsList.querySelectorAll(".content-panel__result");
     Array.prototype.forEach.call(rows, function (row) {
       row.remove();
@@ -2644,6 +2678,7 @@
         other.setAttribute("aria-selected", other === button ? "true" : "false");
       });
       clearResults();
+      fillCategories();
       showHint("Search Modrinth for " + CONTENT_TYPE_LABELS[currentContentType] + ".");
     });
   });
@@ -2654,7 +2689,6 @@
 
   function doContentSearch() {
     var query = searchInput.value.trim();
-    if (!query) return;
     if (!currentSelection) {
       showHint("Pick a version on the home screen first.");
       return;
@@ -2664,18 +2698,62 @@
       return;
     }
     clearResults();
-    showHint('Searching Modrinth for "' + query + '" (' + currentContentType + ", " + currentSelection.version + ")...");
-    bridge.search_content(query, currentContentType, currentSelection.version).then(function (result) {
-      if (result && !result.ok) showHint(result.error || "Search could not start.");
+    showHint(query
+      ? 'Searching Modrinth for "' + query + '" (' + currentContentType + ", " + currentSelection.version + ")..."
+      : "Looking up " + CONTENT_TYPE_LABELS[currentContentType] + " for " + currentSelection.version + "...");
+    lastSearch = {
+      query: query, type: currentContentType, version: currentSelection.version,
+      sort: sortSelect.value, category: categorySelect.value, offset: 0
+    };
+    runSearch(function (error) { showHint(error || "Search could not start."); });
+  }
+
+  function runSearch(refused) {
+    var s = lastSearch;
+    bridge.search_content(s.query, s.type, s.version, s.sort, s.category, s.offset).then(function (result) {
+      if (result && !result.ok) refused(result.error);
     });
   }
+
+  function resetMore(text) {
+    moreButton.disabled = false;
+    moreButton.textContent = text || "Load more";
+  }
+
+  moreButton.addEventListener("click", function () {
+    if (!lastSearch || !hasBridge()) return;
+    moreButton.disabled = true;
+    moreButton.textContent = "Loading...";
+    runSearch(function (error) {
+      resetMore("Try again");
+      if (error) holdStatus(error, "error");
+    });
+  });
+
+  // Choosing an order or a category is a search in itself.
+  [sortSelect, categorySelect].forEach(function (select) {
+    select.addEventListener("change", doContentSearch);
+  });
 
   searchButton.addEventListener("click", doContentSearch);
   searchInput.addEventListener("keydown", function (event) {
     if (event.key === "Enter") doContentSearch();
   });
 
+  function closeDetails() {
+    if (window.__maestro.details) window.__maestro.details.close();
+  }
+
   resultsList.addEventListener("click", function (event) {
+    var title = event.target.closest(".content-panel__result-title");
+    if (title && currentSelection) {
+      var chosen = title.closest(".content-panel__result");
+      window.__maestro.details.open(chosen.getAttribute("data-project"), title.textContent, currentSelection.version, {
+        install: function () { chosen.querySelector(".content-panel__result-install").click(); },
+        back: function () { title.focus(); }
+      });
+      return;
+    }
     var button = event.target.closest(".content-panel__result-install");
     if (!button) return;
     if (button.getAttribute("data-state") !== "not-installed") return;
@@ -2766,24 +2844,34 @@
     },
     onResults: function (payload) {
       var results = (payload && payload.results) || [];
-      clearResults();
-      if (!results.length) {
+      var offset = (payload && payload.offset) || 0;
+      var search = lastSearch;
+      if (!offset) clearResults();
+      lastSearch = search;
+      if (!results.length && !offset) {
         showHint("Nothing matched that search.");
         return;
       }
       resultsHint.hidden = true;
       results.forEach(function (hit) {
+        // The list moves while someone reads it: the next page can repeat a project.
+        if (findResultRow(hit.slug || hit.projectId)) return;
         var fragment = resultTemplate.content.cloneNode(true);
         var row = fragment.querySelector(".content-panel__result");
         row.setAttribute("data-project", hit.slug || hit.projectId);
         row.querySelector(".content-panel__result-title").textContent = hit.title;
         row.querySelector(".content-panel__result-meta").textContent =
           hit.author + " — " + hit.downloads.toLocaleString() + " downloads";
-        resultsList.appendChild(fragment);
+        row.querySelector(".content-panel__result-about").textContent = hit.description || "";
+        resultsList.insertBefore(fragment, moreButton);
       });
+      resetMore();
+      if (lastSearch) lastSearch.offset = offset + results.length;
+      moreButton.hidden = !lastSearch || !results.length || offset + results.length >= (payload.total || 0);
     },
     onError: function (message) {
-      showHint("Search failed: " + message);
+      if (lastSearch && lastSearch.offset) resetMore("Try again");
+      else showHint("Search failed: " + message);
     },
     onInstallProgress: function (payload) {
       var row = findResultRow(payload.project);

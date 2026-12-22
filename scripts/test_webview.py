@@ -48,6 +48,7 @@ class Fixture:
         self._invite_error = ""
         self._betas = []
         self._installs = []
+        self._searches, self._opened = [], []
         self._undo = 0
         self._big = self._servers = None
 
@@ -135,6 +136,32 @@ class Fixture:
             "key": self._mods_key, "title": "Example", "undo": self._undo,
             "mods": [{"fileName": "fixture.jar", "enabled": True, "name": "Fixture", "version": "1"}],
         })
+
+    def content_categories(self) -> dict:
+        return {"ok": True, "categories": {"mod": ["utility", "game-mechanics"], "shader": ["low"]}}
+
+    def search_content(self, query: str, kind: str, version: str, sort: str, category: str, offset: int) -> dict:
+        self._searches.append((query, kind, sort, category, offset))
+        # The second page repeats one of the first, as when the list moves in between.
+        first = offset - 1 if offset else 0
+        return self._send("content", "onResults", {"offset": offset, "total": 40, "results": [
+            {"slug": f"p{n}", "title": f"P{n}", "author": "a", "downloads": 5, "description": "<i>words</i>"}
+            for n in range(first, first + 20)]})
+
+    def content_details(self, project: str, version: str) -> dict:
+        if project == "p1":
+            return self._send("details", "onError", {"project": project, "error": "Modrinth is away"})
+        return self._send("details", "onLoaded", {
+            "project": project, "title": "Lamp", "description": "Short", "downloads": 5, "followers": 6, "updated": "2026-01-01",
+            "license": "MIT", "side": "", "version": {"number": "1.0", "date": "2026-01-01", "type": "beta"},
+            "needs": ["Fabric API"], "optional": [], "links": [{"label": "Wiki", "url": "https://example.org/w"}],
+            "body": [{"kind": "heading", "level": 1, "spans": [{"text": "<b>Hi</b>"}]},
+                     {"kind": "item", "level": 0, "spans": [{"text": "site", "href": "https://example.org/x", "bold": True}]},
+                     {"kind": "code", "level": 0, "spans": [{"text": "<script>"}]}, {"kind": "rule", "level": 0, "spans": []}]})
+
+    def open_link(self, url: str) -> dict:
+        self._opened.append(url)
+        return {"ok": True}
 
     def install_content(self, project: str, kind: str, version: str, variant: str, accepted: list) -> dict:
         self._installs.append(accepted)
@@ -442,6 +469,49 @@ def needs_scenario(api: Fixture, js, expect) -> None:
     del api._plays[plays:]
 
 
+def browse_scenario(api: Fixture, js, expect) -> None:
+    rows = "el('content-results').querySelectorAll('.content-panel__result').length"
+    js("esc(); press('content-toggle')")
+    expect("categories come from the launcher", "el('content-category').options.length === 3 && el('content-category').options[2].text === 'Game mechanics'")
+    js("el('content-search-input').value = 'lamp'; press('content-search-button')")
+    expect("a first page", f"{rows} === 20 && !el('content-more').hidden && !el('content-results').querySelector('i')")
+    js("el('content-search-input').value = 'typed since'; press('content-more')")
+    expect("Load more adds the next page without repeats", f"{rows} === 39 && el('content-results').lastElementChild === el('content-more')")
+    js("press('content-more')")
+    expect("the end is the end", "el('content-more').hidden")
+    js("el('content-search-input').value = ''; el('content-sort').value = 'newest'; el('content-sort').dispatchEvent(new Event('change'))")
+    expect("another order starts over", f"{rows} === 20")
+    js("el('content-category').value = 'utility'; el('content-category').dispatchEvent(new Event('change'))")
+    expect("so does a category", f"{rows} === 20 && !el('content-more').hidden")
+    wanted = [("lamp", "mod", "relevance", "", 0), ("lamp", "mod", "relevance", "", 20), ("lamp", "mod", "relevance", "", 40),
+              ("", "mod", "newest", "", 0), ("", "mod", "newest", "utility", 0)]
+    if api._searches != wanted:
+        raise AssertionError(f"Wrong searches: {api._searches}")
+
+    title = "el('content-results').querySelectorAll('.content-panel__result-title')"
+    js(f"{title}[0].click()")
+    expect("a project's page is text only", "!el('content-details').hidden && el('content-results').hidden"
+           " && el('content-details').innerText.includes('<b>Hi</b>') && el('content-details').querySelector('pre').textContent === '<script>'"
+           " && !el('content-details').querySelector('b, script, a, img') && el('content-details').innerText.includes('Also needs Fabric API')")
+    js("el('content-details').querySelector('li button').click()")
+    expect("a link is opened by Python", "true")
+    js("btn('content-details', '← Back').click()")
+    expect("Back returns to the place in the list", f"el('content-details').hidden && !el('content-panel').hidden && {rows} === 20 && document.activeElement === {title}[0]")
+    if api._opened != ["https://example.org/x"]:
+        raise AssertionError(f"Wrong links: {api._opened}")
+    js(f"{title}[1].click()")
+    expect("a page that fails says so", "el('content-details').innerText.includes('Modrinth is away')")
+    js("btn('content-details', '← Back').click()")
+    js(f"{title}[2].click()")
+    expect("another page", "!!btn('content-details', 'Install')")
+    js("btn('content-details', 'Install').click()")
+    expect("Install works from there", "!el('content-panel').hidden && el('content-details').hidden && !!btn('content-panel', 'Install all 2')")
+    api._installs.clear()
+    js("el('content-panel').querySelector('[data-type=shader]').click()")
+    expect("another type starts clean", f"{rows} === 0 && el('content-more').hidden && el('content-category').options.length === 2")
+    js("el('content-panel').querySelector('[data-type=mod]').click()")
+
+
 def undo_scenario(api: Fixture, js, expect) -> None:
     js("esc(); press('mods-toggle')")
     expect("no undo without an update", "el('mods-panel').querySelector('.x-item') && el('mods-undo').hidden")
@@ -694,6 +764,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
             raise AssertionError("Instance RAM fix lost the Join selection")
         js("esc()")
         friends_scenario(api, js, expect)
+        browse_scenario(api, js, expect)
         needs_scenario(api, js, expect)
         undo_scenario(api, js, expect)
         broken_scenario(api, js, expect)

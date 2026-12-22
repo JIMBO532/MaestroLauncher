@@ -206,10 +206,22 @@
              placeholder="Search Modrinth&hellip;" autocomplete="off" spellcheck="false">
       <button class="content-panel__search-button" id="content-search-button" type="button">Search</button>
     </div>
+    <div class="content-panel__filters">
+      <select class="x-select" id="content-sort" aria-label="Sort by">
+        <option value="relevance">Best match</option>
+        <option value="downloads">Most downloads</option>
+        <option value="follows">Most followed</option>
+        <option value="newest">Newest</option>
+        <option value="updated">Recently updated</option>
+      </select>
+      <select class="x-select" id="content-category" aria-label="Category"></select>
+    </div>
 
     <div class="content-panel__results" id="content-results">
       <div class="content-panel__hint" id="content-hint">Search Modrinth for mods.</div>
+      <button class="content-panel__more" id="content-more" type="button" hidden>Load more</button>
     </div>
+    <div class="content-details" id="content-details" role="region" aria-label="Details" tabindex="-1" hidden></div>
 
     <button class="content-panel__add-files" id="content-add-files" type="button">Add files from your computer&hellip;</button>
 
@@ -219,7 +231,8 @@
   <template id="content-result-template">
     <div class="content-panel__result">
       <div class="content-panel__result-main">
-        <div class="content-panel__result-title"></div>
+        <button class="content-panel__result-title" type="button" title="Show details"></button>
+        <div class="content-panel__result-about"></div>
         <div class="content-panel__result-meta"></div>
       </div>
       <button class="content-panel__result-install" type="button" data-state="not-installed">Install</button>
@@ -513,6 +526,7 @@
 </main>
 
 <script src="app.js"></script>
+<script src="browse.js"></script>
 <script src="extra.js"></script>
 <script src="instances.js"></script>
 <script src="friends.js"></script>

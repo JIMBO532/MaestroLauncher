@@ -784,6 +784,8 @@ html, body {
   gap: 2px;
 }
 
+.content-panel__results[hidden] { display: none; }
+
 .content-panel__hint {
   padding: 26px 14px;
   text-align: center;
@@ -815,6 +817,98 @@ html, body {
   border-radius: 9px;
   transition: background-color var(--base) var(--ease);
 }
+
+.content-panel__filters {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: 0 10px 8px;
+}
+
+.content-panel__filters .x-select { flex: 1 1 0; min-width: 0; }
+
+.content-panel__more {
+  flex: none;
+  margin: 6px 8px 10px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.content-panel__more:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
+.content-panel__more:disabled { color: var(--muted); cursor: default; }
+.content-panel__more[hidden] { display: none; }
+
+/* One project's page, over the results. Text only: see core/markdown.py. */
+.content-details {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 2px 16px 16px;
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+
+.content-details[hidden] { display: none; }
+
+.content-details__bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 0 -16px;
+  padding: 6px 16px 8px;
+  background: rgb(14, 14, 14);
+}
+
+.content-details__back {
+  padding: 6px 8px;
+  margin-left: -8px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.content-details__back:hover { color: var(--fg); }
+.content-details h2 { margin: 4px 0; font-size: 17px; font-weight: 600; }
+.content-details h3 { margin: 16px 0 4px; font-size: 13.5px; font-weight: 600; }
+.content-details p { margin: 0 0 10px; white-space: pre-line; }
+.content-details ul { margin: 0 0 10px; padding-left: 18px; }
+.content-details li[data-level="1"] { margin-left: 14px; }
+.content-details li[data-level="2"], .content-details li[data-level="3"] { margin-left: 28px; }
+.content-details hr { margin: 14px 0; border: 0; border-top: 1px solid rgba(255, 255, 255, 0.12); }
+.content-details code { font-family: Consolas, monospace; font-size: 11.5px; }
+.content-details pre { margin: 0 0 10px; padding: 10px; overflow-x: auto; border-radius: 8px; background: rgba(255, 255, 255, 0.05); }
+.content-details blockquote { margin: 0 0 10px; color: var(--muted); }
+.content-details__facts { color: var(--muted); font-size: 11.5px; }
+.content-details__facts strong { color: var(--fg); font-weight: 600; }
+
+.content-details__link {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--blue-lift);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.content-details__links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; }
 
 /* What comes along with a mod, under its row. */
 .content-panel__needs {
@@ -849,6 +943,30 @@ html, body {
   flex: 1 1 auto;
   min-width: 0;
 }
+
+.content-panel__result-about {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+button.content-panel__result-title {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.content-panel__result-title:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 .content-panel__result-title {
   font-size: 12.5px;

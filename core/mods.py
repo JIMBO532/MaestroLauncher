@@ -117,6 +117,12 @@ class SearchResult:
 
 
 @dataclass(frozen=True)
+class SearchPage:
+    results: list[SearchResult]
+    total: int  # how many there are in all, for "Load more"
+
+
+@dataclass(frozen=True)
 class ModFile:
     """A specific downloadable file: one version of one project."""
 
@@ -136,6 +142,7 @@ class ModFile:
     loaders: tuple[str, ...]
     # Projects the author marked as required: (project ID, exact version ID or "").
     requires: tuple[tuple[str, str], ...] = ()
+    optional: tuple[str, ...] = ()
 
     @property
     def is_stable(self) -> bool:
@@ -275,7 +282,21 @@ def search_projects(
     offset: int = 0,
     index: str = "relevance",
 ) -> list[SearchResult]:
-    """Search Modrinth, optionally narrowed to a game version and loader.
+    """The first projects :func:`search_page` finds."""
+    return search_page(query, game_version, loader, project_type, limit, offset, index).results
+
+
+def search_page(
+    query: str,
+    game_version: Optional[str] = None,
+    loader: Optional[str] = None,
+    project_type: str = "mod",
+    limit: int = 10,
+    offset: int = 0,
+    index: str = "relevance",
+    category: str = "",
+) -> SearchPage:
+    """Search Modrinth, optionally narrowed to a game version, loader and category.
 
     ``loader`` is ignored for project types that have none (resource packs and
     friends), where sending it would filter every result away.
@@ -295,6 +316,8 @@ def search_projects(
         facets.append([f"versions:{game_version}"])
     if loader and project_type not in LOADERLESS_TYPES:
         facets.append([f"categories:{loader}"])
+    if category:
+        facets.append([f"categories:{category}"])
 
     params: dict[str, Any] = {
         "query": query,
@@ -310,7 +333,7 @@ def search_projects(
     if hits is None:
         raise ModError("Modrinth search returned no result list.")
 
-    return [
+    results = [
         SearchResult(
             project_id=hit.get("project_id", ""),
             slug=hit.get("slug", ""),
@@ -326,6 +349,7 @@ def search_projects(
         )
         for hit in hits
     ]
+    return SearchPage(results, int(payload.get("total_hits") or offset + len(results)))
 
 
 def get_project_type(project: str) -> str:
@@ -429,6 +453,10 @@ def mod_file(version: dict, project_type: str, project: str) -> ModFile:
             for entry in version.get("dependencies") or ()
             if isinstance(entry, dict) and entry.get("dependency_type") == "required"
             and (entry.get("project_id") or entry.get("version_id"))
+        ),
+        optional=tuple(
+            str(entry["project_id"]) for entry in version.get("dependencies") or ()
+            if isinstance(entry, dict) and entry.get("dependency_type") == "optional" and entry.get("project_id")
         ),
     )
 

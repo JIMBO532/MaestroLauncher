@@ -87,6 +87,8 @@ class FakeModrinth:
             offset, limit = int(query.get("offset", ["0"])[0]), int(query.get("limit", ["10"])[0])
             hits = [{**p, "project_id": p["id"], "author": "someone", "downloads": 1, "follows": 1,
                      "categories": [], "versions": []} for p in self.projects.values()]
+            words = query.get("query", [""])[0].lower()
+            hits = [hit for hit in hits if words in hit["title"].lower()]
             return {"hits": hits[offset:offset + limit], "total_hits": len(hits), "offset": offset, "limit": limit}
         if parts == ["projects"]:
             return [p for key in listed["ids"] if (p := self._project(key))]

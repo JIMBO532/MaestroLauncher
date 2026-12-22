@@ -631,14 +631,60 @@ def download_verified(
 # --------------------------------------------------------------------------- updates
 
 
+# Which release channels a mod may move to, by the channel it is on now. A
+# stable build never turns into a beta by itself.
+_CHANNELS = {
+    "release": ("release",),
+    "beta": ("release", "beta"),
+    "alpha": ("release", "beta", "alpha"),
+}
+
+
+def _newest_versions(
+    current: dict[str, dict], hashes: list[str], minecraft_version: str, loader: str, allow_prerelease: bool,
+) -> dict[str, dict]:
+    """hash -> the version Modrinth offers for it, staying on its channel."""
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for sha512 in hashes:
+        kind = "alpha" if allow_prerelease else str(current.get(sha512, {}).get("version_type"))
+        groups.setdefault(_CHANNELS.get(kind, _CHANNELS["release"]), []).append(sha512)
+    offered: dict[str, dict] = {}
+    for channels, group in groups.items():
+        payload = _api_post("/version_files/update", {
+            "hashes": group,
+            "algorithm": "sha512",
+            "loaders": [loader],
+            "game_versions": [minecraft_version],
+            "version_types": list(channels),
+        })
+        if not isinstance(payload, dict):
+            raise ModUnavailable("Modrinth sent an unexpected answer to an update check.")
+        # Checked here too: a server that ignored version_types must not be
+        # what turns a stable mod into a beta.
+        offered.update({str(key): version for key, version in payload.items()
+                        if isinstance(version, dict) and version.get("version_type") in channels})
+    return offered
+
+
+def _is_older(offered: dict, current: Optional[dict], minecraft_version: str) -> bool:
+    """True when taking ``offered`` would go back in time. A build that is not
+    for this Minecraft version is worth replacing even by an older one."""
+    if not current or minecraft_version not in (current.get("game_versions") or ()):
+        return False
+    return str(offered.get("date_published") or "") < str(current.get("date_published") or "")
+
+
 def check_updates(
-    instance_directory: Path | str, minecraft_version: str, loader: str = "fabric"
+    instance_directory: Path | str, minecraft_version: str, loader: str = "fabric",
+    allow_prerelease: bool = False,
 ) -> list[ModUpdate]:
-    """Ask Modrinth, in one request, for the newest compatible build of every mod.
+    """Ask Modrinth for the newest compatible build of every mod.
 
     Each mod comes back as ``update_available`` (with the new file's details),
     ``up_to_date``, or ``untracked`` (not from Modrinth, or no build for this
-    Minecraft version and loader). Raises ModManagerUnavailable when offline.
+    Minecraft version and loader). A stable build is only ever offered stable
+    ones, and a beta also betas, unless ``allow_prerelease``. Raises
+    ModManagerUnavailable when offline.
     """
     files: list[tuple[Path, str]] = []
     for path in _scan(instance_directory):
@@ -649,25 +695,33 @@ def check_updates(
     if not files:
         return []
 
-    body = {
-        "hashes": sorted({sha for _, sha in files}),
-        "algorithm": "sha512",
-        "loaders": [loader],
-        "game_versions": [minecraft_version],
-    }
+    hashes = sorted({sha for _, sha in files})
     try:
-        payload = _api_post("/version_files/update", body)
+        current = _api_post("/version_files", {"hashes": hashes, "algorithm": "sha512"})
+        if not isinstance(current, dict):
+            raise ModUnavailable("Modrinth sent an unexpected answer to a file lookup.")
+        current = {str(key): version for key, version in current.items() if isinstance(version, dict)}
+        # Asking about files Modrinth does not know would answer nothing.
+        known = [sha for sha in hashes if sha in current]
+        payload = _newest_versions(current, known, minecraft_version, loader, allow_prerelease)
     except ModError as exc:
         raise _plain_modrinth_error(exc) from exc
-    if not isinstance(payload, dict):
-        raise ModManagerUnavailable("Modrinth sent an unexpected answer. Try again later.")
 
     results: list[ModUpdate] = []
     for path, sha512 in files:
         enabled = _is_enabled_name(path.name)
+        installed = current.get(sha512)
         version = payload.get(sha512)
-        if not isinstance(version, dict):
-            results.append(ModUpdate(path.name, enabled, UNTRACKED, sha512))
+        if version is None:
+            # Right for this game and loader, with nothing on its own channel
+            # to move to, is up to date.
+            fits = installed is not None and minecraft_version in (installed.get("game_versions") or ()) and (
+                loader in (installed.get("loaders") or ()))
+            results.append(ModUpdate(
+                path.name, enabled, UP_TO_DATE if fits else UNTRACKED, sha512,
+                project_id=str(installed.get("project_id") or "") or None if fits else None,
+                current_version_id=str(installed.get("id") or "") or None if fits else None,
+            ))
             continue
         version_files = [f for f in (version.get("files") or []) if isinstance(f, dict)]
         primary = next((f for f in version_files if f.get("primary")), None) or (
@@ -678,7 +732,7 @@ def check_updates(
             str((f.get("hashes") or {}).get("sha512", "")).lower() == sha512
             for f in version_files
         )
-        if same or primary is None or not primary.get("url"):
+        if same or primary is None or not primary.get("url") or _is_older(version, installed, minecraft_version):
             results.append(
                 ModUpdate(
                     path.name,
@@ -686,7 +740,7 @@ def check_updates(
                     UP_TO_DATE,
                     sha512,
                     project_id=project_id,
-                    current_version_id=str(version.get("id") or "") or None,
+                    current_version_id=str((installed or version).get("id") or "") or None,
                 )
             )
             continue
@@ -779,6 +833,7 @@ def update_all(
     loader: str = "fabric",
     on_progress: Optional[ProgressCallback] = None,
     cancel_event: Optional[threading.Event] = None,
+    allow_prerelease: bool = False,
 ) -> UpdateSummary:
     """Update every Modrinth-tracked mod that has a newer compatible build.
 
@@ -788,7 +843,7 @@ def update_all(
     Mods Modrinth doesn't know are never touched. One mod failing does not stop
     the others. Cancelling stops between (or during) downloads and leaves every
     mod not yet reached as it was. Raises ModManagerUnavailable if the update
-    check itself can't reach Modrinth.
+    check itself can't reach Modrinth. Channels as in :func:`check_updates`.
     """
     folder = mods_directory(instance_directory)
     summary = UpdateSummary()
@@ -798,7 +853,7 @@ def update_all(
             on_progress(Progress(status, current, total))
 
     emit("Checking for mod updates", 0, 0)
-    updates = check_updates(instance_directory, minecraft_version, loader)
+    updates = check_updates(instance_directory, minecraft_version, loader, allow_prerelease)
     pending = [u for u in updates if u.update_available]
     for update in updates:
         if update.status == UP_TO_DATE:

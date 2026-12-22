@@ -171,15 +171,27 @@ def summarize_crash_report(path: Path | str) -> Optional[str]:
     return reason
 
 
+_SERVER_FLAGS = ("--quickPlayMultiplayer", "--server")
+
+
 def redact(command: Sequence[str], token: str) -> list[str]:
-    """Copy a command with the access token replaced, safe to print or log.
+    """Copy a command with the access token and any joined server replaced, safe
+    to print or log. The server may be a friend's home connection.
 
     Replaces the token wherever it appears, including inside a longer argument
     such as ``--accessToken=<token>``, not only when it is a whole argument.
     """
-    if not token:
-        return list(command)
-    return [REDACTED if part == token else part.replace(token, REDACTED) for part in command]
+    safe: list[str] = []
+    for part in command:
+        if token:
+            part = part.replace(token, REDACTED)
+        flag, equals, _address = part.partition("=")
+        if flag in _SERVER_FLAGS and equals:
+            part = f"{flag}={REDACTED}"
+        elif safe and safe[-1] in _SERVER_FLAGS:
+            part = REDACTED
+        safe.append(part)
+    return safe
 
 
 def _redact_text(text: str, token: str) -> str:

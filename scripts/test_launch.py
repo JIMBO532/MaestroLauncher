@@ -169,6 +169,12 @@ def main() -> int:
     redacted = redact(command, DUMMY_TOKEN)
     check("redact() removes the token", DUMMY_TOKEN not in redacted and REDACTED in redacted)
     check("redact() leaves the rest alone", len(redacted) == len(command))
+    for flags in (["--quickPlayMultiplayer", "mc.example.com:25570"], ["--quickPlayMultiplayer=mc.example.com:25570"],
+                  ["--server", "mc.example.com", "--port", "25570"], ["--server=mc.example.com"]):
+        hidden = redact(["java", *flags, "--width", "854"], DUMMY_TOKEN)
+        check(f"redact() hides the server after {flags[0].split('=')[0]}",
+              "mc.example.com" not in " ".join(hidden) and hidden[-2:] == ["--width", "854"]
+              and len(hidden) == len(flags) + 3, repr(hidden))
 
     # Bad input is our error type.
     for label, call in (
@@ -199,7 +205,7 @@ def main() -> int:
         # command line, which is what the header has to redact. The child never
         # prints its argv, so it cannot reach the log by any other route.
         game = _spawn(
-            [sys.executable, "-c", program, DUMMY_TOKEN], Path(tmp), log, token=DUMMY_TOKEN
+            [sys.executable, "-c", program, DUMMY_TOKEN, "--server", "mc.example.com"], Path(tmp), log, token=DUMMY_TOKEN
         )
         code = game.wait(timeout=30)
 
@@ -211,6 +217,7 @@ def main() -> int:
         check("stderr is captured into the same log", "hello from stderr" in text)
         check("the log header records the command", "MaestroLauncher" in text)
         check("the log header hides the token", DUMMY_TOKEN not in text and REDACTED in text)
+        check("the log header hides a joined server", "mc.example.com" not in text and "--server" in text)
         check("the token stays out of the repr", DUMMY_TOKEN not in repr(game))
         check("the process is no longer running", not game.is_running())
         game.terminate()  # must be safe after exit

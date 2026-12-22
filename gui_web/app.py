@@ -3574,8 +3574,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
 
         LOG.info("Installer for %s is running; closing so it can replace the exe.", info.latest_version)
         self._status(f"Installing {info.latest_version} -- MaestroLauncher will reopen when it's done.")
-        if self._window is not None:
-            self._window.destroy()
+        self._quit()
 
     def _update_failed(self, message: str, release_url: str) -> None:
         self._failed(message)
@@ -3667,12 +3666,13 @@ def create_window(instance: Optional[str] = None) -> "webview.Window":
     )
     api.bind(window)
     api._launch_request = instance
-    api._tray = tray.Tray(window, lambda: _bring_forward(window), window.destroy, api._tray_status)
+    api._tray = tray.Tray(window, lambda: _bring_forward(window), api._quit, api._tray_status)
     singleton.listen(data_dir(), api._second_start)
+    window.events.closing += api._closing
     window.events.closed += api._friends_close
     window.events.closed += api._tray.close
     window.events.closed += api._options_stop
-    api._options_start()
+    window.events.shown += api._options_start  # The icon beside the clock needs the real window.
     placement.keep_page_whole(window)
     placement.remember(window, lambda place: _write_setting("window", place))
     _register_content_dropzone(window, api)

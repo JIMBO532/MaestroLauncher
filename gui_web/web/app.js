@@ -267,7 +267,7 @@
     settingsToggle.setAttribute("aria-expanded", "false");
   }
 
-  // -- the rest of Settings: memory, game folder, keep-open, instance folder
+  // -- the rest of Settings: memory, game folder, instance folder
 
   function readLocal(key, fallback) {
     try {
@@ -478,22 +478,6 @@
         bridge.restore_account();
       });
     });
-  });
-
-  // -- keep launcher open --
-
-  var keepOpenToggle = document.getElementById("keep-open-toggle");
-
-  function setKeepOpen(enabled) {
-    keepOpenToggle.setAttribute("aria-checked", enabled ? "true" : "false");
-  }
-
-  setKeepOpen(readLocal("maestro.keepOpen", "false") === "true");
-
-  keepOpenToggle.addEventListener("click", function (event) {
-    event.stopPropagation();
-    setKeepOpen(keepOpenToggle.getAttribute("aria-checked") !== "true");
-    writeLocal("maestro.keepOpen", keepOpenToggle.getAttribute("aria-checked"));
   });
 
   // -- open instance folder --

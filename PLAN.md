@@ -245,7 +245,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Nicknames and favourites, kept on this PC only
 - [ ] Discord status, off by default (built; waits for a Discord application ID, see `gui_web/api_options.py`)
 - [ ] Same mods as my friend
-- [ ] Keep running in the system tray
+- [x] Keep running in the system tray
 - [ ] Snapshots, off by default
 - [ ] Window size, fullscreen and Java options
 - [ ] Plain-language crash help with one-click fixes

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
+import threading
 import time
 from typing import Any, Optional
 
@@ -15,7 +17,21 @@ LOG = logging.getLogger("maestro.options")
 # Discord shows nothing without one, so the switch stays hidden until it is here.
 DISCORD_CLIENT_ID = ""
 
-NAMES = ("discord",)
+NAMES = ("tray", "discord")
+SM_SHUTTINGDOWN = 0x2000
+
+
+def _windows_is_closing() -> bool:
+    """Whether Windows, or an installer that has to replace this program, asks it to end.
+
+    Nothing may hold that up. Such a request is sent by another process; the
+    close button's comes from the window's own queue.
+    """
+    try:
+        user32 = ctypes.windll.user32
+        return bool(user32.GetSystemMetrics(SM_SHUTTINGDOWN) or user32.InSendMessage())
+    except AttributeError:
+        return False
 
 
 class OptionsApi:
@@ -23,15 +39,38 @@ class OptionsApi:
 
     _discord: Optional[discord.Status] = None
     _game_started = 0.0
+    _quitting = False
 
     def _options_start(self) -> None:
         """Once there is a window."""
         self._discord = discord.Status(os.environ.get("MAESTRO_DISCORD_CLIENT_ID", "").strip() or DISCORD_CLIENT_ID, self._discord_activity)
         self._discord.set_enabled(self._option("discord"))
+        if self._tray is not None:
+            self._tray.keep(self._option("tray"))
 
     def _options_stop(self) -> None:
         if self._discord is not None:
             self._discord.stop()
+
+    def _closing(self) -> Optional[bool]:
+        """False keeps the launcher running, out of sight, when the player chose that."""
+        if self._quitting or self._tray is None or not self._tray.kept or not self._option("tray") or _windows_is_closing():
+            return None
+        # From another thread: this one is the window's, and it is in the middle of closing.
+        threading.Thread(target=self._hide_window, name="maestro-hide", daemon=True).start()
+        return False
+
+    def _hide_window(self) -> None:
+        self._window.hide()
+        if self._x_app()._read_settings().get("trayExplained") is not True:
+            self._x_app()._write_setting("trayExplained", True)
+            self._tray.notify("MaestroLauncher is still running", "It waits beside the clock. Right-click its icon to quit.")
+
+    def _quit(self) -> None:
+        """Close for real, whatever the tray setting says."""
+        self._quitting = True
+        if self._window is not None:
+            self._window.destroy()
 
     def _option(self, name: str) -> bool:
         return self._x_app()._read_settings().get(name) is True
@@ -57,6 +96,8 @@ class OptionsApi:
             return {"ok": False, "error": "That setting does not exist."}
         if not self._x_app()._write_setting(name, on is True):
             return {"ok": False, "error": "Could not save the setting. Check free disk space and try again."}
+        if name == "tray" and self._tray is not None:
+            self._tray.keep(on is True)
         if name == "discord" and self._discord is not None:
             self._discord.set_enabled(on is True)
         return self.options_get()

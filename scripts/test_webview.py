@@ -52,7 +52,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
-        self._options = {"discord": False}
+        self._options = {"tray": False, "discord": False}
         self._wanted = self._icon = None
         self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []

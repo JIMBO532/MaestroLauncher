@@ -49,6 +49,7 @@ let broken = false;
 const control = {
   advance: (data) => (now += data.seconds),
   dump: () => ["identities", "presence", "friendships", "invites"].map((table) => sqlite.prepare(`SELECT * FROM ${table}`).all()),
+  writes: () => sqlite.prepare("SELECT total_changes() AS n").get().n,
   break: (data) => (broken = data.on),
 };
 

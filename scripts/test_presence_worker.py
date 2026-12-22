@@ -270,6 +270,23 @@ def test_invites() -> None:
             break
     check("and staying put never looks offline", online == "online")
 
+    def hour(status: str, every: float) -> int:
+        """Rows written by an hour of nothing happening. The free plan has 100,000 a day."""
+        eve.sync(status, {"kind": "playing"})
+        before = control("writes")
+        for _ in range(int(3600 / every)):
+            control("advance", seconds=every)
+            eve.sync(status, {"kind": "playing"})
+        return control("writes") - before
+
+    spent = {name: hour("online", every) for name, every in (
+        ("watching", friends.WATCHING_SECONDS), ("playing", friends.HEARTBEAT_SECONDS), ("nobody there", friends.HEARTBEAT_SECONDS * 2))}
+    check("an hour costs at most 72 written rows, however often it checks", all(0 < n <= 72 for n in spent.values()), repr(spent))
+    spent = hour("hidden", friends.HEARTBEAT_SECONDS)
+    check("appearing offline has nothing to write down", spent == 0, str(spent))
+    check("and coming back is seen at once", bob.sees(eve)["status"] == "offline" and eve.sync("online") is not None
+          and bob.sees(eve)["status"] == "online")
+
 
 def test_limits() -> None:
     print("\nLimits and deletion\n")

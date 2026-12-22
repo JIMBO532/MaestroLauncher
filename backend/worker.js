@@ -171,7 +171,8 @@ const actions = {
         .prepare(
           "INSERT INTO presence (id, status, activity, seen_at) VALUES (?1, ?2, ?3, ?4) " +
             "ON CONFLICT (id) DO UPDATE SET status = ?2, activity = ?3, seen_at = ?4 " +
-            `WHERE status != ?2 OR activity IS NOT ?3 OR seen_at <= ?4 - ${REWRITE_SECONDS}`,
+            // Nobody is shown when a hidden player was last here, so that is not kept up.
+            `WHERE status != ?2 OR activity IS NOT ?3 OR (?2 != 'hidden' AND seen_at <= ?4 - ${REWRITE_SECONDS})`,
         )
         .bind(me, body.status, activity, now),
     );

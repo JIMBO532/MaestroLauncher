@@ -270,6 +270,80 @@ def test_status_and_codes() -> None:
         check(f"{text!r} is not a code", "friend code" in raises(FriendsError, lambda t=text: friends.clean_code(t)))
 
 
+def test_gamepads() -> None:
+    print("\nPlaying with only a controller\n")
+    now = 1000.0
+    pads: dict[int, tuple] = {}  # slot -> (packet, buttons, left trigger, right trigger, lx, ly, rx, ry)
+    loads: list[int] = []
+
+    def get_state(slot: int, pointer) -> int:
+        if slot not in pads:
+            return 1167  # ERROR_DEVICE_NOT_CONNECTED
+        state = pointer._obj
+        packet, *values = pads[slot]
+        state.dwPacketNumber = packet
+        for (name, _type), value in zip(idle._Gamepad._fields_, values):
+            setattr(state.Gamepad, name, value)
+        return 0
+
+    def watch(load=lambda: get_state) -> idle.Gamepads:
+        return idle.Gamepads(lambda: loads.append(1) or load(), lambda: now)
+
+    still = (0, 0, 0, 0, 0, 0, 0)
+    watcher = watch()
+    check("no controller says nothing", watcher.idle_seconds() is None and watcher.idle_seconds() is None)
+    pads[2] = (7, *still)
+    check("plugging one in is not playing", watcher.idle_seconds() is None)
+    for label, values in (("a button", (0x1000, 0, 0, 0, 0, 0, 0)), ("a trigger", (0, 0, 200, 0, 0, 0, 0)),
+                          ("the left stick", (0, 0, 0, 0, -32768, 0, 0)), ("the right stick", (0, 0, 0, 0, 0, 20000, 0))):
+        now += 100
+        packet = pads[2][0] + 1
+        pads[2] = (packet, *values)
+        check(f"{label} counts as being here", watcher.idle_seconds() == 0.0)
+        now += 30
+        check(f"holding {label} perfectly still does not", watcher.idle_seconds() == 30.0)
+        pads[2] = (packet, *still)
+    for step in range(5):
+        now += 200
+        pads[2] = (pads[2][0] + 1, 0, 3, 0, 900 + step, -1200, 4000, 0)
+        watcher.idle_seconds()
+    check("a drifting stick on the desk is not playing", watcher.idle_seconds() == 1030.0, str(watcher.idle_seconds()))
+    del pads[2]
+    now += 5
+    check("unplugging it keeps when it was last used", watcher.idle_seconds() == 1035.0)
+    check("the library is only loaded once", len(loads) == 1)
+
+    def broken(_slot, _pointer) -> int:
+        raise OSError("access violation")
+
+    check("a failing library is only silence", watch(lambda: broken).idle_seconds() is None)
+    check("so is a missing one", watch(lambda: None).idle_seconds() is None)
+
+    opened: list[str] = []
+
+    def library(*present: str):
+        def open_library(name: str, winmode: int = 0):
+            opened.append(name)
+            if name not in present:
+                raise OSError(name)
+            return type("Library", (), {"XInputGetState": type("F", (), {"name": name})()})()
+        return open_library
+
+    check("Windows 8 and later use xinput1_4", idle._load_xinput(library("xinput1_4.dll", "xinput9_1_0.dll")).name == "xinput1_4.dll")
+    check("otherwise xinput9_1_0", idle._load_xinput(library("xinput9_1_0.dll")).name == "xinput9_1_0.dll")
+    check("or none", idle._load_xinput(library()) is None and opened[-2:] == ["xinput1_4.dll", "xinput9_1_0.dll"])
+
+    real_desk, real_pads = idle._desk_idle_seconds, idle._GAMEPADS
+    try:
+        for desk, pad, expected in ((900.0, 3.0, 3.0), (5.0, 900.0, 5.0), (900.0, None, 900.0), (None, 3.0, None)):
+            idle._desk_idle_seconds = lambda _d=desk: _d
+            idle._GAMEPADS = type("Pads", (), {"idle_seconds": lambda self, _p=pad: _p})()
+            check(f"desk {desk}, controller {pad}: idle for {expected}", idle.idle_seconds() == expected)
+        check("so a controller player stays Online", friends.decide_status("auto", 3.0) == "online")
+    finally:
+        idle._desk_idle_seconds, idle._GAMEPADS = real_desk, real_pads
+
+
 def test_log(folder: Path) -> None:
     print("\nFollowing the game's log\n")
     path = folder / "game.log"
@@ -889,6 +963,7 @@ def main() -> int:
     test_untrusted()
     test_sharing()
     test_status_and_codes()
+    test_gamepads()
     test_matching()
     secrets_seen: list[str] = []
     with tempfile.TemporaryDirectory(prefix="maestro-friends-") as name:

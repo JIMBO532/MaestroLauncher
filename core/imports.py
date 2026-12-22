@@ -18,6 +18,7 @@ fail confusingly later.
 
 from __future__ import annotations
 
+import filecmp
 import shutil
 import zipfile
 import zlib
@@ -224,7 +225,7 @@ def import_file(
 
     try:
         if destination.exists() and not overwrite:
-            if destination.stat().st_size == source.stat().st_size:
+            if filecmp.cmp(source, destination, shallow=False):
                 return ImportResult(
                     source=source, kind=kind, destination=destination, skipped=True
                 )

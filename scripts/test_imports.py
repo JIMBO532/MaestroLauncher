@@ -363,6 +363,19 @@ def main() -> int:
         repeat = import_file(pack, instance)
         check("re-importing into a linked instance is skipped", repeat.skipped, str(repeat.error))
 
+        print("\nSame name and size, other contents\n")
+        fresh = make_jar(Path(tmp) / "samesize.jar")
+        home = Path(tmp) / "samesize"
+        (home / "mods").mkdir(parents=True)
+        there = home / "mods" / fresh.name
+        there.write_bytes(b"\0" * fresh.stat().st_size)
+        result = import_file(fresh, home)
+        check("a damaged copy is not taken for the real one", not result.skipped and "different contents" in str(result.error),
+              str(result))
+        check("and is not replaced without asking", set(there.read_bytes()) == {0})
+        check("asked to, it is replaced", import_file(fresh, home, overwrite=True).ok and there.read_bytes() == fresh.read_bytes())
+        check("the same file is still skipped", import_file(fresh, home).skipped)
+
         test_unreadable_entries(Path(tmp) / "unreadable")
         test_abandoned_imports(Path(tmp) / "abandoned")
 

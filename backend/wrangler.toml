@@ -1,0 +1,22 @@
+# MaestroLauncher's friends service. One-time setup, from this folder, with Node.js:
+#
+#   npx wrangler login
+#   npx wrangler d1 create maestro-friends      (paste the id it prints below)
+#   npx wrangler d1 execute maestro-friends --remote --file schema.sql
+#   npx wrangler deploy                         (prints the https://...workers.dev address)
+#
+# Then put that address in SERVICE_URL in gui_web/api_friends.py. None of these
+# values are secrets: the database id only works together with your Cloudflare login.
+
+name = "maestro-friends"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "maestro-friends"
+database_id = "REPLACE_WITH_THE_ID_FROM_D1_CREATE"
+
+# Request logs would record who was online when. Leave them off.
+[observability]
+enabled = false

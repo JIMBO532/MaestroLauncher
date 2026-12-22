@@ -1,0 +1,316 @@
+"""The real backend/worker.js, driven by the launcher's real client.
+
+Node runs the Worker on 127.0.0.1 with SQLite in place of Cloudflare's D1 (see
+presence_dev_server.mjs). Nothing is deployed and nothing leaves this PC.
+
+    python scripts/test_presence_worker.py
+
+Needs Node.js 22.13 or newer; without it the test says SKIPPED and exits 0.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import requests  # noqa: E402
+
+from core import friends  # noqa: E402
+from core.friends import Activity, FriendsError, FriendsService, FriendsUnavailable, FriendsUnauthorized  # noqa: E402
+
+_passed = 0
+_failed = 0
+URL = ""
+
+
+def check(label: str, condition: bool, detail: str = "") -> None:
+    global _passed, _failed
+    if condition:
+        _passed += 1
+        print(f"  PASS  {label}")
+    else:
+        _failed += 1
+        print(f"  FAIL  {label}{'  -- ' + detail if detail else ''}")
+
+
+def control(name: str, **data):
+    return requests.post(f"{URL}/_{name}", json=data, timeout=10).json()
+
+
+def refusal(action) -> str:
+    try:
+        action()
+    except FriendsError as exc:
+        return str(exc)
+    return ""
+
+
+class Player:
+    """One launcher's identity, talking through core.friends.call."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.secret = friends.new_secret()
+        self.code = self.do("register", name=name)["code"]
+        self.id = next(row["id"] for row in control("dump")[0] if row["code"] == self.code)
+
+    def do(self, action: str, **payload) -> dict:
+        return friends.call(URL, self.secret, action, payload)
+
+    def sync(self, status: str = "online", activity: dict | None = None) -> dict:
+        return self.do("sync", name=self.name, status=status, activity=activity)
+
+    def sees(self, other: "Player") -> dict | None:
+        return next((f for f in self.sync()["friends"] if f["id"] == other.id), None)
+
+
+def befriend(a: Player, b: Player) -> None:
+    a.do("request", code=b.code)
+    b.do("respond", id=a.id, accept=True)
+
+
+ON_SERVER = {"kind": "multiplayer", "version": "1.21.4", "loader": "vanilla", "host": "play.example.net", "port": 25565}
+
+
+def test_identity() -> None:
+    print("\nIdentity\n")
+    amy = Player("Amy")
+    identities, _presence, _friendships = control("dump")
+    check("the secret is never stored", amy.secret not in json.dumps(control("dump")) and len(identities[0]["id"]) == 64)
+    check("registering twice gives the same identity", amy.do("register", name="Amy")["code"] == amy.code)
+    check("the code is one the launcher accepts", friends.clean_code(friends.format_code(amy.code)) == amy.code)
+    for secret in (friends.new_secret(), "", "x", amy.secret + "x"):
+        try:
+            friends.call(URL, secret, "sync", {"status": "online"})
+            check("an unknown secret is refused", False)
+        except FriendsUnauthorized:
+            check("an unknown secret is refused", True)
+    for method, path, body, expected in (
+        ("GET", "/v1/sync", None, 404), ("POST", "/", "{}", 404), ("POST", "/v1/constructor", "{}", 404),
+        ("POST", "/v1/sync", "not json", 400), ("POST", "/v1/sync", "[]", 400), ("POST", "/v1/sync", '{"status":"x"}', 400),
+        ("POST", "/v1/sync", '{"a":"' + "x" * 5000 + '"}', 413), ("POST", "/v1/remove", '{"id":"\' OR 1=1 --"}', 400),
+    ):
+        answer = requests.request(method, URL + path, data=body, timeout=10, headers={"Authorization": f"Bearer {amy.secret}"})
+        check(f"{method} {path} {str(body)[:22]!r} is {expected}", answer.status_code == expected, str(answer.status_code))
+    old = amy.code
+    new = amy.do("code")["code"]
+    bob = Player("Bob")
+    check("a replaced code stops working", new != old and "Nobody has that" in refusal(lambda: bob.do("request", code=old)))
+    check("names are cleaned", Player("<b>x</b>").sync() is not None and "<b>" not in json.dumps(control("dump")))
+
+
+def test_friendship() -> None:
+    print("\nBecoming friends\n")
+    control("advance", seconds=61)
+    amy, bob, eve = Player("Amy"), Player("Bob"), Player("Eve")
+    check("your own code is refused", "your own" in refusal(lambda: amy.do("request", code=amy.code)))
+    amy.do("request", code=bob.code)
+    check("asking shows nothing about them yet", amy.sync()["friends"] == [] and amy.sync()["sent"] == [{"id": bob.id, "name": "Bob"}])
+    check("they see the request", bob.sync()["requests"] == [{"id": amy.id, "name": "Amy"}] and bob.sync()["friends"] == [])
+    check("nobody else can accept it", "no longer" in refusal(lambda: eve.do("respond", id=amy.id, accept=True)))
+    check("you cannot accept your own request", "no longer" in refusal(lambda: amy.do("respond", id=bob.id, accept=True)))
+    bob.do("respond", id=amy.id, accept=True)
+    check("accepting makes both friends", bool(amy.sees(bob)) and bool(bob.sees(amy)) and not bob.sync()["requests"])
+    check("asking again says so", "already friends" in refusal(lambda: amy.do("request", code=bob.code)))
+    check("strangers see nothing", eve.sync()["friends"] == [])
+    amy.do("remove", id=bob.id)
+    check("removing is mutual", not amy.sees(bob) and not bob.sees(amy))
+    control("advance", seconds=61)
+    amy.do("request", code=bob.code)
+    bob.do("respond", id=amy.id, accept=False)
+    check("declining clears it on both sides", not bob.sync()["requests"] and not amy.sync()["sent"])
+    amy.do("request", code=bob.code)
+    bob.do("request", code=amy.code)
+    check("asking each other is a yes", bool(amy.sees(bob)) and bool(bob.sees(amy)) and not amy.sync()["sent"])
+
+    print("\nBlocking\n")
+    control("advance", seconds=61)
+    bob.do("block", id=amy.id)
+    check("blocking ends the friendship", not amy.sees(bob) and bob.sync()["blocked"] == [{"id": amy.id, "name": "Amy"}])
+    amy.do("request", code=bob.code)
+    check("a blocked player's request is never shown", bob.sync()["requests"] == [])
+    check("and they are not told", amy.sync()["sent"] == [{"id": bob.id, "name": "Bob"}])
+    check("nor can it be accepted by accident", "no longer" in refusal(lambda: bob.do("respond", id=amy.id, accept=True)))
+    amy.do("remove", id=bob.id)
+    check("a blocked player cannot lift the block", len(bob.sync()["blocked"]) == 1)
+    check("you must unblock before asking", "Unblock" in refusal(lambda: bob.do("request", code=amy.code)))
+    bob.do("unblock", id=amy.id)
+    check("unblocking works", bob.sync()["blocked"] == [])
+    check("strangers cannot be blocked by id", "no longer" in refusal(lambda: eve.do("block", id=bob.id)))
+
+
+def test_presence() -> None:
+    print("\nPresence\n")
+    control("advance", seconds=61)
+    amy, bob = Player("Amy"), Player("Bob")
+    befriend(amy, bob)
+    check("a friend who never synced is offline", True if (bob.sees(amy) or {}).get("status") == "offline" else False)
+    amy.sync("online", ON_SERVER)
+    seen = bob.sees(amy)
+    check("a friend sees status and server", seen["status"] == "online" and seen["activity"] == ON_SERVER, repr(seen))
+    parsed = friends.Friend.from_payload(seen)
+    check("the launcher understands it", parsed.activity.host == "play.example.net" and parsed.to_dict()["joinable"])
+    control("advance", seconds=149)
+    check("still online just before the limit", bob.sees(amy)["status"] == "online")
+    control("advance", seconds=1)
+    check("no heartbeat for 150 seconds means offline, with no activity",
+          bob.sees(amy) == {"id": amy.id, "name": "Amy", "status": "offline"})
+    amy.sync("away", {"kind": "launcher"})
+    check("away is shown", bob.sees(amy)["status"] == "away")
+    offline = {"id": amy.id, "name": "Amy", "status": "offline"}
+    amy.sync("hidden", ON_SERVER)
+    check("Appear Offline looks exactly like offline", bob.sees(amy) == offline)
+    check("and the server is not even stored", "play.example.net" not in json.dumps(control("dump")))
+    check("while still seeing friends", bool(amy.sync("hidden")["friends"]))
+    amy.sync("online", ON_SERVER)
+    amy.do("sync", status="offline")
+    check("a goodbye is immediate and erases the server", bob.sees(amy) == offline
+          and "play.example.net" not in json.dumps(control("dump")))
+    amy.name = "Amelia"
+    amy.sync()
+    check("a changed player name follows", bob.sees(amy)["name"] == "Amelia")
+    control("advance", seconds=61)
+    hosts = ["127.0.0.1", "10.0.0.1", "192.168.1.1", "172.20.0.1", "100.64.1.1", "127.1", "0x7f.1", "::1", "fd00::1",
+             "2002:7f00:1::", "localhost", "nas", "nas.local", "--demo", "-x.example.net", "a b.example.net",
+             "<b>.example.net", "256.1.1.1", "01.2.3.4", "2001:db8::1", "2001:0:1::", 5, None, "a" * 300]
+    leaked = []
+    for host in hosts:
+        amy.sync("online", {**ON_SERVER, "host": host})
+        if "host" in bob.sees(amy)["activity"]:
+            leaked.append(host)
+        control("advance", seconds=30)
+    check(f"{len(hosts)} private or hostile hosts are never passed on", not leaked, repr(leaked))
+    for host in ("8.8.8.8", "2606:4700:4700::1111", "xn--bcher-kva.example", "Play.Example.NET."):
+        amy.sync("online", {**ON_SERVER, "host": host})
+        got = bob.sees(amy)["activity"].get("host")
+        check(f"{host} means the same to both sides", (got, 25565) == friends.public_address(host, 25565), str(got))
+        control("advance", seconds=30)
+    amy.sync("online", {"kind": "singleplayer", "version": "../x", "loader": "evil", "host": "play.example.net",
+                        "port": 25565, "world": "Secret World"})
+    check("single-player carries no server, world name or odd fields", bob.sees(amy)["activity"] == {"kind": "singleplayer"})
+
+
+def test_limits() -> None:
+    print("\nLimits and deletion\n")
+    control("advance", seconds=61)
+    amy = Player("Amy")
+    crowd = []
+    for n in range(22):
+        if n % 8 == 0:
+            control("advance", seconds=61)
+        crowd.append(Player(f"P{n}"))
+    messages = []
+    for n, other in enumerate(crowd):
+        if n % 8 == 0:
+            control("advance", seconds=61)
+        messages.append(refusal(lambda o=other: amy.do("request", code=o.code)))
+    check("20 unanswered requests, no more", messages[:20] == [""] * 20 and all("too many" in m for m in messages[20:]), repr(messages[18:]))
+    control("advance", seconds=61)
+    guesses = [refusal(lambda: crowd[0].do("request", code="0000000000")) for _ in range(12)]
+    check("guessing codes is slowed down", "Nobody" in guesses[0] and "Too many requests" in guesses[-1], repr(guesses[-1]))
+    control("advance", seconds=61)
+    flood = [refusal(lambda: friends.call(URL, friends.new_secret(), "register", {"name": "X"})) for _ in range(12)]
+    check("mass registration is slowed down", flood[0] == "" and "Too many requests" in flood[-1])
+    control("advance", seconds=61)
+    befriend(crowd[1], crowd[2])
+    crowd[1].sync("online", ON_SERVER)
+    crowd[1].do("delete")
+    left = json.dumps(control("dump"))
+    check("deleting erases every trace", crowd[1].id not in left and "play.example.net" not in left)
+    check("friends simply no longer see them", crowd[2].sync()["friends"] == [])
+    control("break", on=True)
+    try:
+        amy.sync()
+        check("a database failure is one plain error", False)
+    except FriendsUnavailable as exc:
+        check("a database failure is one plain error", "isn't affected" in str(exc), str(exc))
+    control("break", on=False)
+    check("and it recovers", "friends" in amy.sync())
+
+
+def test_two_launchers(folder: Path) -> None:
+    print("\nTwo launchers, end to end\n")
+    control("advance", seconds=61)
+    doing = {"a": Activity("multiplayer", "1.21.4", "optimized", host="mc.example.org", port=25570), "b": Activity()}
+    pair = {}
+    for key in doing:
+        (folder / key).mkdir()
+        service = FriendsService(lambda k=key: folder / k, URL, lambda _u, k=key: doing[k], lambda _s: None,
+                                 idle_seconds=lambda: 0.0, tick=0.05, heartbeat=0.2, change_gap=0.1)
+        service.set_account(key, {"a": "Amy", "b": "Bob"}[key])
+        service.set_enabled(key, True)
+        pair[key] = service
+
+    def wait(condition) -> bool:
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            if condition():
+                return True
+            time.sleep(0.05)
+        return False
+
+    a, b = pair["a"], pair["b"]
+    check("both connect", wait(lambda: a.state()["connected"] and b.state()["connected"]))
+    b.add("b", a.state()["code"])
+    check("the request arrives", wait(lambda: a.state()["requests"]))
+    a.respond("a", a.state()["requests"][0]["id"], True)
+    check("both see each other online", wait(lambda: b.state()["friends"] and b.state()["friends"][0]["status"] == "online"))
+    shown = b.state()["friends"][0]
+    check("the server stays private by default", shown["activity"] == "Playing on a server · 1.21.4 (Optimized)"
+          and not shown["joinable"], repr(shown))
+    a.set_share_server("a", True)
+    check("sharing makes Join possible", wait(lambda: b.state()["friends"][0]["joinable"])
+          and b.friend("b", shown["id"]).activity.port == 25570)
+    a.stop()
+    check("closing one launcher shows offline at the other", wait(lambda: b.state()["friends"][0]["status"] == "offline"))
+    b.stop()
+
+
+def test_config() -> None:
+    print("\nDeployable files\n")
+    config = tomllib.loads((ROOT / "backend" / "wrangler.toml").read_text(encoding="utf-8"))
+    check("wrangler.toml points at the Worker and its database",
+          (ROOT / "backend" / config["main"]).is_file() and config["d1_databases"][0]["binding"] == "DB")
+    check("request logging is off", config["observability"]["enabled"] is False)
+    text = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "backend").iterdir() if p.is_file())
+    check("no secret in the backend folder", not any(w in text for w in ("api_token", "API_TOKEN", "account_id", "eyJ")))
+
+
+def main() -> int:
+    global URL
+    test_config()
+    node = shutil.which("node")
+    version = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip() if node else ""
+    if not version or tuple(int(n) for n in version[1:].split(".")[:2]) < (22, 13):
+        print(f"\nSKIPPED the rest: needs Node.js 22.13 or newer (found {version or 'none'}).")
+        return 1 if _failed else 0
+    process = subprocess.Popen(
+        [node, "--no-warnings", str(ROOT / "scripts" / "presence_dev_server.mjs")], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        URL = f"http://127.0.0.1:{int(process.stdout.readline())}"
+        test_identity()
+        test_friendship()
+        test_presence()
+        test_limits()
+        with tempfile.TemporaryDirectory(prefix="maestro-worker-") as name:
+            test_two_launchers(Path(name))
+    finally:
+        process.kill()
+        process.wait()
+    print(f"\n{_passed} passed, {_failed} failed")
+    print("FAILED" if _failed else "PASSED")
+    return 1 if _failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

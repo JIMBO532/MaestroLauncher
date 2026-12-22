@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,6 +86,10 @@ _WINDOWS_RESERVED = (
 )
 _FORBIDDEN_CHARS = set('<>:"|?*\\')
 _STABILITY = {"release": 0, "beta": 1, "alpha": 2}
+
+
+# What zipfile lets through when an entry's own bytes are wrong, besides BadZipFile.
+_UNREADABLE = (zlib.error, EOFError, NotImplementedError)
 
 
 class PackError(RuntimeError):
@@ -378,6 +383,8 @@ def read_pack(path: Path | str) -> PackIndex:
             raw = archive.read(info)
     except zipfile.BadZipFile as exc:
         raise PackError("This file isn't a valid .mrpack (it's not a zip file).") from exc
+    except _UNREADABLE as exc:
+        raise PackError("This pack file is damaged and can't be read. Download it again.") from exc
     except OSError as exc:
         raise PackError(f"Couldn't read the pack file: {exc.strerror or exc}") from exc
     return _parse_index(raw)
@@ -840,7 +847,7 @@ def install_pack(
             raise PackCancelled("Pack import cancelled.") from exc
         if isinstance(exc, OSError):
             raise PackError(f"Couldn't write the pack's files: {exc.strerror or exc}") from exc
-        if isinstance(exc, zipfile.BadZipFile):
+        if isinstance(exc, (zipfile.BadZipFile, *_UNREADABLE)):
             raise PackError("This pack file is damaged and can't be unpacked.") from exc
         raise
 

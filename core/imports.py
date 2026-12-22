@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import shutil
 import zipfile
+import zlib
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -120,7 +121,7 @@ def _open_zip(path: Path) -> zipfile.ZipFile:
                 continue
             with archive.open(name) as handle:
                 handle.read(1)
-    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+    except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError) as exc:
         archive.close()
         raise ImportFileError(f"is corrupt and cannot be read ({exc})") from exc
 

@@ -12,6 +12,8 @@ Exits 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import gzip
+import json
 import shutil
 import sys
 import tempfile
@@ -20,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core import modmanager, mrpack, preflight, repair, worlds  # noqa: E402
 from core.imports import (  # noqa: E402
     FileKind,
     ImportFileError,
@@ -79,6 +82,70 @@ def make_corrupt_zip(path: Path) -> Path:
     data = path.read_bytes()
     path.write_bytes(data[: len(data) // 2])
     return path
+
+
+def make_unreadable(path: Path, entries: dict[str, str], bad: str) -> Path:
+    """A zip that opens and lists fine, but whose entry ``bad`` cannot be unpacked:
+    what a download with a few wrong bytes in the middle looks like."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, text in entries.items():
+            archive.writestr(name, text)
+        info = archive.getinfo(bad)
+    data = bytearray(path.read_bytes())
+    start = info.header_offset + 30 + len(info.filename.encode())
+    data[start:start + info.compress_size] = b"\xff" * info.compress_size
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_unreadable_entries(root: Path) -> None:
+    """Python reports these with zlib.error, not the usual BadZipFile."""
+    print("\nFiles damaged in the middle\n")
+
+    def outcome(action) -> object:
+        try:
+            return action()
+        except Exception as exc:  # noqa: BLE001 -- which one is the point
+            return type(exc).__name__
+
+    mod = {"fabric.mod.json": '{"id": "testmod", "version": "1.0.0"}'}
+    mods_folder = root / "instance" / "mods"
+    mods_folder.mkdir(parents=True)
+    make_jar(mods_folder / "good.jar")
+    broken = make_unreadable(mods_folder / "broken.jar", mod, "fabric.mod.json")
+    check("Repair sees the mod is damaged", outcome(lambda: repair.jar_is_damaged(broken)) is True,
+          str(outcome(lambda: repair.jar_is_damaged(broken))))
+    listed = outcome(lambda: sorted(m.file_name for m in modmanager.list_mods(root / "instance", identify=False)))
+    check("the Mods list still shows every mod", listed == ["broken.jar", "good.jar"], str(listed))
+    texture = make_unreadable(root / "pack.zip", {"pack.mcmeta": "{}" * 50}, "pack.mcmeta")
+    result = outcome(lambda: import_file(texture, root / "imported"))
+    check("adding a damaged pack is refused with a reason", isinstance(result, ImportResult) and not result.ok
+          and "corrupt" in str(result.error), str(result))
+
+    index = {"formatVersion": 1, "game": "minecraft", "versionId": "1", "name": "P", "files": [],
+             "dependencies": {"minecraft": "1.21.1"}}
+    pack = {"modrinth.index.json": json.dumps(index), "overrides/options.txt": "a:1\n" * 50}
+    game = root / "game"
+    for label, bad in (("list of contents", "modrinth.index.json"), ("settings", "overrides/options.txt")):
+        path = make_unreadable(root / "bad.mrpack", pack, bad)
+        result = outcome(lambda: mrpack.install_pack(path, game))
+        check(f"a pack with damaged {label} is a plain error", result == "PackError", str(result))
+        check("and leaves nothing behind", not list(game.glob("maestro-instances/*")))
+
+    versions = game / "versions" / "1.21.1"
+    versions.mkdir(parents=True)
+    make_unreadable(versions / "1.21.1.jar", {"version.json": '{"world_version": 3955}'}, "version.json")
+    result = outcome(lambda: worlds.client_world_version("1.21.1", game))
+    check("a damaged game file does not break the check on worlds", result is None, str(result))
+    saves = root / "instance" / "saves"
+    level = gzip.compress(b"\x0a\x00\x00\x0a\x00\x04Data\x03\x00\x0bDataVersion\x00\x00\x0f\x73\x00\x00" + b"x" * 200)
+    nested = gzip.compress(b"\x0a\x00\x00" + b"\x09\x00\x01a" + b"\x09\x00\x00\x00\x01" * 20_000)
+    for name, data in (("Good", level), ("Bad", level[:12] + b"\xff" * (len(level) - 12)), ("Deep", nested)):
+        (saves / name).mkdir(parents=True)
+        (saves / name / "level.dat").write_bytes(data)
+    found = outcome(lambda: [w.folder for w in worlds.list_worlds(saves)])
+    check("nor does a world whose level.dat is damaged", found == ["Good"], str(found))
+    check("(the zip itself opens)", preflight._zip_problem(broken) is None)
 
 
 def main() -> int:
@@ -242,6 +309,8 @@ def main() -> int:
             )
         repeat = import_file(pack, instance)
         check("re-importing into a linked instance is skipped", repeat.skipped, str(repeat.error))
+
+        test_unreadable_entries(Path(tmp) / "unreadable")
 
         print("\nSummary line\n")
         summary = describe(results)

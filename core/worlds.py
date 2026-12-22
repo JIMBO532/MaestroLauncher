@@ -21,6 +21,7 @@ import gzip
 import json
 import struct
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
@@ -122,7 +123,7 @@ def read_level_dat(path: Path | str) -> dict:
             return _read_payload(stream, _COMPOUND)
     except WorldError:
         raise
-    except (OSError, struct.error, EOFError, gzip.BadGzipFile) as exc:
+    except (OSError, struct.error, EOFError, gzip.BadGzipFile, zlib.error, RecursionError) as exc:
         raise WorldError(f"Could not read {path}: {exc}") from exc
 
 
@@ -188,7 +189,7 @@ def client_world_version(version_id: str, directory: Path | str) -> Optional[int
     try:
         with zipfile.ZipFile(jar) as archive:
             payload = json.loads(archive.read("version.json").decode("utf-8"))
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
         return None
 
     value = payload.get("world_version")

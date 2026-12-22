@@ -20,6 +20,7 @@ import random
 import threading
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -248,7 +249,7 @@ def _read_jar_metadata(path: Path) -> dict[str, Any]:
                         encoded = base64.b64encode(blob).decode("ascii")
                         result["icon_data_url"] = f"data:{mime};base64,{encoded}"
             return result
-    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError):
+    except (OSError, zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError, EOFError):
         # RuntimeError: encrypted entry; NotImplementedError: odd compression.
         return {}
 

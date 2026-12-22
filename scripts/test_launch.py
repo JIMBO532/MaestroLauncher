@@ -26,6 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core.gameoptions import try_java_options  # noqa: E402
+from core.instances import InstanceError  # noqa: E402
 from core.launch import (  # noqa: E402
     DEFAULT_MEMORY_MB,
     REDACTED,
@@ -164,6 +166,19 @@ def main() -> int:
         "an explicit -Xmx wins and is not duplicated",
         explicit.count("-Xmx1234M") == 1 and "-Xmx4096M" not in explicit,
     )
+
+    # Java itself is asked whether it takes the options someone typed.
+    java = resolve_java_executable(version, TARGET)
+    try_java_options(java, ["-XX:+UseG1GC", "-Xms64M"], 1024)
+    for wrong in (["-XX:+UseMagic"], ["-Xms2G"], ["-XX:+UseG1GC", "-XX:+UseSerialGC"]):
+        try:
+            try_java_options(java, wrong, 1024)
+            said = ""
+        except InstanceError as exc:
+            said = str(exc)
+        check(f"Java refuses {' '.join(wrong)}", "not saved" in said, said)
+    sized = build_command(version, TARGET, DUMMY_USERNAME, DUMMY_UUID, DUMMY_TOKEN, resolution=(1280, 720))
+    check("a window size reaches the game", sized[sized.index("--width"):][:4] == ["--width", "1280", "--height", "720"])
 
     # The token must not leak into anything printable.
     redacted = redact(command, DUMMY_TOKEN)

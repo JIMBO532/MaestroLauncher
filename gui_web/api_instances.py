@@ -10,7 +10,7 @@ from typing import Optional
 
 import webview
 
-from core import backups, badmod, icons, installer, instances, modmanager, modshare, mrpack, packupdate, preflight, profiles, removal, servers, shortcut
+from core import backups, badmod, gameoptions, icons, installer, instances, launch, modmanager, modshare, mrpack, packupdate, preflight, profiles, removal, servers, shortcut
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -405,6 +405,14 @@ class InstanceApi:
     def set_instance_memory(self, version: str, variant: str, memory_mb: int) -> dict:
         return self._instance_edit(version, variant, "memory", memory=memory_mb)
 
+    def set_instance_window(self, version: str, variant: str, opens: str) -> dict:
+        """"" as in the game, "fullscreen", or a size such as "1280x720"."""
+        return self._instance_edit(version, variant, "window", name=opens)
+
+    def set_instance_java_options(self, version: str, variant: str, options: str, memory_mb: int) -> dict:
+        """Saved only if Java starts with them. ``memory_mb`` is the page's own slider."""
+        return self._instance_edit(version, variant, "javaOptions", name=options, memory=memory_mb)
+
     def choose_instance_java(self, version: str, variant: str, reset: bool = False) -> dict:
         return self._instance_edit(version, variant, "java", reset=reset)
 
@@ -428,6 +436,18 @@ class InstanceApi:
                 instances.toggle_pack(source, group, name, enabled)
             elif kind == "memory":
                 profiles.set_memory(self._x_data_dir(), game, version, variant, memory)
+            elif kind == "window":
+                profiles.set_window(self._x_data_dir(), game, version, variant, name)
+            elif kind == "javaOptions":
+                options = gameoptions.java_options(name)
+                prefs = profiles.settings(self._x_data_dir(), game, version, variant)
+                java = prefs["java"] or installer.find_java_executable(game, source.version)
+                amount = prefs["memoryMb"] or memory
+                if type(amount) is not int or not launch.MINIMUM_MEMORY_MB <= amount <= profiles.MAX_MEMORY_MB:
+                    amount = launch.DEFAULT_MEMORY_MB
+                if options and java and Path(java).is_file():
+                    gameoptions.try_java_options(java, options, amount)
+                profiles.set_java_options(self._x_data_dir(), game, version, variant, name)
             elif kind == "java":
                 selected: Optional[str] = None
                 if reset is not True:

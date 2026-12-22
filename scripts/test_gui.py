@@ -2360,6 +2360,10 @@ def test_page_contract() -> None:
     check("every Python call in the page exists", not missing, f"missing: {missing}")
     direct = [name for name, text in scripts.items() if re.search(r"pywebview\.api\.", text)]
     check("every Python call goes through the guard in app.js", not direct, f"direct calls in: {direct}")
+    # pywebview writes a JavaScript function with the same parameter names, and uses these inside it.
+    hidden = [f"{name}({parameter})" for name, method in inspect.getmembers(web.Api, callable) if name != "bind" and not name.startswith("_")
+              for parameter in inspect.signature(method).parameters if parameter in ("window", "JSON", "Promise", "arguments", "eval")]
+    check("no method hides the browser's own names from pywebview", not hidden, repr(hidden))
 
 
 def main() -> int:

@@ -63,6 +63,7 @@ from core import (
     browse,
     dependencies,
     disk,
+    gameoptions,
     imports,
     instances,
     installer,
@@ -1970,6 +1971,14 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                 self._notice("Minecraft can't open this world by itself here. Pick it under Singleplayer.")
                 world = None
 
+            if prefs["window"]:
+                try:
+                    gameoptions.set_fullscreen(game_directory, prefs["window"] == gameoptions.FULLSCREEN)
+                except instances.InstanceError as exc:
+                    self._notice(str(exc))  # Not worth keeping anyone from playing.
+            size = gameoptions.size(prefs["window"])
+            java_options = prefs["javaOptions"].split()
+
             # Logged (not shown as status) because this is the exact call that
             # either produces a game log or doesn't -- the detail a bare
             # exception message below would otherwise lose.
@@ -1996,6 +2005,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                 game_directory=game_directory,
                 join=join,
                 **({"world": world} if world else {}),
+                **({"resolution": size} if size else {}),
+                **({"jvm_arguments": java_options} if java_options else {}),
                 **({"java_executable": java} if java else {}),
             )
         except (InstallError, ModError, LaunchError, instances.InstanceError) as exc:

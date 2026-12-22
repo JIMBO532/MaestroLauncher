@@ -435,14 +435,48 @@
     }
     var reset = button("instance-java-reset", "Automatic", java);
     reset.disabled = !prefs.java && !prefs.invalidJava;
+    var sizes = [["", "As in the game"], ["fullscreen", "Fullscreen"], ["854x480", "854 × 480"], ["1280x720", "1280 × 720"],
+      ["1600x900", "1600 × 900"], ["1920x1080", "1920 × 1080"]];
+    if (!sizes.some(function (pair) { return pair[0] === prefs.window; })) sizes.push([prefs.window, prefs.window.replace("x", " × ")]);
+    sizes.push(["custom", "Another size…"]);
+    var size = select("instance-window", sizes, prefs.window);
+    function side(id, label) {
+      return h("input", { id: id, class: "x-input", type: "text", inputmode: "numeric", maxlength: "4", "aria-label": label, placeholder: label });
+    }
+    var wide = side("instance-window-width", "Width"), high = side("instance-window-height", "Height");
+    function saveWindow(control, value) {
+      change(control, function () { return bridge.set_instance_window(snapshot.version, snapshot.variant, value); }, "Window saved for this selection.");
+    }
+    var custom = row([wide, high, button("instance-window-save", "Save", function (event) {
+      saveWindow(event.currentTarget, wide.value.trim() + "x" + high.value.trim());
+    })]);
+    custom.hidden = true;
+    size.addEventListener("change", function () {
+      custom.hidden = size.value !== "custom";
+      if (custom.hidden) saveWindow(size, size.value);
+      else wide.focus();
+    });
+    var flags = h("input", { id: "instance-java-options", class: "x-input", type: "text", maxlength: "2000", spellcheck: "false", autocomplete: "off", placeholder: "None" });
+    flags.value = prefs.javaOptions;
+    var saveFlags = button("instance-java-options-save", "Save", function () {
+      message("Trying these with Java…");
+      change(saveFlags, function () {
+        return bridge.set_instance_java_options(snapshot.version, snapshot.variant, flags.value, m.memoryMb());
+      }, "Java options saved for this selection.");
+    });
     body.append(
-      field("Memory", ram), hint("Changes apply to this selection the next time you play or join a server."),
+      field("Memory", ram), field("Game window", size), custom,
+      hint("Changes apply to this selection the next time you play or join a server."),
       h("div", { class: "i-block" }, [
         h("div", { class: "x-label", text: "Java runtime" }),
         h("div", { class: "i-path", text: prefs.invalidJava ? "Invalid choice · reset to Automatic" :
           prefs.java || "Automatic · provided by Minecraft" }),
         row([button("instance-java", "Choose Java…", java), reset]),
         hint("Choose java.exe or javaw.exe only from a Java installation you trust.")
+      ]),
+      h("div", { class: "i-block" }, [
+        field("Java options", flags), row([saveFlags]),
+        hint("For experts. Leave this empty unless you know what an option does.")
       ])
     );
   }

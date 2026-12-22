@@ -55,6 +55,7 @@ class Fixture:
         self._options = {"tray": False, "snapshots": False, "discord": False}
         self._wanted = self._icon = None
         self._lookups = []
+        self._window_size = self._java_options = ""
         self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []
         self._steps, self._world_actions, self._running = [], [], False
@@ -122,7 +123,8 @@ class Fixture:
             "variant": variant, "loader": item["loader"] if item else "fabric",
             "shared": not item and not variant.startswith("pack:"), "named": bool(item),
             "modpack": {"version": "1", "online": True} if variant.startswith("pack:") else None,
-            "settings": {"memoryMb": self._preferences.get(variant, 0), "seconds": 0, "lastPlayed": 0},
+            "settings": {"memoryMb": self._preferences.get(variant, 0), "seconds": 0, "lastPlayed": 0,
+                         "java": None, "window": self._window_size, "javaOptions": self._java_options},
             "recent": [{"version": version, "variant": "optimized", "lastPlayed": 1000000, "seconds": 3900}],
             "packs": {"resourcepacks": [{"name": "Fixture.zip", "enabled": self._shown}], "shaderpacks": []},
         }
@@ -348,6 +350,16 @@ class Fixture:
     def friends_set_note(self, uuid: str, friend_id: str, nickname: str, favourite: bool, muted: bool) -> dict:
         return self._friends_change("note", uuid, friend_id, nickname, favourite, muted, friends=[
             {**f, "nickname": nickname, "favourite": favourite, "muted": muted} if f["id"] == friend_id else f for f in self._friends["friends"]])
+
+    def set_instance_window(self, version: str, variant: str, opens: str) -> dict:
+        self._window_size = opens
+        return {"ok": True}
+
+    def set_instance_java_options(self, version: str, variant: str, options: str, memory_mb: int) -> dict:
+        if options.startswith("-Xmx"):
+            return {"ok": False, "error": "Leave out -Xmx."}
+        self._java_options = options
+        return {"ok": True}
 
     def friends_send_mods(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
         return {**self._friends_change("mods", uuid, friend_id, version, variant), "message": "3 mods"}
@@ -1073,7 +1085,18 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         js("press('instance-rename'); el('instance-name').value='A very long name for a new instance and <b>text'; press('instance-save')")
         expect("rename is plain text", "el('version-label').textContent.includes('<b>') && !el('version-label').children.length && el('instance-select')")
         expect("dock fits", "el('play-button').getBoundingClientRect().left >= 0 && el('private-profile').getBoundingClientRect().right <= innerWidth")
-        js("press('instance-tab-launch'); el('instance-memory').value='4096'; el('instance-memory').dispatchEvent(new Event('change'))")
+        js("press('instance-tab-launch')")
+        js("el('instance-window').value='fullscreen'; el('instance-window').dispatchEvent(new Event('change'))")
+        expect("fullscreen is saved", "el('instances-panel').innerText.includes('Window saved') && el('instance-window')?.value === 'fullscreen'")
+        js("el('instance-window').value='custom'; el('instance-window').dispatchEvent(new Event('change'))")
+        expect("another size asks for it", "el('instance-window-width').offsetWidth && document.activeElement.id === 'instance-window-width'")
+        js("el('instance-window-width').value='1000'; el('instance-window-height').value='700'; press('instance-window-save')")
+        expect("another size is saved", "el('instance-window')?.value === '1000x700' && !el('instance-window-width')?.offsetWidth")
+        js("el('instance-java-options').value='-Xmx9G'; press('instance-java-options-save')")
+        expect("a refused Java option says why", "el('instances-panel').innerText.includes('Leave out -Xmx.')")
+        js("el('instance-java-options').value='-XX:+UseG1GC'; press('instance-java-options-save')")
+        expect("Java options are saved", "el('instances-panel').innerText.includes('Java options saved') && el('instance-java-options')?.value === '-XX:+UseG1GC'")
+        js("el('instance-memory').value='4096'; el('instance-memory').dispatchEvent(new Event('change'))")
         expect("RAM persisted", "el('instances-panel').innerText.includes('Memory saved') && el('instance-memory').value === '4096' && Maestro.memoryMb() === 3072")
         js("press('instance-tab-packs'); btn('instances-panel', 'Hide').click()")
         expect("hidden pack", "btn('instances-panel', 'Show') && el('instances-panel').innerText.includes('Hidden')")

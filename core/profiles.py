@@ -12,7 +12,7 @@ import time
 from typing import Optional
 
 from core import launch
-from core import disk
+from core import disk, gameoptions
 from core.instances import InstanceError, checked_path, write_json
 
 _LOCK = threading.RLock()
@@ -75,27 +75,46 @@ def settings(data: Path, game: Path, version: str, variant: str) -> dict:
     """Only these fields may cross the bridge. Zero RAM means inherit."""
     with _LOCK:
         record = _load(_file(data, game)).get(_key(version, variant), {})
-        try:
-            java = _java(record.get("java"))
-        except InstanceError:
-            return {"memoryMb": _memory(record.get("memoryMb")), "java": None, "invalidJava": True,
-                    "lastPlayed": _count(record.get("lastPlayed")), "seconds": _count(record.get("seconds"))}
-        return {
-            "memoryMb": _memory(record.get("memoryMb")),
-            "java": java,
-            "lastPlayed": _count(record.get("lastPlayed")),
-            "seconds": _count(record.get("seconds")),
-        }
+    result: dict = {
+        "memoryMb": _memory(record.get("memoryMb")),
+        "java": None,
+        "window": "",
+        "javaOptions": "",
+        "lastPlayed": _count(record.get("lastPlayed")),
+        "seconds": _count(record.get("seconds")),
+    }
+    try:
+        result["java"] = _java(record.get("java"))
+    except InstanceError:
+        result["invalidJava"] = True
+    try:
+        result["window"] = gameoptions.window(record.get("window", ""))
+        result["javaOptions"] = " ".join(gameoptions.java_options(record.get("javaOptions", "")))
+    except InstanceError:
+        pass  # Edited by hand or damaged. The game starts the usual way.
+    return result
+
+
+def _set(data: Path, game: Path, version: str, variant: str, name: str, value: object) -> None:
+    with _LOCK:
+        path = _file(data, game)
+        records = _load(path)
+        records.setdefault(_key(version, variant), {})[name] = value
+        _store(path, records)
+
+
+def set_window(data: Path, game: Path, version: str, variant: str, value: str) -> None:
+    _set(data, game, version, variant, "window", gameoptions.window(value))
+
+
+def set_java_options(data: Path, game: Path, version: str, variant: str, text: str) -> None:
+    _set(data, game, version, variant, "javaOptions", " ".join(gameoptions.java_options(text)))
 
 
 def set_memory(data: Path, game: Path, version: str, variant: str, memory_mb: int) -> None:
     if type(memory_mb) is not int or _memory(memory_mb) != memory_mb:
         raise InstanceError("Choose a memory amount from the list, or use the launcher default.")
-    with _LOCK:
-        path = _file(data, game)
-        records = _load(path)
-        records.setdefault(_key(version, variant), {})["memoryMb"] = memory_mb
-        _store(path, records)
+    _set(data, game, version, variant, "memoryMb", memory_mb)
 
 
 def set_java(data: Path, game: Path, version: str, variant: str, selected: Optional[str]) -> None:
@@ -103,11 +122,7 @@ def set_java(data: Path, game: Path, version: str, variant: str, selected: Optio
     java = _java(selected)
     if java and not Path(java).is_file():
         raise InstanceError("Choose java.exe or javaw.exe from the bin folder of your Java installation.")
-    with _LOCK:
-        path = _file(data, game)
-        records = _load(path)
-        records.setdefault(_key(version, variant), {})["java"] = java
-        _store(path, records)
+    _set(data, game, version, variant, "java", java)
 
 
 def forget(data: Path, game: Path, version: str, variant: str) -> None:

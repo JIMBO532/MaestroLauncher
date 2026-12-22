@@ -247,7 +247,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Same mods as my friend
 - [x] Keep running in the system tray
 - [x] Snapshots, off by default
-- [ ] Window size, fullscreen and Java options
+- [x] Window size, fullscreen and Java options
 - [ ] Plain-language crash help with one-click fixes
 - [ ] First-start guide
 

@@ -20,7 +20,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 logging.getLogger("maestro").addHandler(logging.NullHandler())
 
-from core import backups, installer, instances, migration, mrpack, profiles, servers, worlds  # noqa: E402
+from core import backups, gameoptions, installer, instances, migration, mrpack, profiles, servers, worlds  # noqa: E402
 from core.instances import InstanceError, Source  # noqa: E402
 from gui_web import app  # noqa: E402
 
@@ -385,12 +385,64 @@ class Preferences(Fixture):
         self.assertTrue(api.choose_instance_java(*key, True)["ok"])
         self.assertTrue(api.set_instance_memory(*key, 0)["ok"])
         self.assertEqual(api.get_instance_info(*key)["settings"], {
-            "memoryMb": 0, "java": None, "seconds": 0, "lastPlayed": 0,
+            "memoryMb": 0, "java": None, "window": "", "javaOptions": "", "seconds": 0, "lastPlayed": 0,
         })
         for bad in ("java.exe", str(self.root / "app.exe")):
             with self.assertRaises(InstanceError):
                 profiles.set_java(self.data, self.game, *key, bad)
         self.assertFalse(api._busy)
+
+    def test_window_and_java_options(self) -> None:
+        api, key = self.api, (self.version, self.variant)
+        prefs = lambda: api.get_instance_info(*key)["settings"]  # noqa: E731
+        for good in ("fullscreen", "1280x720", "320x240", "7680x4320", ""):
+            self.assertTrue(api.set_instance_window(*key, good)["ok"], good)
+            self.assertEqual(prefs()["window"], good)
+        for bad in ("319x240", "1280x", "x", "1280 x 720", "7681x4320", "0800x600", "٨٠٠x600", None, 5, ["1280x720"], "1280x720\n"):
+            self.assertFalse(api.set_instance_window(*key, bad)["ok"], bad)
+        self.assertEqual(prefs()["window"], "")
+        fine = "-XX:+UseG1GC -Xms512M -Dfabric.log.level=debug --add-opens=java.base/java.lang=ALL-UNNAMED"
+        with patch.object(installer, "find_java_executable", return_value=None):
+            self.assertTrue(api.set_instance_java_options(*key, f"  {fine}  ", 2048)["ok"], "nothing to try them with yet")
+            self.assertEqual(prefs()["javaOptions"], fine)
+            for bad in ("-Xmx4G", "-XX:MaxHeapSize=4g", "-XX:OnError=calc", "-XX:OnOutOfMemoryError=calc", "-javaagent:x.jar", "-agentlib:jdwp",
+                        "-Xbootclasspath/a:x.jar", "-XX:VMOptionsFile=x", "-Dminecraft.api.session.host=http://evil", "-Dcom.sun.management.jmxremote",
+                        "-Djavax.net.ssl.trustStore=x", "-dminecraft", "-cp", "x.jar", "-jar", "@file", "-version", '-Dname="two words"', "-Dname=Ω",
+                        "-X" + "a" * 2000, None, 5):
+                self.assertFalse(api.set_instance_java_options(*key, bad, 2048)["ok"], bad)
+        self.assertEqual(prefs()["javaOptions"], fine)
+        java = put(self.root / "bin" / "java.exe")
+        answers = iter([app.preflight.JavaInfo("", 21, True, "ok"),
+                        app.preflight.JavaInfo("", None, None, "Unrecognized VM option 'UseMagic'", "exited with code 1")])
+        with patch.object(installer, "find_java_executable", return_value=str(java)), \
+                patch.object(app.preflight, "probe_java", side_effect=lambda *_a, **_k: next(answers)):
+            refused = api.set_instance_java_options(*key, "-XX:+UseMagic", 2048)
+        self.assertIn("UseMagic", refused["error"])
+        self.assertEqual(prefs()["javaOptions"], fine)
+        path = profiles._file(app.data_dir(), self.game)
+        records = json.loads(path.read_text("utf-8"))
+        records[profiles._key(*key)].update(window="9x9", javaOptions="-XX:OnError=calc")
+        path.write_text(json.dumps(records), "utf-8")
+        self.assertEqual((prefs()["window"], prefs()["javaOptions"]), ("", ""), "a file edited by hand runs nothing")
+
+    def test_fullscreen_keeps_the_shared_settings_file(self) -> None:
+        instance, options = self.root / "one", self.root / "one" / "options.txt"
+        instance.mkdir()
+        gameoptions.set_fullscreen(instance, False)
+        self.assertFalse(options.exists())
+        gameoptions.set_fullscreen(instance, True)
+        self.assertEqual(options.read_bytes(), b"fullscreen:true\n")
+        shared = put(self.root / "shared.txt", b"version:3955\r\nfullscreen:false\r\nkey:1\r\nfullscreenResolution:x")
+        options.unlink()
+        os.link(shared, options)
+        gameoptions.set_fullscreen(instance, True)
+        self.assertTrue(options.samefile(shared))
+        self.assertEqual(shared.read_bytes(), b"version:3955\r\nfullscreen:true\r\nkey:1\r\nfullscreenResolution:x")
+        gameoptions.set_fullscreen(instance, False)
+        self.assertIn(b"fullscreen:false\r\n", shared.read_bytes())
+        shared.write_bytes(b"key:1")
+        gameoptions.set_fullscreen(instance, True)
+        self.assertEqual(shared.read_bytes(), b"key:1\nfullscreen:true\n")
 
     def test_no_java_path_from_game_metadata(self) -> None:
         file = self.folder / instances.MARKER
@@ -501,7 +553,11 @@ class Preferences(Fixture):
             self.assertTrue(request["instanceMemory"])
             self.assertEqual(request["join"], join)
             self.assertTrue(api.set_instance_memory(*key, 2048)["ok"])
+            self.assertTrue(api.set_instance_window(*key, "1280x720")["ok"])
+            profiles.set_java_options(app.data_dir(), self.game, *key, "-XX:+UseG1GC -Xms1G")
             self.assertTrue(api.play(*key, 1024, join, True)["ok"])
+            self.assertEqual(launch.call_args.kwargs["resolution"], (1280, 720))
+            self.assertEqual(launch.call_args.kwargs["jvm_arguments"], ["-XX:+UseG1GC", "-Xms1G"])
             link.assert_not_called()
             launch.assert_called_once()
             self.assertEqual(launch.call_args.kwargs["game_directory"], self.folder)

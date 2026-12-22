@@ -420,7 +420,7 @@ def _console_java(path: str) -> str:
     return path
 
 
-def probe_java(path: str, timeout: float = JAVA_PROBE_TIMEOUT_S) -> JavaInfo:
+def probe_java(path: str, timeout: float = JAVA_PROBE_TIMEOUT_S, options: Sequence[str] = ()) -> JavaInfo:
     """Run ``java -version`` (no console window) and read what it says."""
     executable = _console_java(path)
     arguments: dict = {
@@ -431,7 +431,7 @@ def probe_java(path: str, timeout: float = JAVA_PROBE_TIMEOUT_S) -> JavaInfo:
     if os.name == "nt":
         arguments["creationflags"] = _CREATE_NO_WINDOW
     try:
-        completed = subprocess.run([executable, "-version"], **arguments)
+        completed = subprocess.run([executable, *options, "-version"], **arguments)
     except subprocess.TimeoutExpired:
         return JavaInfo(path, None, None, "", f"did not answer within {int(timeout)} seconds")
     except OSError as exc:

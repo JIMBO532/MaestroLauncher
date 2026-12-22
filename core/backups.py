@@ -42,6 +42,15 @@ def world_names(game: Path, saves: Path) -> list[str]:
     return result
 
 
+def _no_links(game: Path, folder: Path) -> None:
+    """Moving a folder away must not reach anything outside it."""
+    stack = [folder]
+    while stack:
+        for item in checked_path(game, stack.pop()).iterdir():
+            if checked_path(game, item).is_dir():
+                stack.append(item)
+
+
 @dataclass(frozen=True)
 class _File:
     path: Path

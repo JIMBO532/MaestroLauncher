@@ -54,7 +54,7 @@ No auth required. Fully testable today.
 
 ## M2 — Microsoft login
 
-**Done when:** `python scripts/test_login.py` opens a browser, completes login,
+**Done when:** `python scripts/test_login.py --login` opens a browser, completes login,
 and prints the account username and UUID.
 
 - [x] `core/auth.py` using `minecraft_launcher_lib.microsoft_account`
@@ -209,7 +209,7 @@ Requested 2026-12-17. Code signing is out of scope.
 
 Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of scope.
 
-- [ ] CI runs every headless test script before a release, not only six
+- [x] CI runs every headless test script before a release, not only six
 - [ ] A test reproduces a mod installed without the mod it requires
 - [ ] Update all stays on stable releases unless the installed file is already a beta or alpha
 - [ ] No button or input stays disabled after a failed or rejected call

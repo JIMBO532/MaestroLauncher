@@ -6,10 +6,10 @@ Two halves:
    the error mapping. These run today.
 2. The real thing: open a browser, complete a Microsoft login, print the username
    and UUID. This needs an approved Azure app (PLAN.md M0) and a client ID in
-   .env, and is skipped with a clear message when there isn't one.
+   .env, and only runs when asked for with --login.
 
-    python scripts/test_login.py              # self-checks, then real login
-    python scripts/test_login.py --selftest   # self-checks only
+    python scripts/test_login.py              # self-checks only, no browser
+    python scripts/test_login.py --login      # self-checks, then real login
     python scripts/test_login.py --logout     # forget the saved login
 
 Exits 0 when the milestone's acceptance criterion is met, 1 otherwise.
@@ -390,8 +390,8 @@ def main() -> int:
         print("FAILED: self-checks did not pass.")
         return 1
 
-    if "--selftest" in sys.argv:
-        print("Self-checks only. Skipping the interactive login.")
+    if "--login" not in sys.argv:
+        print("Self-checks passed. Add --login for the interactive login.")
         return 0
 
     client_id = load_client_id(ENV_FILE)

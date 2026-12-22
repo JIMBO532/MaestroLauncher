@@ -3,6 +3,7 @@
 # Pushing a tag vX.Y.Z builds it and attaches both files to that release,
 # creating the release if it does not exist yet. Running it by hand
 # (workflow_dispatch) only builds and keeps the files as a run artifact.
+# Every scripts/test_*.py has to pass first; scripts/run_tests.py finds them.
 #
 # Everything a release ships comes from here, so a release can always be
 # traced to a public commit and a public build log -- which is what code
@@ -53,13 +54,21 @@ jobs:
             throw "Tag $env:TAG does not match core.__version__ ($version). Bump core/__init__.py first."
           }
 
+      # test_presence_worker.py runs the real Worker; an older Node skips it.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
       - name: Test
-        shell: pwsh
-        run: |
-          foreach ($suite in 'update','integration','instances','friends','gui_friends','presence_worker') {
-            python -B "scripts/test_$suite.py"
-            if ($LASTEXITCODE) { throw "$suite failed" }
-          }
+        timeout-minutes: 45
+        run: python -B scripts/run_tests.py --no-display
+
+      # These need a real window with the focus, which a runner's desktop does
+      # not promise. A failure here is shown but does not stop a release.
+      - name: Test the window and its dialogs
+        continue-on-error: true
+        timeout-minutes: 15
+        run: python -B scripts/run_tests.py dialogs webview
 
       - name: Build
         shell: cmd

@@ -80,7 +80,12 @@ def test_collection() -> int:
         print(f"FAILED: named {len(titles)} of {len(collection.project_ids)} projects.")
         return 1
 
-    resolved = base_game_version("fabric-loader-0.19.5-1.21.1", TARGET)
+    # Whichever loader test_fabric.py installed; Fabric releases new ones.
+    profiles = sorted((TARGET / "versions").glob("fabric-loader-*-1.21.1"))
+    if not profiles:
+        print("FAILED: no Fabric profile for 1.21.1; run test_fabric.py first.")
+        return 1
+    resolved = base_game_version(profiles[-1].name, TARGET)
     if resolved != "1.21.1":
         print(f"FAILED: a Fabric profile resolved to '{resolved}', not 1.21.1.")
         return 1

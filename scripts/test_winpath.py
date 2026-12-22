@@ -50,9 +50,12 @@ from core.winpath import (  # noqa: E402
 GREEK = "Ανδρέας Тест"
 GREEK_TEMP = "Τεμπ Темп"
 REAL_MC = Path(os.environ.get("APPDATA", "")) / ".minecraft"
-JAVA = (
-    REAL_MC / "runtime" / "java-runtime-epsilon" / "windows-x64"
-    / "java-runtime-epsilon" / "bin" / "java.exe"
+# Any of Mojang's runtimes from Java 21 on; which one is there depends on the
+# versions installed.
+JAVA = next(
+    (java for name in ("java-runtime-epsilon", "java-runtime-delta")
+     if (java := REAL_MC / "runtime" / name / "windows-x64" / name / "bin" / "java.exe").is_file()),
+    REAL_MC / "runtime",
 )
 LINKED = ("versions", "libraries", "assets", "runtime")
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
@@ -192,7 +195,7 @@ def installed_vanilla(preferred: str | None) -> str | None:
     versions = installed_versions(REAL_MC)
     if preferred:
         return preferred if preferred in versions else None
-    for candidate in ("1.21.11", "26.2"):
+    for candidate in ("1.21.11", "26.2", "1.21.1"):
         if candidate in versions:
             return candidate
     return None

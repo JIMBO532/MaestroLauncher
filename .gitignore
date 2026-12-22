@@ -1,5 +1,6 @@
 .env
 test_mc/
+.wrangler/
 __pycache__/
 *.pyc
 build/

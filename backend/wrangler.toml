@@ -15,7 +15,7 @@ compatibility_date = "2026-12-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "maestro-friends"
-database_id = "REPLACE_WITH_THE_ID_FROM_D1_CREATE"
+database_id = "501bb7f1-3a9d-434d-8a8b-d6df49f06e2a"
 
 # Request logs would record who was online when. Leave them off.
 [observability]

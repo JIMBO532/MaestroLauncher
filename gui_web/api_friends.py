@@ -18,9 +18,10 @@ from core.friends import MULTIPLAYER, Activity, FriendsError, FriendsService, Lo
 
 LOG = logging.getLogger("maestro.friends")
 
-# The address "npx wrangler deploy" prints (see backend/wrangler.toml). While it
-# is empty the tab says Friends is not available and nothing is ever contacted.
-SERVICE_URL = ""
+# The address "npx wrangler deploy" prints (see backend/wrangler.toml). Nothing
+# contacts it until the player turns Friends on. If it is empty, the tab says
+# Friends is not available.
+SERVICE_URL = "https://maestro-friends.maestrolauncher.workers.dev"
 
 PACK_PREFIX = "pack:"
 

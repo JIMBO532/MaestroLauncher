@@ -71,6 +71,9 @@ class Fixture:
     def check_skipped(self, version: str, variant: str) -> dict:
         return {"ok": True}
 
+    def open_instance_folder(self, version: str, variant: str) -> dict:
+        raise RuntimeError("fixture")
+
     def packs_attach_dropzone(self) -> dict:
         return {"ok": True}
 
@@ -380,6 +383,79 @@ def invite_scenario(api: Fixture, js, expect) -> None:
     expect("an invite that ends closes itself", "el('invite').hidden")
 
 
+def broken_scenario(api: Fixture, js, expect) -> None:
+    """Every call into Python fails outright: each control recovers and says so."""
+    says = "Something went wrong inside the launcher"
+    # One real exception first, so the stand-in below is known to behave like it.
+    js("""window.real = null; window.said = ''; Maestro.bridge.open_instance_folder('1.21.1', 'optimized')
+        .then(r => { window.real = r; }); void 0""")
+    expect("an exception in Python is an answer", f"window.real && window.real.ok === false && window.real.error.includes('{says}')")
+    js("""
+        window.working = window.pywebview.api;
+        window.fails = [];
+        window.repaired = {};
+        window.pywebview.api = new Proxy({}, {get: (_, name) => repaired[name] || (() => {
+            fails.push(name);
+            return Promise.reject(new Error('fixture'));
+        })});
+        void 0
+    """)
+    status = f"el('job-status').textContent.includes('{says}')"
+    panel = "el('{0}-panel').innerText.includes('" + says + "')"
+
+    js("esc(); __maestro.repair.onStarted(); el('job-cancel').click()")
+    expect("a failed Cancel can be pressed again", f"fails.includes('cancel_repair') && !el('job-cancel').disabled && {status}")
+    js("__maestro.repair.onFinished(); __maestro.job.onBusy(true); __maestro.job.onBusy(false); press('play-button')")
+    expect("a failed Play says so", f"fails.includes('play') && !el('play-button').disabled && {status}")
+    js("press('about-toggle'); press('about-check-update')")
+    expect("a failed release check can be repeated", "!el('about-check-update').disabled && el('about-check-update').textContent.includes('failed')")
+
+    js("""press('content-toggle'); el('content-search-input').value = 'x'; press('content-search-button')""")
+    expect("a failed search says so", panel.format("content"))
+    js("""__maestro.content.onResults({results:[{slug:'x', title:'X', author:'a', downloads:1}]});
+          el('content-results').querySelector('.content-panel__result-install').click()""")
+    expect("a failed install can be repeated", "el('content-results').querySelector('.content-panel__result-install').dataset.state === 'not-installed'")
+
+    js("repaired.mods_list = working.mods_list; esc(); press('mods-toggle')")
+    expect("mods listed", "btn('mods-panel', 'Check for updates') && !btn('mods-panel', 'Check for updates').disabled && el('mods-panel').querySelector('.x-item')")
+    for name in ("Check for updates", "Update all"):
+        js(f"btn('mods-panel', '{name}').click()")
+        expect(f"a failed {name} can be repeated", f"!btn('mods-panel', '{name}').disabled && {panel.format('mods')}"
+               " && !el('mods-panel').querySelector('.x-progress:not([hidden])')")
+    js("el('mods-panel').querySelector('.x-item .x-switch-button').click()")
+    expect("a failed mod switch works again", f"fails.includes('mods_set_enabled') && !el('mods-panel').querySelector('.x-item .x-switch-button').disabled && {panel.format('mods')}")
+    js("window.bin = el('mods-panel').querySelector('.x-item .x-icon-button'); bin.click()")
+    expect("a failed delete says so", f"fails.includes('mods_delete') && {panel.format('mods')}")
+    js("bin.click()")
+    expect("a failed delete can be repeated", "fails.filter(name => name === 'mods_delete').length === 2")
+    js("__maestro.modManager.onProgress({status:'x', percent:1}); btn('mods-panel', 'Cancel').click()")
+    expect("a failed update Cancel can be repeated", "fails.includes('mods_cancel') && !btn('mods-panel', 'Cancel').disabled")
+    js("__maestro.modManager.onUpdateFailed({key:'1.21.1|optimized', message:''}); btn('mods-panel', 'Import modpack').click(); btn('mods-panel', 'Look up').click()")
+    expect("a failed look up says so", f"!btn('mods-panel', 'Look up').disabled && {panel.format('mods')}")
+    js("__maestro.packImport.onPreview({kind:'modrinth', title:'F', versions:[{id:'t', label:'E'}], selected:0}); btn('mods-panel', 'Install').click()")
+    expect("a failed pack install can be repeated", f"fails.includes('packs_install') && !btn('mods-panel', 'Install').disabled && {panel.format('mods')}")
+
+    js("press('servers-toggle')")
+    expect("a failed server list says so", panel.format("servers"))
+    js("btn('servers-panel', 'Refresh').click()")
+    expect("a failed server check can be repeated", "fails.includes('servers_ping') && !btn('servers-panel', 'Refresh').disabled")
+    js("btn('servers-panel', 'Add server').click(); btn('servers-panel', 'Save').click()")
+    expect("a failed server save can be repeated", f"fails.includes('servers_save') && !btn('servers-panel', 'Save').disabled && {panel.format('servers')}")
+
+    js("press('friends-toggle'); press('friends-tab-add'); el('friends-input').value = 'MF-ABCDE-12345'; press('friends-send')")
+    expect("a failed friend request can be repeated", f"fails.includes('friends_add') && !el('friends-send').disabled && {panel.format('friends')}")
+
+    js("press('instances-toggle')")
+    expect("a failed instance load says so", panel.format("instances"))
+    js("repaired.get_instance_info = working.get_instance_info; press('instance-refresh')")
+    expect("instance shown", "el('instance-backup')")
+    js("press('instance-backup')")
+    expect("a failed backup can be repeated", f"fails.includes('instance_action') && !el('instance-backup').disabled && {panel.format('instances')}")
+    js("press('instance-tab-launch'); el('instance-memory').value = '2048'; el('instance-memory').dispatchEvent(new Event('change'))")
+    expect("a failed memory change can be repeated", f"fails.includes('set_instance_memory') && !el('instance-memory').disabled && {panel.format('instances')}")
+    js("window.pywebview.api = working; __maestro.job.onBusy(true); __maestro.job.onBusy(false); esc()")
+
+
 def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
     window = api._window
     js = window.evaluate_js
@@ -492,6 +568,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
             raise AssertionError("Instance RAM fix lost the Join selection")
         js("esc()")
         friends_scenario(api, js, expect)
+        broken_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")
         expect("theme saved", "document.documentElement.dataset.theme === 'slate' && localStorage.getItem('maestro.theme') === 'slate'")
         js("press('motion-toggle')")

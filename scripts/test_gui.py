@@ -2348,9 +2348,17 @@ def test_page_contract() -> None:
     check("the skin canvases are pixelated", "image-rendering: pixelated" in (WEB / "styles.css").read_text(encoding="utf-8"))
     check("no third-party head service", "mc-heads" not in script and "crafatar" not in script)
     check("Sign out is gone in favour of Remove", "account-sign-out" not in html)
+    called = set(re.findall(r"\bbridge\.(\w+)", script)) - {"mods_list"}
     for method in ("repair_game", "cancel_repair", "copy_logs", "open_support_folder", "open_crash_report",
                    "get_accounts", "switch_account", "remove_account", "get_skin", "pick_skin_file", "upload_skin"):
-        check(f"Api.{method} exists and the page calls it", hasattr(web.Api, method) and f"api.{method}(" in script)
+        check(f"the page calls Api.{method}", method in called)
+    scripts = {path.name: path.read_text(encoding="utf-8") for path in WEB.glob("*.js")}
+    for text in scripts.values():
+        called |= set(re.findall(r"\b(?:bridge|api\(\))\.(\w+)\(", text))
+    missing = sorted(name for name in called if not callable(getattr(web.Api, name, None)))
+    check("every Python call in the page exists", not missing, f"missing: {missing}")
+    direct = [name for name, text in scripts.items() if re.search(r"pywebview\.api\.", text)]
+    check("every Python call goes through the guard in app.js", not direct, f"direct calls in: {direct}")
 
 
 def main() -> int:

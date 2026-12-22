@@ -23,13 +23,32 @@
   // Every control on this screen is wired to core/ now. The "[not wired]"
   // reporter that used to live here has nothing left to report.
 
-  // app.py's methods return {ok: false} rather than raising, so a rejected
-  // bridge call is a bug, not a user mistake. Say so instead of leaving a
-  // control silently dead.
+  // Every call into Python goes through here (extra.js and the tabs get it as
+  // window.Maestro.bridge). A call that fails outright answers {ok: false,
+  // error} just like app.py's own refusals, so whatever switched a button off
+  // for the call always hears back, switches it on again and says why.
+  var CALL_FAILED = "Something went wrong inside the launcher. Try again; if it keeps happening, restart MaestroLauncher.";
+
+  var bridge = new Proxy({}, {
+    get: function (_, name) {
+      var python = window.pywebview && window.pywebview.api;
+      if (!python || typeof python[name] !== "function") return undefined;
+      return function () {
+        var args = arguments;
+        return new Promise(function (resolve) { resolve(python[name].apply(python, args)); })
+          .catch(function (error) {
+            console.log("[bridge] " + name + " failed: " + (error && error.message || error));
+            return { ok: false, error: CALL_FAILED };
+          });
+      };
+    }
+  });
+
+  // A failed call never gets here; this is for a bug in the page itself.
   window.addEventListener("unhandledrejection", function (event) {
     console.log("[bridge] unhandled rejection: " + (event.reason && event.reason.message || event.reason));
     if (typeof holdStatus === "function") {
-      holdStatus("Something went wrong inside the launcher. Try again; if it keeps happening, restart MaestroLauncher.", "error");
+      holdStatus(CALL_FAILED, "error");
     }
   });
 
@@ -193,7 +212,7 @@
       if (hasBridge()) {
         // Persisted to the app's own data directory and re-compressed there;
         // this data URL is only the instant on-screen preview.
-        window.pywebview.api.import_background_data(dataUrl).then(function (result) {
+        bridge.import_background_data(dataUrl).then(function (result) {
           if (request === backgroundRequest) handleImportResult(result);
         }).catch(backgroundError);
       } else {
@@ -213,7 +232,7 @@
   function chooseBackground() {
     if (hasBridge()) {
       var request = ++backgroundRequest;
-      window.pywebview.api.pick_background().then(function (result) {
+      bridge.pick_background().then(function (result) {
         if (request !== backgroundRequest) return;
         handleImportResult(result);
         if (result && result.ok) closeSettingsPanel();
@@ -227,7 +246,7 @@
     var request = ++backgroundRequest;
     closeSettingsPanel();
     if (hasBridge()) {
-      window.pywebview.api.reset_background().then(function (result) {
+      bridge.reset_background().then(function (result) {
         if (request !== backgroundRequest) return;
         if (result && result.ok) resetToDefault();
         else holdStatus("Could not restore the default background. Check the launcher data folder.", "error");
@@ -356,7 +375,7 @@
       setRamValue(saved || 2048);
       return;
     }
-    window.pywebview.api.get_launch_settings_bounds().then(function (result) {
+    bridge.get_launch_settings_bounds().then(function (result) {
       if (result && result.ok) {
         ramSlider.min = String(result.minMemoryMb);
         setRamValue(saved || result.defaultMemoryMb);
@@ -395,7 +414,7 @@
   }
 
   function showCurrentGameFolder() {
-    return window.pywebview.api.get_game_folder().then(function (result) {
+    return bridge.get_game_folder().then(function (result) {
       if (result && result.ok) setGameFolderDisplay(result.path);
     });
   }
@@ -411,7 +430,7 @@
       showCurrentGameFolder().then(resolveGameFolder, resolveGameFolder);
       return;
     }
-    window.pywebview.api.set_game_folder(saved).then(function (result) {
+    bridge.set_game_folder(saved).then(function (result) {
       if (result && result.ok) {
         setGameFolderDisplay(result.path);
         resolveGameFolder();
@@ -436,9 +455,9 @@
       console.log("[not wired] the folder picker needs the app window, not a plain browser preview.");
       return;
     }
-    window.pywebview.api.pick_game_folder().then(function (result) {
+    bridge.pick_game_folder().then(function (result) {
       if (!result || !result.ok || !result.path) return;
-      window.pywebview.api.set_game_folder(result.path).then(function (applied) {
+      bridge.set_game_folder(result.path).then(function (applied) {
         if (!applied || !applied.ok) {
           holdStatus((applied && applied.error) || "Could not use that folder.", "error");
           return;
@@ -456,7 +475,7 @@
         // So is the login: it is saved inside the folder. app.py already
         // signed the old one out and said so; bring back whatever login the
         // new folder has, the same way startup does.
-        window.pywebview.api.restore_account();
+        bridge.restore_account();
       });
     });
   });
@@ -494,7 +513,7 @@
       console.log("[settings] pick a version first.");
       return;
     }
-    window.pywebview.api.open_instance_folder(currentSelection.version, currentSelection.variant).then(function (result) {
+    bridge.open_instance_folder(currentSelection.version, currentSelection.variant).then(function (result) {
       if (!result || !result.ok) {
         holdStatus((result && result.error) || "Could not open the instance folder. Try again.", "error");
       }
@@ -617,7 +636,7 @@
     function failed(message) {
       if (folder === currentGameFolder) window.__maestro.versions.onError(message || "Try opening the list again.");
     }
-    window.pywebview.api.list_versions().then(function (reply) {
+    bridge.list_versions().then(function (reply) {
       if (!reply || !reply.ok) failed(reply && reply.error);
     }).catch(function () { failed(); });
   }
@@ -841,7 +860,7 @@
   // none for it.
   function offerSkippedMods() {
     if (!currentSelection || !hasBridge()) return;
-    window.pywebview.api.check_skipped(currentSelection.version, currentSelection.variant);
+    bridge.check_skipped(currentSelection.version, currentSelection.variant);
   }
 
   function markSelected() {
@@ -943,7 +962,7 @@
     var progressFill = option.querySelector(".version-menu__progress-fill");
     progressWrap.hidden = false;
     progressFill.style.transform = "scaleX(0)";
-    window.pywebview.api.install_variant(version, variant).then(function (result) {
+    bridge.install_variant(version, variant).then(function (result) {
       // Refused (something else is running): no worker will ever report
       // back, so the row must not stay "installing" forever.
       if (result && !result.ok) {
@@ -1108,15 +1127,15 @@
         // auth.refresh() for this, not login_or_refresh(), so a dead token
         // leaves the panel signed out rather than launching a browser
         // nobody asked for.
-        window.pywebview.api.restore_account();
+        bridge.restore_account();
       });
       // A courtesy check, not a job: nothing here shows unless there is
       // genuinely a newer build, and it fails silently otherwise -- see
       // onAvailable below.
-      window.pywebview.api.check_for_update();
+      bridge.check_for_update();
       // The installer reopens the launcher whether or not it succeeded;
       // this is where the reopened copy says which.
-      window.pywebview.api.take_update_outcome().then(function (result) {
+      bridge.take_update_outcome().then(function (result) {
         var outcome = result && result.outcome;
         if (!outcome) return;
         if (outcome.succeeded) {
@@ -1484,7 +1503,7 @@
       return;
     }
     closeAccountPanel();
-    window.pywebview.api.sign_in().then(function (result) {
+    bridge.sign_in().then(function (result) {
       if (result && !result.ok && result.error) holdStatus(result.error, "error");
     });
   }
@@ -1508,7 +1527,7 @@
     if (!accountPanel.hidden && hasBridge()) {
       // Fresh from the store: a login that expired since the last push
       // shows "Sign in again" rather than a tick.
-      window.pywebview.api.get_accounts().then(function (result) {
+      bridge.get_accounts().then(function (result) {
         if (!result || !result.ok) return;
         savedAccounts = result.accounts || [];
         renderAccounts();
@@ -1529,7 +1548,7 @@
     var uuid = row.getAttribute("data-uuid");
     if (event.target.closest(".account-row__remove")) {
       // app.py asks for confirmation in a dialog owned by the window.
-      window.pywebview.api.remove_account(uuid).then(function (result) {
+      bridge.remove_account(uuid).then(function (result) {
         if (result && !result.ok && result.error) holdStatus(result.error, "error");
       });
       return;
@@ -1544,7 +1563,7 @@
       return;
     }
     closeAccountPanel();
-    window.pywebview.api.switch_account(uuid).then(function (result) {
+    bridge.switch_account(uuid).then(function (result) {
       if (result && !result.ok && result.error) holdStatus(result.error, "error");
     });
   });
@@ -1580,7 +1599,7 @@
       holdStatus("Launching needs the app window, not a plain browser preview.", "error");
       return Promise.resolve({ ok: false });
     }
-    return window.pywebview.api
+    return bridge
       .play(version, variant, currentMemoryMb(), join || null, !!acceptWarnings)
       .then(function (result) {
         if (result && !result.ok && result.error) holdStatus(result.error, "error");
@@ -1594,7 +1613,7 @@
       return;
     }
     if (playState === "playing") {
-      window.pywebview.api.focus_game().then(function (result) {
+      bridge.focus_game().then(function (result) {
         if (result && !result.ok && result.error) holdStatus(result.error, "error");
       });
       return;
@@ -1794,7 +1813,7 @@
     if (result.request.instanceMemory) {
       var request = result.request;
       preflightRamButton.disabled = true;
-      window.pywebview.api.set_instance_memory(request.version, request.variant, result.recommendedMemoryMb)
+      bridge.set_instance_memory(request.version, request.variant, result.recommendedMemoryMb)
         .then(function (saved) {
           if (preflightResult !== result) return;
           if (!saved || !saved.ok) {
@@ -1841,7 +1860,7 @@
       holdStatus("Repair needs the app window, not a plain browser preview.", "error");
       return;
     }
-    window.pywebview.api.repair_game(version, variant).then(function (result) {
+    bridge.repair_game(version, variant).then(function (result) {
       if (result && !result.ok && result.error) holdStatus(result.error, "error");
     });
   }
@@ -1857,7 +1876,11 @@
   jobCancelButton.addEventListener("click", function (event) {
     event.stopPropagation();
     jobCancelButton.disabled = true;
-    window.pywebview.api.cancel_repair();
+    bridge.cancel_repair().then(function (result) {
+      if (result && result.ok) return;
+      jobCancelButton.disabled = false;
+      if (result && result.error) holdStatus(result.error, "error");
+    });
   });
 
   window.__maestro.repair = {
@@ -1905,7 +1928,7 @@
       holdStatus("Copying logs needs the app window, not a plain browser preview.", "error");
       return;
     }
-    window.pywebview.api.copy_logs(version || null, variant || null, currentMemoryMb()).then(function (result) {
+    bridge.copy_logs(version || null, variant || null, currentMemoryMb()).then(function (result) {
       if (result && !result.ok && result.error) holdStatus(result.error, "error");
     });
   }
@@ -1931,7 +1954,7 @@
     copyLogs(null, null);
   });
   crashOpenReport.addEventListener("click", function () {
-    window.pywebview.api.open_crash_report().then(function (result) {
+    bridge.open_crash_report().then(function (result) {
       if (result && !result.ok && result.error) holdStatus(result.error, "error");
     });
   });
@@ -1944,7 +1967,7 @@
     supportDialog.hidden = true;
   });
   supportOpenFolder.addEventListener("click", function () {
-    window.pywebview.api.open_support_folder().then(function (result) {
+    bridge.open_support_folder().then(function (result) {
       if (result && !result.ok && result.error) holdStatus(result.error, "error");
     });
   });
@@ -2220,7 +2243,7 @@
     clearCanvas(skinBack);
     currentSkin = null;
     if (!hasBridge()) return;
-    window.pywebview.api.get_skin().then(function (result) {
+    bridge.get_skin().then(function (result) {
       if (result && !result.ok && result.error) {
         skinsMeta.textContent = "";
         setSkinNote(result.error);
@@ -2245,7 +2268,7 @@
   skinChooseButton.addEventListener("click", function () {
     if (!hasBridge()) return;
     var owner = accountUuid;
-    window.pywebview.api.pick_skin_file().then(function (result) {
+    bridge.pick_skin_file().then(function (result) {
       if (owner !== accountUuid || !result || result.cancelled) return;
       if (!result.ok) {
         setSkinNote(result.error);
@@ -2275,7 +2298,7 @@
   skinUploadButton.addEventListener("click", function () {
     if (!pendingSkinUrl) return;
     setSkinNote("");
-    window.pywebview.api.upload_skin(pendingModel).then(function (result) {
+    bridge.upload_skin(pendingModel).then(function (result) {
       if (result && !result.ok && result.error) setSkinNote(result.error);
     });
   });
@@ -2352,7 +2375,7 @@
       aboutVersion.textContent = "Version unavailable in this preview";
       return;
     }
-    window.pywebview.api.get_about_info().then(function (result) {
+    bridge.get_about_info().then(function (result) {
       if (result && result.ok) {
         aboutVersion.textContent = "Version " + result.version;
       }
@@ -2385,11 +2408,11 @@
       // install_update asks for confirmation natively, then reports
       // progress through the job channel and failure through onFailed. On
       // success the window closes and the installer reopens it.
-      window.pywebview.api.install_update(latestUpdateVersion).then(function (result) {
+      bridge.install_update(latestUpdateVersion).then(function (result) {
         if (result && !result.ok && result.error) showUpdateFailed(result.error, latestUpdateUrl);
       });
     } else if (latestUpdateUrl) {
-      window.pywebview.api.open_release_page(latestUpdateUrl);
+      bridge.open_release_page(latestUpdateUrl);
     }
   });
 
@@ -2407,7 +2430,7 @@
     window.dispatchEvent(new Event("maestro-checking"));
     function failed() { window.__maestro.update.onChecked({ok: false}); }
     if (!hasBridge()) return failed();
-    window.pywebview.api.check_for_update().then(function (result) {
+    bridge.check_for_update().then(function (result) {
       if (!result || !result.ok) failed();
     }).catch(failed);
   }
@@ -2622,7 +2645,7 @@
     }
     clearResults();
     showHint('Searching Modrinth for "' + query + '" (' + currentContentType + ", " + currentSelection.version + ")...");
-    window.pywebview.api.search_content(query, currentContentType, currentSelection.version).then(function (result) {
+    bridge.search_content(query, currentContentType, currentSelection.version).then(function (result) {
       if (result && !result.ok) showHint(result.error || "Search could not start.");
     });
   }
@@ -2644,7 +2667,7 @@
     var project = row.getAttribute("data-project");
     button.setAttribute("data-state", "installing");
     button.textContent = "0%";
-    window.pywebview.api.install_content(project, currentContentType, currentSelection.version, currentSelection.variant).then(function (result) {
+    bridge.install_content(project, currentContentType, currentSelection.version, currentSelection.variant).then(function (result) {
       if (result && !result.ok) {
         window.__maestro.content.onInstallError({ project: project, error: result.error });
         if (result.error) holdStatus(result.error, "error");
@@ -2661,9 +2684,9 @@
       console.log("[not wired] importing local files needs the app window, not a plain browser preview.");
       return;
     }
-    window.pywebview.api.pick_content_files().then(function (result) {
+    bridge.pick_content_files().then(function (result) {
       if (result && result.ok && result.paths && result.paths.length) {
-        window.pywebview.api.import_content_files(result.paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
+        bridge.import_content_files(result.paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
       }
     });
   }
@@ -2753,7 +2776,7 @@
         return;
       }
       if (!hasBridge()) return;
-      window.pywebview.api.import_content_files(paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
+      bridge.import_content_files(paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
     },
     onImportProgress: function (payload) {
       contentDropzone.textContent = payload.status + " (" + payload.percent + "%)";
@@ -2769,6 +2792,7 @@
   // What extra.js (mods, modpacks, servers -- loaded after this file) may
   // use. play() is the very path the Play button takes, pre-flight included.
   window.Maestro = {
+    bridge: bridge,
     checkReleases: checkReleases,
     lastCheck: function () { return lastCheck; },
     progressText: progressText,
@@ -2840,7 +2864,7 @@
       return;
     }
     var request = backgroundRequest;
-    window.pywebview.api.get_custom_background().then(function (result) {
+    bridge.get_custom_background().then(function (result) {
       if (request !== backgroundRequest) return;
       if (result && result.ok && result.dataUrl) {
         applyBackground(result.dataUrl);

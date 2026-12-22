@@ -17,9 +17,8 @@
   /* ------------------------------------------------------------- helpers */
 
   function api() {
-    return window.pywebview && window.pywebview.api && window.pywebview.api.mods_list
-      ? window.pywebview.api
-      : null;
+    var bridge = window.Maestro.bridge;
+    return bridge.mods_list ? bridge : null;
   }
 
   function h(tag, attrs, children) {
@@ -220,6 +219,15 @@
     };
   }
 
+  function stopJob(progress, call, message) {
+    progress.cancel.disabled = true;
+    call.then(function (r) {
+      if (r && r.ok) return;
+      progress.cancel.disabled = false;
+      setMessage(message, (r && r.error) || "Couldn't cancel. Try again.", "error");
+    });
+  }
+
   /* --------------------------------------------------------- rail + panels */
 
   var rail = document.querySelector("nav.rail");
@@ -356,8 +364,7 @@
   var modsProgress = progressBlock(function () {
     var bridge = api();
     if (!bridge) return;
-    modsProgress.cancel.disabled = true;
-    bridge.mods_cancel();
+    stopJob(modsProgress, bridge.mods_cancel(), modsMessage);
   });
   var refreshModsButton = h("button", { class: "x-button", type: "button", text: "Refresh", onclick: function () { loadMods(); } });
   var checkButton = h("button", { class: "x-button", type: "button", text: "Check for updates", onclick: checkUpdates });
@@ -436,8 +443,7 @@
   var packProgress = progressBlock(function () {
     var bridge = api();
     if (!bridge) return;
-    packProgress.cancel.disabled = true;
-    bridge.packs_cancel();
+    stopJob(packProgress, bridge.packs_cancel(), packMessage);
   });
   var packPreview = h("div", { class: "x-preview", hidden: true }, [
     h("div", { class: "x-preview__head" }, [previewIcon, h("div", { class: "x-preview__text" }, [previewTitle, previewMeta])]),

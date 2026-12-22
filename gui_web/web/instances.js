@@ -142,6 +142,7 @@
     var stats = snapshot.settings;
     body.append(
       field("Selected beside Play", picker),
+      snapshot.shared ? "" : renderPicture(),
       hint(snapshot.shared ? "Built-in versions share worlds, resource packs and shaders."
                            : "Worlds, mods, packs and game options stay in this folder."),
       snapshot.modpack ? h("div", { class: "i-block" }, [
@@ -161,6 +162,34 @@
       hint(stats.lastPlayed ? duration(stats.seconds) + " played · " + when(stats.lastPlayed) : "Not played yet")
     );
     if (snapshot.running) message("Close Minecraft before copying or changing files.", "warn");
+  }
+
+  function renderPicture() {
+    var entry = m.instanceChoices().private.filter(function (item) { return item.variant === snapshot.variant; })[0] || {};
+    function set(remove) {
+      return function (event) {
+        change(event.currentTarget, function () {
+          return ui.api().instance_icon(snapshot.version, snapshot.variant, remove).then(function (result) {
+            if (result && result.ok) {
+              entry.icon = result.icon || null; // The version menu's own entry; the refresh redraws it.
+              m.refreshVersions();
+            }
+            return result;
+          });
+        }, remove ? "Picture removed." : "Picture saved.");
+      };
+    }
+    return row([
+      entry.icon ? h("img", { class: "instance-icon instance-icon--large", src: entry.icon, alt: "" }) : "",
+      button("instance-icon", entry.icon ? "Change picture…" : "Choose a picture…", set(false)),
+      entry.icon ? button("instance-icon-remove", "Remove", set(true)) : "",
+      button("instance-shortcut", "Create desktop shortcut", function () {
+        ui.api().instance_shortcut(snapshot.version, snapshot.variant).then(function (result) {
+          if (result && result.ok) message(result.message, "ok");
+          else fail(result && result.error);
+        });
+      })
+    ]);
   }
 
   function renderElsewhere(owner) {
@@ -320,6 +349,7 @@
   }
 
   window.__maestro.instances = {
+    onLaunchRequest: function () { m.takeLaunchRequest(); },
     onPackVersions: function (result) {
       var picker = document.getElementById("instance-pack-version");
       if (!picker || pending || !snapshot || result.variant !== snapshot.variant) return;

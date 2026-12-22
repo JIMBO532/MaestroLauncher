@@ -415,7 +415,7 @@ def test_webview_storage_persists() -> None:
     try:
         web.webview.start = lambda *args, **kwargs: calls.append(kwargs)
         web.singleton.acquire = lambda: True
-        web.create_window = lambda: None
+        web.create_window = lambda *_: None
         web.main()
     finally:
         web.webview.start = real_start
@@ -2327,7 +2327,7 @@ def test_join_and_packs() -> None:
             check(
                 "installed packs are in the version list",
                 packs == [{"variant": "pack:pack-cozy", "label": "Cozy Pack · 1.20.1", "name": "Cozy Pack",
-                           "version": "1.20.1", "loader": "fabric"}],
+                           "version": "1.20.1", "loader": "fabric", "icon": None}],
                 repr(packs),
             )
         finally:

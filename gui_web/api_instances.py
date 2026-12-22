@@ -10,7 +10,7 @@ from typing import Optional
 
 import webview
 
-from core import backups, badmod, installer, instances, mrpack, packupdate, preflight, profiles, removal, servers
+from core import backups, badmod, icons, installer, instances, mrpack, packupdate, preflight, profiles, removal, servers, shortcut
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -196,6 +196,69 @@ class InstanceApi:
                 LOG.warning("Could not move saved servers off a deleted instance.", exc_info=True)
         kept = " Your shared worlds and packs are still there." if source.shared else ""
         return {"ok": True, "deleted": not source.shared, "message": f"{source.name} is in the Recycle Bin.{kept}"}
+
+    # -- pictures and shortcuts ---------------------------------------------------
+
+    def _with_icon(self, entry: dict, folder: Path) -> dict:
+        return {**entry, "icon": self._x_app()._png_data_url(icons.read(folder))}
+
+    def instance_icon(self, version: str, variant: str, remove: bool = False) -> dict:
+        """Choose a picture for the instance, or take it away. The file comes from the picker, not the page."""
+        directory = self._x_game_dir()
+        try:
+            source = self._instance_source(directory, version, variant)
+            if remove is True:
+                icons.clear(source)
+                return {"ok": True}
+            if self._window is None:
+                raise InstanceError("Wait for the launcher to open, then try again.")
+            picked = self._window.create_file_dialog(
+                webview.FileDialog.OPEN, allow_multiple=False, file_types=("Pictures (*.png;*.jpg;*.jpeg)",),
+            )
+            if not picked:
+                return {"ok": False, "cancelled": True}
+            icons.save(source, Path(picked[0]))
+            return self._with_icon({"ok": True}, source.folder)
+        except (InstanceError, LaunchError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001 -- the page must never see a traceback
+            LOG.exception("Changing an instance picture failed")
+            return {"ok": False, "error": IO_MESSAGE}
+
+    def instance_shortcut(self, version: str, variant: str) -> dict:
+        """A Desktop shortcut that opens the launcher and plays this instance."""
+        try:
+            source = self._instance_source(self._x_game_dir(), version, variant)
+            path = shortcut.create(source.name, variant, source.folder / icons.SHORTCUT_NAME)
+            return {"ok": True, "message": f"{path.stem} is on your Desktop."}
+        except (InstanceError, LaunchError, shortcut.ShortcutError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001
+            LOG.exception("Creating a desktop shortcut failed")
+            return {"ok": False, "error": IO_MESSAGE}
+
+    def _second_start(self, instance: Optional[str]) -> None:
+        """The launcher was started again while it is open."""
+        if self._window is not None:
+            self._x_app()._bring_forward(self._window)
+        if instance:
+            self._launch_request = instance
+            self._push("instances", "onLaunchRequest", {})
+
+    def take_launch_request(self) -> dict:
+        """What a shortcut asked for, once: the entry to select and play."""
+        wanted, self._launch_request = self._launch_request, None
+        if not wanted:
+            return {"ok": True}
+        directory = self._x_game_dir()
+        try:
+            if instances.is_named(wanted):
+                item = instances.get(directory, wanted)
+                return {"ok": True, "entry": self._with_icon(item.entry(), item.directory)}
+            pack = self._find_pack(wanted, directory)
+            return {"ok": True, "entry": self._with_icon(self._pack_entry(pack), pack.directory)}
+        except (InstanceError, LaunchError, OSError):
+            return {"ok": False, "error": "The instance of this shortcut is not in the current game folder any more."}
 
     # -- updating an imported modpack ---------------------------------------------
 

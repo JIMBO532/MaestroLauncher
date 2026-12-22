@@ -237,7 +237,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Worlds tab: back up, restore, duplicate, delete, play
 - [x] Storage cleaner
 - [x] Screenshot gallery
-- [ ] Instance icons and desktop shortcuts
+- [x] Instance icons and desktop shortcuts
 
 ## M16 — Friends extras and everyday use
 

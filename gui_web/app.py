@@ -820,6 +820,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         self._last_launch: Optional[dict] = None
         # The crash report of the last game that died, for "Open crash report".
         self._crash_report: Optional[Path] = None
+        # The instance a desktop shortcut asked for, until the page takes it.
+        self._launch_request: Optional[str] = None
         # Set by Cancel while a repair runs.
         self._repair_cancel: Optional[threading.Event] = None
         # A support bundle is being written; one at a time.
@@ -1078,7 +1080,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         try:
             versions, warning = _ordered_versions(directory)
             packs = self._pack_entries(directory)
-            named = [item.entry() for item in instances.list_instances(directory)]
+            named = [self._with_icon(item.entry(), item.directory) for item in instances.list_instances(directory)]
         except InstallError as exc:
             send(failed(str(exc), f"Could not load versions: {exc}"))
             return
@@ -1662,6 +1664,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         if not self._signed_in():
             LOG.warning("play() refused: not signed in (account=%r).", self._account)
             return {
+                "wait": self._restoring,
                 "ok": False,
                 "error": "Sign in first -- Minecraft will not start without an account.",
             }
@@ -1675,7 +1678,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             return {"ok": False, "error": "Something else is still running."}
         if self._restoring:
             self._release()
-            return {"ok": False, "error": "Still checking your saved login. Try Play again in a moment."}
+            return {"ok": False, "wait": True, "error": "Still checking your saved login. Try Play again in a moment."}
         if self._game_running():
             self._release()
             return {
@@ -1716,7 +1719,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         except Exception:  # noqa: BLE001 -- a broken pack must not hide the version list
             LOG.exception("Listing modpacks in %s failed", directory)
             return []
-        return [self._pack_entry(pack) for pack in packs]
+        return [self._with_icon(self._pack_entry(pack), pack.directory) for pack in packs]
 
     @staticmethod
     def _pack_entry(pack: mrpack.PackInstance) -> dict:
@@ -3629,7 +3632,7 @@ def _register_content_dropzone(window: "webview.Window", api: Api) -> None:
     window.events.loaded += attach
 
 
-def create_window() -> "webview.Window":
+def create_window(instance: Optional[str] = None) -> "webview.Window":
     """Build the launcher window without starting the event loop.
 
     Separate from :func:`main` so the window can be created and inspected
@@ -3648,6 +3651,8 @@ def create_window() -> "webview.Window":
         js_api=api,
     )
     api.bind(window)
+    api._launch_request = instance
+    singleton.listen(data_dir(), api._second_start)
     window.events.closed += api._friends_close
     placement.keep_page_whole(window)
     placement.remember(window, lambda place: _write_setting("window", place))
@@ -3655,8 +3660,23 @@ def create_window() -> "webview.Window":
     return window
 
 
-def main() -> int:
+def _bring_forward(window: "webview.Window") -> None:
+    """Show the window, wherever it is, in front of the others."""
+    window.show()
+    try:
+        user32, handle = ctypes.windll.user32, ctypes.c_void_p(window.native.Handle.ToInt64())
+        if user32.IsIconic(handle):
+            user32.ShowWindow(handle, 9)  # SW_RESTORE, which keeps a maximized window maximized.
+        user32.SetForegroundWindow(handle)
+    except (AttributeError, OSError):
+        pass  # Windows flashes it in the taskbar instead.
+
+
+def main(instance: Optional[str] = None) -> int:
+    """Open the launcher. ``instance`` is what a desktop shortcut asked to play."""
     if not singleton.acquire():
+        if singleton.hand_over(data_dir(), instance):
+            return 0
         LOG.warning("Refusing to start: another MaestroLauncher instance is already running.")
         ctypes.windll.user32.MessageBoxW(
             None,
@@ -3665,7 +3685,7 @@ def main() -> int:
             0x40,  # MB_ICONINFORMATION
         )
         return 0
-    create_window()
+    create_window(instance)
     _never_cache_page_files()
     webview.start(**start_options())
     return 0

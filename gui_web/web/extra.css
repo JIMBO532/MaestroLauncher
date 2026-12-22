@@ -545,6 +545,10 @@
 .i-form .i-row:last-child { justify-content: flex-end; }
 .i-panel .x-hint { font-size: 12px; line-height: 1.4; }
 .i-panel .x-item { padding: 8px; }
+.instance-icon { flex: none; width: 24px; height: 24px; border-radius: 5px; object-fit: cover; vertical-align: middle; margin-right: 8px; }
+.version-menu__option .instance-icon { margin: 0; }
+.instance-icon--large { width: 44px; height: 44px; border-radius: 9px; margin: 0; }
+
 .g-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .g-tile {
   aspect-ratio: 16 / 9; padding: 0; overflow: hidden; cursor: pointer; border-radius: 8px;

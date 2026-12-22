@@ -52,6 +52,7 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
+        self._wanted = self._icon = None
         self._shots_gone, self._shot_calls = [], []
         self._scans, self._cleaned = [], []
         self._steps, self._world_actions, self._running = [], [], False
@@ -107,7 +108,7 @@ class Fixture:
         return self._send("versions", "onLoaded", {
             "versions": [{"version": "1.21.1", "optimizedInstalled": True}],
             "instances": self._instances,
-            "packs": [{"variant": "pack:pack-example", "label": "Example", "name": "Example",
+            "packs": [{"icon": self._icon, "variant": "pack:pack-example", "label": "Example", "name": "Example",
                        "version": "1.20.1", "loader": "fabric"}],
         })
 
@@ -169,6 +170,17 @@ class Fixture:
         self._world_actions.append((action, root, folder, backup, copy))
         ok = action != "duplicate"
         return self._send("worlds", "onComplete", {"version": version, "variant": variant, "ok": ok, "message": "Done here", "error": "Full disk"})
+
+    def take_launch_request(self) -> dict:
+        wanted, self._wanted = self._wanted, None
+        return {"ok": True, "entry": wanted} if wanted else {"ok": True}
+
+    def instance_icon(self, version: str, variant: str, remove: bool = False) -> dict:
+        self._icon = None if remove else PIXEL
+        return {"ok": True, "icon": self._icon}
+
+    def instance_shortcut(self, version: str, variant: str) -> dict:
+        return {"ok": True, "message": f"{variant} is on your Desktop."}
 
     def screenshots_list(self, offset: int = 0) -> dict:
         names = [f"s{n}.png" for n in range(3)]
@@ -687,6 +699,28 @@ def storage_scenario(api: Fixture, js, expect) -> None:
     js("document.querySelector('[data-section=appearance]').click(); esc()")
 
 
+def shortcut_scenario(api: Fixture, js, expect) -> None:
+    api._wanted = {"version": "1.20.1", "variant": "pack:pack-example", "label": "Example · 1.20.1", "loader": "fabric"}
+    plays = len(api._plays)
+    js("esc(); window.__maestro.instances.onLaunchRequest({})")
+    expect("a shortcut selects its instance", "window.Maestro.selection().variant === 'pack:pack-example'")
+    end = time.monotonic() + 5
+    while len(api._plays) == plays and time.monotonic() < end:
+        time.sleep(0.05)
+    if [play[:2] for play in api._plays[plays:]] != [("1.20.1", "pack:pack-example")]:
+        raise AssertionError(f"The shortcut played: {api._plays[plays:]}")
+    expect("its checks", "!el('preflight').hidden")
+    js("esc(); press('instances-toggle')")
+    expect("the instance's own page", "el('instance-icon')")
+    js("press('instance-icon')")
+    expect("its picture", "document.querySelector('.instance-icon--large') && document.querySelector('#private-profile .instance-icon')")
+    js("press('instance-shortcut')")
+    expect("a shortcut is confirmed", "el('instances-panel').innerText.includes('pack:pack-example is on your Desktop.')")
+    js("press('instance-icon-remove')")
+    expect("the picture is gone", "!document.querySelector('.instance-icon') && el('instance-icon').textContent === 'Choose a picture…'")
+    js("esc()")
+
+
 def screenshots_scenario(api: Fixture, js, expect) -> None:
     js("esc(); press('instances-toggle')")
     expect("instances for screenshots", "el('instance-tab-screenshots')")
@@ -1000,6 +1034,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         worlds_scenario(api, js, expect)
         storage_scenario(api, js, expect)
         screenshots_scenario(api, js, expect)
+        shortcut_scenario(api, js, expect)
         pack_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)

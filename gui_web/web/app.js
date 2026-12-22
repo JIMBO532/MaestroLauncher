@@ -641,6 +641,22 @@
     }).catch(function () { failed(); });
   }
 
+  // A desktop shortcut: select its instance and play it, once the saved login is back.
+  function takeLaunchRequest() {
+    bridge.take_launch_request().then(function (result) {
+      if (!result || !result.ok) return holdStatus((result && result.error) || "Could not open the shortcut.", "error");
+      if (!result.entry) return;
+      window.Maestro.selectInstance(result.entry, true);
+      var tries = 0;
+      (function attempt() {
+        startPlay(result.entry.version, result.entry.variant, null, false).then(function (reply) {
+          tries += 1;
+          if (reply && !reply.ok && reply.wait && tries < 60) window.setTimeout(attempt, 500);
+        });
+      })();
+    });
+  }
+
   function finishVersionRequest() {
     cataloguePending = false;
     if (refreshQueued) {
@@ -694,13 +710,24 @@
   // The switch beside the version button: which variant is chosen, and
   // whether each one is on disk yet (the tooltip says Play installs it).
   // Off while there is no version to apply it to, or a job is running.
+  function instanceIcon(source) {
+    var image = document.createElement("img");
+    image.className = "instance-icon";
+    image.alt = "";
+    image.draggable = false;
+    image.src = source;
+    return image;
+  }
+
   function updateVariantSwitch() {
     var entry = null;
     var isolated = currentSelection && findPack(currentSelection.variant);
     variantSwitch.hidden = !!isolated;
     privateProfile.hidden = !isolated;
     if (isolated) {
-      privateProfile.textContent = isolated.loader + " · " + isolated.version + " · Manage";
+      privateProfile.replaceChildren();
+      if (isolated.icon) privateProfile.appendChild(instanceIcon(isolated.icon));
+      privateProfile.appendChild(document.createTextNode(isolated.loader + " · " + isolated.version + " · Manage"));
     }
     if (currentSelection && versionsData) {
       for (var i = 0; i < versionsData.length; i += 1) {
@@ -810,6 +837,7 @@
       var main = document.createElement("span");
       main.className = "version-menu__option-main";
       main.appendChild(check.cloneNode(true));
+      if (pack.icon) main.appendChild(instanceIcon(pack.icon));
       var text = document.createElement("span");
       text.className = "version-menu__option-text";
       var label = document.createElement("span");
@@ -1059,6 +1087,7 @@
       renderVersions();
       applyFilter();
       window.dispatchEvent(new Event("maestro-versions"));
+      takeLaunchRequest();
       if (payload.warning) {
         console.log("[versions] " + payload.warning);
       }
@@ -3000,6 +3029,8 @@
     },
     selectInstance: function (entry, updated) {
       if (updated && VARIANTS.indexOf(entry.variant) === -1) {
+        var known = findPack(entry.variant);
+        if (known && known.icon && !entry.icon) entry.icon = known.icon;
         packsData = [entry].concat(packsData.filter(function (row) { return row.variant !== entry.variant; }));
         renderVersions();
         applyFilter();
@@ -3012,6 +3043,7 @@
       } else return false;
       return true;
     },
+    takeLaunchRequest: takeLaunchRequest,
     memoryMb: function () {
       return currentMemoryMb();
     },

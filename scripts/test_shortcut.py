@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import queue
 import sys
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
 logging.getLogger("maestro").addHandler(logging.NullHandler())  # Never the user's launcher log.
-from core import disk, icons, installer, instances, shortcut  # noqa: E402
+from core import disk, icons, instances, shortcut, singleton  # noqa: E402
 from core.instances import InstanceError, Source  # noqa: E402
 
 VERSION = "1.21.1"
@@ -128,6 +129,79 @@ class Icons(Base):
         for data in (b"<svg/>", b"\x89PNG", self.picture((64, 64)).read_bytes(), b"x" * 300_000):
             (self.item.directory / icons.NAME).write_bytes(data)
             self.assertIsNone(icons.read(self.item.directory))
+
+
+class Launcher(Base):
+    """What the page asks for, and what a second start does to the first."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from gui_web import app
+        self.app = app
+        self.api = app.Api()
+        self.api._directory = self.game
+        self.api._push = Mock()
+
+    def test_picture_from_the_picker_only(self) -> None:
+        self.assertIn("Wait", self.api.instance_icon(VERSION, self.item.variant)["error"])
+        self.api._window = Mock()
+        self.api._window.create_file_dialog.return_value = None
+        self.assertTrue(self.api.instance_icon(VERSION, self.item.variant)["cancelled"])
+        self.api._window.create_file_dialog.return_value = [str(self.picture())]
+        self.assertTrue(self.api.instance_icon(VERSION, self.item.variant)["ok"])
+        self.assertTrue(self.api._with_icon({}, self.item.directory)["icon"].startswith("data:image/png;base64,"))
+        self.assertFalse(self.api.instance_icon(VERSION, "fabric")["ok"], "built-in versions have none")
+        self.assertTrue(self.api.instance_icon(VERSION, self.item.variant, True)["ok"])
+        self.assertIsNone(self.api._with_icon({}, self.item.directory)["icon"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows shortcuts")
+    def test_shortcut(self) -> None:
+        result = self.api.instance_shortcut(VERSION, self.item.variant)
+        self.assertEqual(result, {"ok": True, "message": "Quiet Valley is on your Desktop."})
+        self.assertTrue(shortcut.read(self.desktop / "Quiet Valley.lnk")[1].endswith(self.item.variant))
+        for variant in ("fabric", "instance:" + "0" * 32, "pack:../x"):
+            self.assertFalse(self.api.instance_shortcut(VERSION, variant)["ok"], variant)
+
+    def test_the_request_is_taken_once(self) -> None:
+        self.assertEqual(self.api.take_launch_request(), {"ok": True})
+        self.api._launch_request = self.item.variant
+        self.assertEqual(self.api.take_launch_request()["entry"]["variant"], self.item.variant)
+        self.assertEqual(self.api.take_launch_request(), {"ok": True})
+        for gone in ("instance:" + "0" * 32, "pack:pack-gone"):
+            self.api._launch_request = gone
+            self.assertIn("not in the current game folder", self.api.take_launch_request()["error"])
+
+    @unittest.skipUnless(os.name == "nt", "named events")
+    def test_a_second_start_reaches_the_first(self) -> None:
+        name = f"Local\\MaestroLauncher-Test-{os.getpid()}"  # Never the user's running launcher.
+        with patch.object(singleton, "_EVENT_NAME", name):
+            self.assertFalse(singleton.hand_over(self.root, ID), "nobody listens")
+            with patch.object(singleton, "_handle", None):
+                self.assertFalse(singleton.listen(self.root, Mock()), "only the holder listens")
+            heard: queue.Queue = queue.Queue()
+            with patch.object(singleton, "_handle", 1):
+                self.assertTrue(singleton.listen(self.root, lambda value: heard.put(value) or 1 / 0))
+            for value, wanted in ((ID, ID), (None, None), ("../../x", None), (["a"], None)):
+                self.assertTrue(singleton.hand_over(self.root, value))
+                self.assertEqual(heard.get(timeout=5), wanted)
+            self.assertFalse((self.root / singleton.REQUEST_FILE).exists())
+
+    def test_second_start_shows_the_window(self) -> None:
+        self.api._window = Mock()
+        with patch.object(self.app, "_bring_forward") as forward:
+            self.api._second_start(None)
+            self.api._push.assert_not_called()
+            self.api._second_start(self.item.variant)
+        self.assertEqual(forward.call_count, 2)
+        self.api._push.assert_called_once_with("instances", "onLaunchRequest", {})
+        self.assertEqual(self.api._launch_request, self.item.variant)
+
+    def test_main_hands_over(self) -> None:
+        with patch.object(self.app.singleton, "acquire", return_value=False), patch.object(self.app, "create_window") as window, \
+                patch.object(self.app.singleton, "hand_over", return_value=True) as handed:
+            self.assertEqual(self.app.main(ID), 0)
+        handed.assert_called_once_with(self.app.data_dir(), ID)
+        window.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -480,7 +480,7 @@ def remove(directory: Path | str, uuid: str) -> Optional[StoredAccount]:
                 data["accounts"], key=lambda e: str(e.get("last_used", "")), reverse=True
             )
             data["active"] = remaining[0]["uuid"] if remaining else None
-        active = data["active"]
+        active = data.get("active")
         entry = _find(data, active) if active else None
         return _to_stored(entry, active) if entry else None
 

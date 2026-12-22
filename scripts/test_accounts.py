@@ -192,6 +192,20 @@ def test_add_switch_remove(root: Path) -> None:
     check("the repr has no token", "fake" not in repr(accounts.list_accounts(d)))
 
 
+def test_incomplete_store(root: Path) -> None:
+    print("\nA store without an active account\n")
+    d = root / "incomplete"
+    d.mkdir()
+    rows = [{"uuid": "u1", "username": "A"}, {"uuid": "u2", "username": "B"}]
+    accounts.store_path(d).write_text(json.dumps({"format": 1, "accounts": rows}), encoding="utf-8")
+    try:
+        left = accounts.remove(d, "u2")
+    except Exception as exc:  # noqa: BLE001 -- the GUI only knows AuthError
+        left = exc
+    check("removing an account still works", left is None, repr(left))
+    check("and keeps the other one", [a.uuid for a in accounts.list_accounts(d)] == ["u1"])
+
+
 def test_refresh(root: Path) -> None:
     print("Refresh")
     d = root / "refresh"
@@ -426,6 +440,7 @@ def main() -> int:
     test_dpapi()
     test_migration(root)
     test_add_switch_remove(root)
+    test_incomplete_store(root)
     test_refresh(root)
     test_concurrency(root)
     test_auth_fixes(root)

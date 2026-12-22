@@ -28,6 +28,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -869,22 +870,41 @@ class ExtraApi:
             generation = self._x_ping_generation
         return self._spawn("maestro-servers-ping", self._x_ping_worker, generation)
 
+    @staticmethod
+    def _x_ping_item(status: servers.ServerStatus) -> dict:
+        item = status.to_dict()
+        if not (isinstance(item.get("favicon"), str) and item["favicon"].startswith(FAVICON_PREFIX)):
+            item["favicon"] = None
+        item["motd"] = servers.strip_formatting(item.get("motd") or "")
+        return item
+
     def _x_ping_worker(self, generation: int) -> None:
+        entries: list[servers.ServerEntry] = []
+        waiting: dict = {}
+        lock = threading.Lock()
+        sent = time.monotonic()
+
+        def answer(position: int, status: servers.ServerStatus) -> None:
+            """Show what is known so far twice a second at most; a server that is off takes long."""
+            nonlocal sent
+            with lock:
+                waiting[entries[position].id] = self._x_ping_item(status)
+                if time.monotonic() - sent < 0.5 or generation != self._x_ping_generation:
+                    return
+                sent = time.monotonic()
+                results = dict(waiting)
+                waiting.clear()
+            self._push("serverList", "onPing", {"results": results, "more": True})
+
         try:
             entries = servers.load_servers(self._x_data_dir())
-            statuses = servers.ping_many(entries) if entries else []
+            statuses = servers.ping_many(entries, on_result=answer) if entries else []
         except Exception as exc:  # noqa: BLE001 -- ping_many itself never raises for a bad server
             LOG.exception("Pinging saved servers failed")
             if generation == self._x_ping_generation:
                 self._push("serverList", "onPingError", {"message": UNEXPECTED.format(detail=exc)})
             return
-        results = {}
-        for entry, status in zip(entries, statuses):
-            item = status.to_dict()
-            if not (isinstance(item.get("favicon"), str) and item["favicon"].startswith(FAVICON_PREFIX)):
-                item["favicon"] = None
-            item["motd"] = servers.strip_formatting(item.get("motd") or "")
-            results[entry.id] = item
+        results = {entry.id: self._x_ping_item(status) for entry, status in zip(entries, statuses)}
         if generation == self._x_ping_generation:
             self._push("serverList", "onPing", {"results": results})
 

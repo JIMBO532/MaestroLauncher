@@ -1039,10 +1039,13 @@ PingTarget = Union[ServerEntry, tuple[str, int]]
 
 
 def ping_many(
-    servers: Iterable[PingTarget], max_workers: int = 8, timeout: float = 3.0
+    servers: Iterable[PingTarget], max_workers: int = 16, timeout: float = 3.0,
+    on_result: Optional[Callable[[int, ServerStatus], None]] = None,
 ) -> list[ServerStatus]:
     """Ping several servers at once. Results come back in the same order.
 
+    ``on_result(position, status)`` is called from a worker thread as each one
+    answers, so a long list with servers that are off does not look stuck.
     Accepts ServerEntry objects or ``(host, port)`` tuples. An invalid address
     gives an offline status with the reason, rather than stopping the rest.
     """
@@ -1062,7 +1065,13 @@ def ping_many(
 
     workers = max(1, min(int(max_workers), len(targets)))
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="maestro-ping") as pool:
-        return list(pool.map(one, targets))
+        def tell(pair: tuple[int, PingTarget]) -> ServerStatus:
+            status = one(pair[1])
+            if on_result is not None:
+                on_result(pair[0], status)
+            return status
+
+        return list(pool.map(tell, enumerate(targets)))
 
 
 # --- SRV lookup ---------------------------------------------------------------

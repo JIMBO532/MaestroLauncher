@@ -38,7 +38,7 @@ import time
 import urllib.parse
 import webbrowser
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 # ``core`` is a package at the project root, one level above this file. Run
 # directly (``python gui_web/app.py``), Python puts gui_web/ on sys.path, not
@@ -602,13 +602,33 @@ def copy_text_to_clipboard(text: str) -> bool:
         return False
 
 
-def _read_log(path: Path) -> str:
-    """The game's log so far. Empty if it has not been created yet -- a race
-    at the very start of a launch, not a reason to blow up watching it."""
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
+class _LogTail:
+    """Follows the game's log. Each part is read once, whatever its size: a game
+    that logs an error every frame writes gigabytes over an evening."""
+
+    CHUNK = 1024 * 1024
+    OVERLAP = 4096  # A line cut in two by the last read is still found whole.
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._position = 0
+        self._end = b""
+
+    def read(self) -> Iterator[str]:
+        """What came in since last time, in pieces. Nothing while there is no log yet."""
+        while True:
+            try:
+                with self.path.open("rb") as handle:
+                    handle.seek(self._position)
+                    data = handle.read(self.CHUNK)
+            except OSError:
+                return
+            if not data:
+                return
+            self._position += len(data)
+            text = self._end + data
+            self._end = text[-self.OVERLAP:]
+            yield text.decode("utf-8", errors="replace")
 
 
 def _close_game_log(game: launch.RunningGame) -> None:
@@ -2209,15 +2229,24 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
         status wait above has already given up on it.
         """
         deadline = time.monotonic() + timeout_s if timeout_s is not None else float("inf")
+        log = _LogTail(game.log_path)
+        cut_off = ""  # A crash line whose end had not been written yet.
+
+        def news() -> Optional[tuple[str, Optional[str]]]:
+            nonlocal cut_off
+            for text in log.read():
+                if any(marker in text for marker in MENU_MARKERS):
+                    return "menu", None
+                match = _CRASH_REPORT_RE.search(text)
+                if match and match.end() < len(text):
+                    return "crashed", match.group(1).strip()
+                cut_off = match.group(1).strip() if match else ""
+            return None
+
         while time.monotonic() < deadline:
-            text = _read_log(game.log_path)
-
-            if any(marker in text for marker in MENU_MARKERS):
-                return "menu", None
-
-            match = _CRASH_REPORT_RE.search(text)
-            if match:
-                return "crashed", match.group(1).strip()
+            found = news()
+            if found:
+                return found
 
             if not game.is_running():
                 # The crash line can land a beat after the process handle
@@ -2225,13 +2254,10 @@ class Api(ExtraApi, InstanceApi, FriendsApi):
                 # bare exit avoids blaming a plain exit on what was actually
                 # a crash.
                 time.sleep(0.5)
-                text = _read_log(game.log_path)
-                match = _CRASH_REPORT_RE.search(text)
-                if match:
-                    return "crashed", match.group(1).strip()
-                if any(marker in text for marker in MENU_MARKERS):
-                    return "menu", None
-                return "exited", str(game.process.poll())
+                found = news()
+                if found:
+                    return found
+                return ("crashed", cut_off) if cut_off else ("exited", str(game.process.poll()))
 
             time.sleep(1.0)
 

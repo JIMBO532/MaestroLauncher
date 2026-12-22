@@ -19,6 +19,7 @@ import os
 import random
 import threading
 import time
+from collections import OrderedDict
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -194,6 +195,29 @@ def _hashes(path: Path) -> tuple[str, str]:
     return sha1.hexdigest(), sha512.hexdigest()
 
 
+# What a jar holds, so a big mods folder is read once and not at every switch.
+_facts: "OrderedDict[tuple, tuple[str, str, dict[str, Any]]]" = OrderedDict()
+_facts_lock = threading.Lock()
+FACTS_KEPT = 1000
+
+
+def _jar_facts(path: Path, info: os.stat_result) -> tuple[str, str, dict[str, Any]]:
+    """``(sha1, sha512, metadata)``, remembered for as long as the file is the same one."""
+    key = (str(path).removesuffix(".disabled"), info.st_ino, info.st_size, info.st_mtime_ns)
+    with _facts_lock:
+        if key in _facts:
+            _facts.move_to_end(key)
+            return _facts[key]
+    facts = (*_hashes(path), _read_jar_metadata(path))
+    after = path.stat()
+    if (after.st_ino, after.st_size, after.st_mtime_ns) == key[1:]:
+        with _facts_lock:
+            _facts[key] = facts
+            while len(_facts) > FACTS_KEPT:
+                _facts.popitem(last=False)
+    return facts
+
+
 def _pick_icon_path(icon: Any) -> Optional[str]:
     if isinstance(icon, str):
         return icon
@@ -315,6 +339,38 @@ def _scan(instance_directory: Path | str) -> list[Path]:
     )
 
 
+# Modrinth's answers by sha512. Which mod a file is never changes, so turning one
+# mod off does not have to ask about the other 299 again.
+_identified: dict[str, tuple[float, Optional[dict], Optional[dict]]] = {}
+IDENTIFIED_FOR_SECONDS = 600.0
+
+
+def _identify(rows: list[dict[str, Any]]) -> tuple[dict[str, dict], dict[str, dict]]:
+    """``({sha512: version}, {project id: project})`` for these files."""
+    now = time.monotonic()
+    known = {digest: entry for digest, entry in list(_identified.items()) if now - entry[0] < IDENTIFIED_FOR_SECONDS}
+    missing = [row for row in rows if row["sha512"] not in known]
+    if missing:
+        found, algorithm = _lookup_versions([r["sha512"] for r in missing], [r["sha1"] for r in missing])
+        ids = sorted({str(v["project_id"]) for v in found.values() if v.get("project_id")})
+        titled = True
+        try:
+            projects = _lookup_projects(ids)
+        except ModError:
+            projects, titled = {}, False  # titles are a nicety; the identification stands
+        for row in missing:
+            version = found.get(row[algorithm])
+            project = projects.get(str(version.get("project_id"))) if version else None
+            known[row["sha512"]] = (now if titled else float("-inf"), version, project)
+    _identified.clear()
+    _identified.update(entry for entry in list(known.items())[-FACTS_KEPT:] if entry[1][0] > 0)
+    answers = [known[row["sha512"]] for row in rows]
+    return (
+        {row["sha512"]: version for row, (_, version, _project) in zip(rows, answers) if version},
+        {str(version["project_id"]): project for _, version, project in answers if version and project},
+    )
+
+
 def list_mods(instance_directory: Path | str, identify: bool = True) -> list[InstalledMod]:
     """Every mod in the instance's mods folder, enabled and disabled.
 
@@ -326,41 +382,32 @@ def list_mods(instance_directory: Path | str, identify: bool = True) -> list[Ins
     rows: list[dict[str, Any]] = []
     for path in _scan(instance_directory):
         try:
-            sha1, sha512 = _hashes(path)
-            size = path.stat().st_size
+            info = path.stat()
+            sha1, sha512, metadata = _jar_facts(path, info)
         except OSError:
             # Vanished or locked between the scan and now; list what we can.
             continue
         row: dict[str, Any] = {
             "file_name": path.name,
             "enabled": _is_enabled_name(path.name),
-            "size": size,
+            "size": info.st_size,
             "sha1": sha1,
             "sha512": sha512,
         }
-        row.update(_read_jar_metadata(path))
+        row.update(metadata)
         rows.append(row)
 
     if identify and rows:
         try:
-            versions, algorithm = _lookup_versions(
-                [r["sha512"] for r in rows], [r["sha1"] for r in rows]
-            )
+            versions, projects = _identify(rows)
         except ModError:
             # Offline, rate limited, or Modrinth refused both lookups: the
             # listing itself must still work, so mark and carry on.
             for row in rows:
                 row["modrinth_status"] = UNREACHABLE
         else:
-            project_ids = sorted(
-                {str(v["project_id"]) for v in versions.values() if v.get("project_id")}
-            )
-            try:
-                projects = _lookup_projects(project_ids)
-            except ModError:
-                projects = {}  # titles are a nicety; the identification stands
             for row in rows:
-                version = versions.get(row[algorithm])
+                version = versions.get(row["sha512"])
                 if not version or not version.get("project_id"):
                     row["modrinth_status"] = UNKNOWN
                     continue
@@ -696,7 +743,7 @@ def check_updates(
     files: list[tuple[Path, str]] = []
     for path in _scan(instance_directory):
         try:
-            files.append((path, _hashes(path)[1]))
+            files.append((path, _jar_facts(path, path.stat())[1]))
         except OSError:
             continue
     if not files:

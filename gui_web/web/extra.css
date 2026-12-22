@@ -261,6 +261,9 @@
   transition: background-color var(--base) var(--ease), opacity var(--base) var(--ease);
 }
 
+/* Hundreds of mods or servers: rows out of sight are not laid out or painted. */
+.x-list > .x-item { content-visibility: auto; contain-intrinsic-size: auto 56px; }
+
 .x-item:hover { background: rgba(255, 255, 255, 0.05); }
 .x-item.is-off .x-item__main, .x-item.is-off .x-thumb { opacity: 0.5; }
 .x-item--server { align-items: flex-start; }

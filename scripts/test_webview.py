@@ -47,6 +47,7 @@ class Fixture:
         self._exact = False
         self._invite_error = ""
         self._betas = []
+        self._big = self._servers = None
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
         self._window.evaluate_js(f"window.__maestro.{channel}.{event}({json.dumps(payload)})")
@@ -125,8 +126,11 @@ class Fixture:
         return {"ok": True}
 
     def mods_list(self, version: str, variant: str) -> dict:
+        self._mods_key = f"{version}|{variant}"
+        if self._big:
+            return self._send("modManager", "onList", {**self._big, "key": self._mods_key})
         return self._send("modManager", "onList", {
-            "key": f"{version}|{variant}", "title": "Example",
+            "key": self._mods_key, "title": "Example",
             "mods": [{"fileName": "fixture.jar", "enabled": True, "name": "Fixture", "version": "1"}],
         })
 
@@ -146,13 +150,15 @@ class Fixture:
         return self._send("packImport", "onInstalled", {"name": "Example"})
 
     def servers_list(self) -> dict:
-        return {"ok": True, "servers": [{
+        return {"ok": True, "servers": self._servers or [{
             "name": "Fixture", "id": "local", "host": "example.invalid", "port": 25570,
             "address": "example.invalid:25570", "versionLabel": "Example", "version": "1.20.1",
             "variant": "pack:pack-example",
         }]}
 
     def servers_ping(self) -> dict:
+        if self._servers:
+            return {"ok": True}  # The scenario answers.
         return self._send("serverList", "onPing", {"results": {"local": {"online": True}}})
 
     def _friends_change(self, *call, **changes) -> dict:
@@ -458,6 +464,40 @@ def broken_scenario(api: Fixture, js, expect) -> None:
     js("window.pywebview.api = working; __maestro.job.onBusy(true); __maestro.job.onBusy(false); esc()")
 
 
+def big_scenario(api: Fixture, js, expect) -> None:
+    """Hundreds of mods and servers: quick to show, and nothing jumps when one of them changes."""
+    mods = {"key": "", "title": "Fabric", "mods": [
+        {"fileName": f"mod-{i}.jar", "name": f"Mod {i}", "version": "1", "enabled": True, "iconUrl": "", "modrinth": True}
+        for i in range(400)]}
+    js("el('mods-toggle').click()")
+    expect("mods list answered", "document.querySelector('#mods-panel .x-item, #mods-panel .x-empty')")
+    api._big = mods
+    js("[...document.querySelectorAll('#mods-panel button')].find(b => b.textContent === 'Refresh').click()")
+    expect("400 mods are listed", "document.querySelectorAll('#mods-panel .x-list > .x-item').length === 400")
+    js("window.modList = document.querySelector('#mods-panel .x-list'); modList.scrollTop = 5000")
+    took = js("""(() => { const start = performance.now(), payload = JSON.parse(el('mods-panel').dataset.big);
+        __maestro.modManager.onList(payload); modList.getBoundingClientRect(); return performance.now() - start })()""") \
+        if js(f"el('mods-panel').dataset.big = {json.dumps(json.dumps({**mods, 'key': api._mods_key}))}; true") else 9999
+    expect(f"and shown again quickly ({took:.0f} ms)", str(took < 700).lower())
+    expect("where the list was", "Math.abs(modList.scrollTop - 5000) < 200")
+    api._big = None
+    js("el('mods-toggle').click()")
+
+    api._servers = [{"id": f"s{i}", "name": f"Server {i}", "address": f"s{i}.example", "versionLabel": "Fabric"} for i in range(150)]
+    js("el('servers-toggle').click()")
+    rows = "document.querySelectorAll('#servers-panel .x-list > .x-item')"
+    expect("150 servers are listed", f"{rows}.length === 150")
+    js(f"window.untouched = {rows}[1]; {rows}[0].querySelectorAll('button')[1].focus()")
+    js("__maestro.serverList.onPing({more: true, results: {s0: {online: true, motd: 'Hello', players_online: 1, players_max: 2}}})")
+    expect("one answer changes one row", f"{rows}[0].textContent.includes('Hello') && {rows}[1] === untouched")
+    expect("the others still say so", f"{rows}[1].textContent.includes('Checking')")
+    expect("and the focus stays", f"document.activeElement === {rows}[0].querySelectorAll('button')[1]")
+    js("__maestro.serverList.onPing({results: Object.fromEntries(Array.from({length: 150}, (_, i) => ['s' + i, {online: false, error: 'Off'}]))})")
+    expect("all answered", f"[...{rows}].every(row => row.textContent.includes('Off'))")
+    api._servers = None
+    js("el('servers-toggle').click()")
+
+
 def small_scenario(api: Fixture, js, expect) -> None:
     """A Full HD screen at 200% leaves 960x492: everything still has to be in reach."""
     window = api._window
@@ -640,6 +680,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         expect("install label includes version", "document.activeElement.getAttribute('aria-label') === 'Install Fabric 1.21.199'")
         js("key('Escape')")
         expect("version Escape", "el('version-menu').hidden && document.activeElement.id === 'version-toggle'")
+        big_scenario(api, js, expect)
         small_scenario(api, js, expect)
         expect("no script errors", "window.pageErrors.length === 0")
     except Exception as exc:

@@ -551,7 +551,7 @@ def test_servers(tmp: Path) -> None:
     real_ping = servers.ping_many
     pinged: list = []
 
-    def fake_ping(entries, max_workers=8, timeout=3.0):
+    def fake_ping(entries, max_workers=8, timeout=3.0, on_result=None):
         entries = list(entries)
         pinged.append(entries)
         return [

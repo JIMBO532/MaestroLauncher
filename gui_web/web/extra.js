@@ -186,7 +186,7 @@
     var box = h("div", { class: "x-thumb", "aria-hidden": "true" }, [initial(label)]);
     var ok = url && (safePrefix ? url.indexOf(safePrefix) === 0 : /^(https:|data:image\/)/.test(url));
     if (ok) {
-      var img = h("img", { alt: "", src: url });
+      var img = h("img", { alt: "", loading: "lazy", decoding: "async", src: url });
       img.addEventListener("error", function () {
         img.remove();
       });
@@ -658,6 +658,7 @@
       if (payload.key !== mods.key) return;
       mods.running = !!payload.running;
       modsTitle.textContent = payload.title;
+      var scrolled = modsList.scrollTop;
       clear(modsList);
       setModsControls(true);
       var notes = [];
@@ -679,6 +680,7 @@
         updateButton.disabled = true;
       }
       setMessage(modsMessage, notes.join(" "), payload.offline || payload.running ? "warn" : null);
+      modsList.scrollTop = scrolled; // Switching one mod off must not lose the place in a long list.
     },
     onError: function (payload) {
       if (payload.key !== mods.key) return;
@@ -962,8 +964,21 @@
       );
       return;
     }
+    srv.rows = {};
     srv.list.forEach(function (server) {
-      serversList.appendChild(serverRow(server));
+      serversList.appendChild(srv.rows[server.id] = serverRow(server));
+    });
+  }
+
+  // Only the rows that heard back, and never the button someone is on.
+  function refreshServerRows(results) {
+    srv.list.forEach(function (server) {
+      var old = srv.rows && srv.rows[server.id];
+      if (!old || !results[server.id]) return;
+      var at = Array.prototype.indexOf.call(old.querySelectorAll("button"), document.activeElement);
+      var row = srv.rows[server.id] = serverRow(server);
+      old.replaceWith(row);
+      if (at >= 0) row.querySelectorAll("button")[at].focus();
     });
   }
 
@@ -1201,9 +1216,10 @@
 
   window.__maestro.serverList = {
     onPing: function (payload) {
-      refreshServersButton.disabled = false;
-      srv.status = payload.results || {};
-      if (srv.view === "list") renderServers(srv.list);
+      var results = payload.results || {};
+      if (!payload.more) refreshServersButton.disabled = false;
+      srv.status = payload.more ? Object.assign({}, srv.status, results) : results;
+      if (srv.view === "list") refreshServerRows(results);
     },
     onPingError: function (payload) {
       refreshServersButton.disabled = false;

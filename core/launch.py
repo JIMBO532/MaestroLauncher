@@ -147,7 +147,8 @@ def summarize_crash_report(path: Path | str) -> Optional[str]:
     java.io.UncheckedIOException: ..."``. None if the file cannot be read or
     holds neither."""
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        with Path(path).open(encoding="utf-8", errors="replace") as handle:
+            text = handle.read(1_000_000)  # The reason is at the top.
     except OSError:
         return None
 
@@ -418,6 +419,31 @@ def _build_command(
     return command, java_temp
 
 
+# A modded game can write hundreds of megabytes of log, and every start makes a new file.
+LOGS_KEPT = 20
+LOGS_KEPT_BYTES = 200 * 1024 * 1024
+
+
+def _prune_logs(folder: Path) -> None:
+    """Delete the oldest logs of earlier starts. Never raises; the newest three always stay."""
+    logs = []
+    try:
+        for entry in os.scandir(folder):
+            if entry.name.endswith(".log") and entry.is_file(follow_symlinks=False):
+                info = entry.stat(follow_symlinks=False)
+                logs.append((info.st_mtime, info.st_size, entry.path))
+    except OSError:
+        return
+    total = 0
+    for position, (_, size, path) in enumerate(sorted(logs, reverse=True)):
+        total += size
+        if position >= 3 and (position >= LOGS_KEPT - 1 or total > LOGS_KEPT_BYTES):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass  # A game that is still running holds its own.
+
+
 def default_log_path(version_id: str, directory: Path | str) -> Path:
     """A timestamped log file for this launch, inside the game directory."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -517,6 +543,8 @@ def _spawn(
         raise LaunchError("There was nothing to start. Try pressing Play again.")
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        if log_path.parent.name == LOG_DIRNAME:
+            _prune_logs(log_path.parent)
         handle = log_path.open("wb")
     except OSError as exc:
         raise LaunchError(

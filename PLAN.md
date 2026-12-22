@@ -218,7 +218,7 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Friends, login checks, idle time and downloads survive sleep and wake
 - [x] Hotel Wi-Fi pages, proxies and stalled connections give a clear error, never a bad file
 - [x] Full disk, locked files, OneDrive, removed monitors and 150-200% scaling
-- [ ] Day-long sessions, 300+ mods, 100+ servers and large worlds stay responsive
+- [x] Day-long sessions, 300+ mods, 100+ servers and large worlds stay responsive
 - [ ] Upgrades from 1.5, 1.6 and 1.7 keep settings, accounts, servers and instances
 
 ## M14 — Mods and packs

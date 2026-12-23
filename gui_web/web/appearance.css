@@ -140,6 +140,6 @@
 [data-motion="reduced"] *, [data-motion="reduced"] *::before, [data-motion="reduced"] *::after {
   transition: none !important; animation: none !important;
 }
-[data-motion="reduced"] :is(.play, .version, .rail__item, .x-button, .account):is(:active, :hover) { transform: none; }
+[data-motion="reduced"] :is(.play, .version, .rail__item, .x-button, .account, .status__link):is(:active, :hover) { transform: none; }
 .options-language { justify-content: space-between; padding: 10px 14px; font-size: 13px; }
 .options-language .x-select { width: auto; min-width: 140px; }

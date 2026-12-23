@@ -1550,6 +1550,41 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
   background: rgba(255,255,255,.28);
 }
 
+/* Two links to the web, as quiet as the facts beside them. The buttons are
+   bigger than their icons, and the negative margin keeps that from moving Play
+   or widening the gap after the rule. */
+.status__links {
+  display: flex;
+  gap: 4px;
+  margin: -8px -7px;
+}
+
+.status__link {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 9px;
+  color: rgba(255, 255, 255, .78);
+  cursor: pointer;
+  transition: color var(--base) var(--ease),
+              background-color var(--base) var(--ease),
+              transform var(--fast) var(--ease);
+}
+
+.status__link svg { width: 17px; height: 17px; }
+
+.status__link:hover {
+  color: var(--fg);
+  background-color: rgba(255, 255, 255, 0.1);
+  transform: translateY(-1px);
+}
+
+.status__link:active { transform: scale(0.94); }
+
 /* The only green on the screen, and it reports state -- never an action. */
 .dot {
   width: 6px;
@@ -1703,6 +1738,7 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
   .play:hover, .play:active,
   .account:active, .rail__item:active { transform: none; }
   .version:active { transform: none; }
+  .status__link:is(:hover, :active) { transform: none; }
 }
 
 /* ======================================================= M9: accounts, skins,

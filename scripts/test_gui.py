@@ -358,6 +358,25 @@ def test_offline_version_list() -> None:
             installer.installed_versions = real_installed
 
 
+def test_links_are_fixed() -> None:
+    """The two links under Play open one address each, and the page cannot choose another."""
+    print("\nLinks under Play\n")
+    api = web.Api()
+    for method, address in (("open_discord", "https://discord.gg/6XG4ANYKCg"),
+                            ("open_minecraft_news", "https://www.minecraft.net/en-us/article")):
+        opened: list[tuple] = []
+        patch = _Patcher()
+        try:
+            patch(web.webbrowser, "open", lambda *args: opened.append(args) or True)
+            check(f"{method} opens its page", getattr(api, method)() == {"ok": True} and opened == [(address,)], repr(opened))
+            check(f"{method} takes nothing from the page", not inspect.signature(getattr(api, method)).parameters)
+            patch(web.webbrowser, "open", lambda *_args: False)
+            answer = getattr(api, method)()
+            check(f"{method} says when no browser opened", answer["ok"] is False and "browser" in answer["error"], repr(answer))
+        finally:
+            patch.undo()
+
+
 def test_push_is_safe() -> None:
     """Pushing to the page never raises, window or no window."""
     print("\nPushing to the page\n")
@@ -2419,6 +2438,7 @@ def main() -> int:
         test_failed_jobs_unlock()
         test_progress_throttle()
         test_offline_version_list()
+        test_links_are_fixed()
         test_push_is_safe()
         test_dwell_matches()
         test_webview_storage_persists()

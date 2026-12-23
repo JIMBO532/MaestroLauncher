@@ -69,11 +69,20 @@ class Fixture:
         self._undo = 0
         self._big = self._servers = None
         self._language, self._job_open = "en", False
+        self._status_links = []
         self._bounds = {"ok": True, "minMemoryMb": 1024, "defaultMemoryMb": 3072}
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
         self._window.evaluate_js(f"window.__maestro.{channel}.{event}({json.dumps(payload)})")
         return {"ok": True}
+
+    def open_discord(self) -> dict:
+        self._status_links.append("discord")
+        return {"ok": True}
+
+    def open_minecraft_news(self) -> dict:
+        self._status_links.append("news")
+        return {"ok": False, "error": "No browser here."}
 
     def get_launch_settings_bounds(self) -> dict:
         return self._bounds
@@ -903,6 +912,8 @@ def language_scenario(api: Fixture, js, expect) -> None:
     api._job_open = False
     pick("el")
     expect("the page is Greek at once", f"!window.old && /παίξε|παιξε/i.test({get}('play-button').textContent) && document.documentElement.lang === 'el'")
+    status_bar(js, expect, "in Greek")
+    expect("the links are Greek", f"/[α-ω]/.test({get}('status-discord').title) && /[α-ω]/.test({get}('status-news').getAttribute('aria-label'))")
     expect("the names of versions stay", "document.querySelector('[data-variant=vanilla]').textContent === 'Vanilla'")
     expect("the picker remembers", f"{get}('option-language')?.value === 'el'")
     expect("a text without a translation stays English", "MaestroText.t('Nobody translated {this}', {this: '<b>x</b>'}) === 'Nobody translated <b>x</b>'")
@@ -916,6 +927,59 @@ def language_scenario(api: Fixture, js, expect) -> None:
     js(f"{get}('settings-toggle').click()")
     pick("en")
     expect("and back to English", f"!window.old && {get}('play-button').textContent.toUpperCase().includes('PLAY')")
+
+
+def status_bar(js, expect, where: str) -> None:
+    """The line under Play is one centred row that touches nothing, in every theme and with a long name."""
+    js("""window.statusFaults = () => {
+        const id = name => document.getElementById(name), box = node => node.getBoundingClientRect();
+        const root = document.documentElement, theme = root.dataset.theme, faults = [];
+        const bar = document.querySelector('.status'), links = [id('status-discord'), id('status-news')];
+        const parts = [...bar.children].flatMap(part => part.contains(links[0]) ? links : part);
+        const names = parts.map(part => part.id || part.className).join();
+        if (names !== 'status__item,status__rule,status__item,status__rule,status-discord,status-news') faults.push(names);
+        const look = () => {
+            const boxes = parts.map(box), middle = b => (b.top + b.bottom) / 2, play = box(id('play-button')), rail = box(document.querySelector('.rail'));
+            boxes.forEach((b, i) => {
+                const name = root.dataset.theme + ' ' + parts[i].className + ' ';
+                if (!b.width || b.left < 0 || b.right > innerWidth || b.bottom > innerHeight) faults.push(name + 'cut off');
+                if (i && b.left < boxes[i - 1].right) faults.push(name + 'overlaps');
+                if (Math.abs(middle(b) - middle(boxes[0])) > 1.5) faults.push(name + 'on another line');
+                if (b.top < play.bottom || (b.right > rail.left && b.top < rail.bottom)) faults.push(name + 'in the way');
+            });
+            if (Math.abs((boxes[0].left + box(links[1].querySelector('svg')).right) / 2 - innerWidth / 2) > 2) faults.push('off centre');
+            if (bar.offsetHeight > 20) faults.push('taller than its text');
+            for (const link of links) {
+                const [r, g, b] = getComputedStyle(link).color.match(/[\\d.]+/g), icon = box(link.querySelector('svg'));
+                if (r !== g || g !== b) faults.push('coloured');
+                if (icon.width < 14 || icon.height < 14 || link.offsetWidth < 28 || link.offsetHeight < 28) faults.push('too small');
+            }
+        };
+        const selected = id('status-installed'), was = selected.textContent;
+        for (const option of document.querySelectorAll('[data-theme-option]')) {
+            root.dataset.theme = option.dataset.themeOption;
+            look();
+            selected.textContent = 'A modpack with a name that goes on and on and on '.repeat(4);
+            look();
+            selected.textContent = was;
+        }
+        root.dataset.theme = theme;
+        return faults;
+    }; void 0""")
+    expect(f"the line under Play is in order {where}", "!statusFaults().length")
+
+
+def links_scenario(api: Fixture, js, expect) -> None:
+    status_bar(js, expect, "in a 1024 px window")
+    expect("both links have a name and a tooltip", "el('status-discord').title === 'Join our Discord' && el('status-news').title === 'Minecraft News'"
+           " && ['status-discord', 'status-news'].every(id => el(id).getAttribute('aria-label') === el(id).title && el(id).tabIndex === 0)")
+    js("press('status-discord')")
+    expect("Discord opens without a word", "!el('job-status').textContent")
+    js("press('status-news')")
+    expect("a browser that does not open is said", "el('job-status').textContent === 'No browser here.'")
+    if api._status_links != ["discord", "news"]:
+        raise AssertionError(f"The links opened {api._status_links}")
+    js("__maestro.job.onBusy(true); __maestro.job.onBusy(false)")
 
 
 def memory_scenario(api: Fixture, js, expect) -> None:
@@ -1132,6 +1196,7 @@ def small_scenario(api: Fixture, js, expect) -> None:
              const box = node.getBoundingClientRect();
              return box.width && (box.left < 0 || box.top < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1);
           }).map(node => node.id || node.className)""")
+    status_bar(js, expect, "in a small window")
     expect("nothing on Home is cut off", "!outside('button, .status__value, .account').length")
     for toggle in ("content", "settings", "about", "account", "mods", "servers", "friends", "instances"):
         if not js(f"Boolean(document.getElementById('{toggle}-toggle'))"):
@@ -1179,6 +1244,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         """)
         expect("bridge loaded", "window.Maestro && Maestro.selection()?.variant === 'optimized'")
         expect("account restored", "el('account-label').textContent === 'Alpha'")
+        links_scenario(api, js, expect)
         for panel in ("settings", "content", "about", "account"):
             js(f"press('{panel}-toggle')")
             expect(panel, f"!el('{panel}-panel').hidden")

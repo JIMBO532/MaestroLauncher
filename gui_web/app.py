@@ -121,6 +121,10 @@ LANGUAGE = language.Language(WEB_ROOT / "i18n")
 
 WINDOW_TITLE = "MaestroLauncher"
 
+# The two links under Play. Only here: the page asks for one by name and never sends an address.
+DISCORD_URL = "https://discord.gg/6XG4ANYKCg"
+MINECRAFT_NEWS_URL = "https://www.minecraft.net/en-us/article"
+
 # Matches --bg in styles.css. Set on the window too so the native frame does not
 # flash white before the first paint.
 BACKGROUND = "#0a0a0a"
@@ -3625,6 +3629,20 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         if parsed.scheme != "https" or parsed.hostname != "github.com":
             return {"ok": False, "error": "Refusing to open a non-GitHub link."}
         webbrowser.open(url)
+        return {"ok": True}
+
+    def open_discord(self) -> dict:
+        """MaestroLauncher's Discord server, in the browser."""
+        return self._open_page(DISCORD_URL)
+
+    def open_minecraft_news(self) -> dict:
+        """Minecraft's own news and updates, in the browser."""
+        return self._open_page(MINECRAFT_NEWS_URL)
+
+    @staticmethod
+    def _open_page(url: str) -> dict:
+        if not webbrowser.open(url):
+            return {"ok": False, "error": "Your browser did not open. Try again."}
         return {"ok": True}
 
     def install_update(self, version: str) -> dict:

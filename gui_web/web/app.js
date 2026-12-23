@@ -2549,6 +2549,18 @@
     }
   });
 
+  // -- the two links under Play. Python knows the addresses. --
+
+  function sayUnopened(result) {
+    if (result && !result.ok) holdStatus(result.error, "error");
+  }
+  document.getElementById("status-discord").addEventListener("click", function () {
+    bridge.open_discord().then(sayUnopened);
+  });
+  document.getElementById("status-news").addEventListener("click", function () {
+    bridge.open_minecraft_news().then(sayUnopened);
+  });
+
   var manualCheck = false;
   var lastCheck = null;
   var checkLabel = aboutCheckButton.textContent.trim();

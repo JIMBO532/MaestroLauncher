@@ -130,8 +130,8 @@ jobs:
           $options = ''
           if ($env:SCENARIO -eq 'upgrade') {
             $old = Join-Path $env:RUNNER_TEMP 'previous.exe'
-            Invoke-WebRequest 'https://github.com/JIMBO532/MaestroLauncher/releases/download/v1.8.2/MaestroLauncherSetup.exe' -OutFile $old
-            Install-LauncherBuild $old '5d165128a8abbe8b1413a4e83bdc7005159e09265f13756a1d66f52cb8beb186' '1.8.2' ''
+            Invoke-WebRequest 'https://github.com/JIMBO532/MaestroLauncher/releases/download/v1.8.3/MaestroLauncherSetup.exe' -OutFile $old
+            Install-LauncherBuild $old '266cf9a4405656facee3d0bfc8c34a3d86ff2af7b0e034a50937934e8d400f51' '1.8.3' ''
             $options = '/RELAUNCH=1'
           }
           $markers = @('MaestroLauncher\test-marker.txt', '.minecraft\saves\Fixture\test-marker.txt')

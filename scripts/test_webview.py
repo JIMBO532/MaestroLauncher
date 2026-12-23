@@ -8,17 +8,20 @@ real server list, sign-in, or user WebView profile is used.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 
 import webview
 
@@ -27,6 +30,15 @@ sys.path.insert(0, str(ROOT))
 from gui_web import placement  # noqa: E402
 
 WEB = ROOT / "gui_web" / "web"
+
+
+def skin_url(red: int, side: int = 64) -> str:
+    """A skin in one colour, as the page gets it."""
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes([red, 90, 40, 255]) * side) * side
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -70,6 +82,8 @@ class Fixture:
         self._big = self._servers = None
         self._language, self._job_open = "en", False
         self._status_links = []
+        self._saved, self._skin_uploads, self._skin_answer, self._skin_calls = [], [], "ok", []
+        self._worn, self._backgrounds, self._hold = (skin_url(5), "classic"), [], None
         self._bounds = {"ok": True, "minMemoryMb": 1024, "defaultMemoryMb": 3072}
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
@@ -122,7 +136,76 @@ class Fixture:
         return {"ok": True, "accounts": []}
 
     def get_skin(self) -> dict:
-        return self._send("skins", "onProfile", {"username": "Alpha", "uuid": "alpha"})
+        image, variant = self._worn
+        return self._send("skins", "onProfile", {"username": "Alpha", "uuid": "alpha", "skin": image, "variant": variant})
+
+    def import_background_data(self, data_url: str) -> dict:
+        self._backgrounds.append(data_url)
+        return {"ok": True, "dataUrl": data_url}
+
+    def saved_skins(self) -> dict:
+        shown = [{**skin, "active": (skin["image"], skin["variant"]) == self._worn} for skin in self._saved]
+        return {"ok": True, "skins": shown, "canSave": all(skin["image"] != self._worn[0] for skin in self._saved)}
+
+    def _save_skin(self, name: str, image: str, variant: str = "classic") -> dict:
+        skin = next((skin for skin in self._saved if skin["image"] == image), None)
+        if skin is None:
+            skin = {"id": f"{len(self._skin_calls):032x}", "name": name, "variant": variant, "image": image}
+            self._saved.insert(0, skin)
+        return {**self.saved_skins(), "id": skin["id"]}
+
+    def _skin(self, skin_id: str) -> dict:
+        return next(skin for skin in self._saved if skin["id"] == skin_id)
+
+    def add_saved_skin(self) -> dict:
+        self._skin_calls.append(("pick",))
+        return self._save_skin("Picked", skin_url(60))
+
+    def add_saved_skin_data(self, name: str, data_url: str) -> dict:
+        self._skin_calls.append(("drop", name))
+        if "bad" in name:
+            return {"ok": False, "error": "That file is not a PNG image."}
+        return self._save_skin(name.removesuffix(".png"), data_url)
+
+    def save_current_skin(self) -> dict:
+        self._skin_calls.append(("keep",))
+        return self._save_skin("Alpha", *self._worn)
+
+    def rename_saved_skin(self, skin_id: str, name: str) -> dict:
+        if not name.strip():
+            return {"ok": False, "error": "Type a name for the skin first."}
+        self._skin(skin_id)["name"] = name
+        return {**self.saved_skins(), "id": skin_id}
+
+    def set_saved_skin_variant(self, skin_id: str, variant: str) -> dict:
+        self._skin(skin_id)["variant"] = variant
+        return {**self.saved_skins(), "id": skin_id}
+
+    def delete_saved_skin(self, skin_id: str) -> dict:
+        self._skin_calls.append(("delete", skin_id))
+        if self._skin_answer == "cancel":
+            return {"ok": False, "cancelled": True}
+        self._saved.remove(self._skin(skin_id))
+        return self.saved_skins()
+
+    def use_saved_skin(self, skin_id: str) -> dict:
+        self._skin_uploads.append(skin_id)
+        if self._skin_answer == "refuse":
+            return {"ok": False, "error": "Something else is still running."}
+        if self._skin_answer == "crash":
+            raise RuntimeError("fixture")
+        self._send("job", "onBusy", True)
+        if self._hold:
+            self._hold.wait(10)
+        if self._skin_answer == "limit":
+            self._send("skins", "onUploadFailed", "Minecraft says too many skin changes.")
+        else:
+            skin = self._skin(skin_id)
+            self._worn = (skin["image"], skin["variant"])
+            self._send("skins", "onUploaded", {"uuid": "alpha"})
+            self.get_skin()
+        self._send("job", "onBusy", False)
+        return {"ok": True}
 
     def list_versions(self) -> dict:
         return self._send("versions", "onLoaded", {
@@ -931,6 +1014,14 @@ def language_scenario(api: Fixture, js, expect) -> None:
     js(f"{get}('settings-toggle').click(); document.querySelector('[data-section=support]').click()")
     bug_button(js, expect, "in Greek")
     expect("and in Greek words", f"/[α-ω]/.test({get}('report-bug').textContent) && /[α-ω]/.test({get}('report-bug').nextElementSibling.textContent)")
+    js(f"{get}('settings-toggle').click(); {get}('account-toggle').click(); {get}('account-skin').click(); void 0")
+    expect("the saved skins are there in Greek", "document.querySelectorAll('.wardrobe__tile').length === 3")
+    js("document.querySelector('.wardrobe__tile:last-child .wardrobe__pick').click()")
+    expect("with Greek words", "['.wardrobe__use', '.wardrobe__active', '#saved-skin-rename', '#saved-skins-title'].every(s => /[Α-Ωα-ω]/.test(document.querySelector(s).textContent))")
+    skins_look(js, expect, "in Greek")
+    js(DROP)
+    js(f"dropOn({get}('skins-panel'), asFile('{skin_url(222)}', 'Δράκος.png'))")
+    expect("files can be dropped in Greek too", "document.querySelectorAll('.wardrobe__tile').length === 4 && document.querySelector('.wardrobe').textContent.includes('Δράκος')")
     pick("en")
     expect("and back to English", f"!window.old && {get}('play-button').textContent.toUpperCase().includes('PLAY')")
 
@@ -986,6 +1077,168 @@ def links_scenario(api: Fixture, js, expect) -> None:
     if api._status_links != ["discord", "news"]:
         raise AssertionError(f"The links opened {api._status_links}")
     js("__maestro.job.onBusy(true); __maestro.job.onBusy(false)")
+
+
+def skins_look(js, expect, where: str) -> None:
+    """The Skin panel is open with saved skins: whole, readable and in the launcher's colours, in every theme."""
+    js("""window.skinFaults = () => {
+        const id = name => document.getElementById(name), box = node => node.getBoundingClientRect();
+        const root = document.documentElement, theme = root.dataset.theme, faults = [], panel = id('skins-panel');
+        const grey = colour => { const [r, g, b] = colour.match(/[\\d.]+/g); return r === g && g === b; };
+        for (const option of document.querySelectorAll('[data-theme-option]')) {
+            root.dataset.theme = option.dataset.themeOption;
+            const bad = text => faults.push(root.dataset.theme + ' ' + text), all = box(panel);
+            if (all.left < 0 || all.top < box(id('account-toggle')).bottom || all.right > box(document.querySelector('.rail')).left
+                || all.bottom > box(id('play-button')).top) bad('panel out of place ' + JSON.stringify(all));
+            if (panel.scrollWidth > panel.clientWidth) bad('scrolls sideways');
+            for (const node of panel.querySelectorAll('button, .skins-panel__title, .wardrobe__active, .wardrobe__model')) {
+                if (!node.offsetWidth) continue;
+                if (node.scrollWidth > node.clientWidth + 1) bad('cut off: ' + node.textContent);
+                if (box(node).right > all.right || box(node).left < all.left) bad('sticks out: ' + node.textContent);
+            }
+            for (const tile of panel.querySelectorAll('.wardrobe__tile')) {
+                const canvas = tile.querySelector('canvas'), use = tile.querySelector('.wardrobe__use');
+                if (getComputedStyle(canvas).imageRendering !== 'pixelated' || box(canvas).height < 90) bad('blurred');
+                if (use && box(use).height < 26) bad('Use is too small');
+                if (use && tile.dataset.chosen === 'false' && !grey(getComputedStyle(use).backgroundColor)) bad('coloured Use');
+                if (use && tile.dataset.chosen === 'true' && getComputedStyle(use).backgroundColor !== 'rgb(43, 79, 214)') bad('chosen Use is not blue');
+            }
+            panel.querySelector('.skins-panel__now').scrollTop = 0;
+            const last = id('saved-skin-rename');
+            if (last.offsetWidth && box(last).bottom > all.bottom) bad('Rename is out of view');
+            const active = panel.querySelector('.wardrobe__active');
+            if (active && getComputedStyle(active).color !== 'rgb(92, 184, 92)') bad('Active is not green');
+        }
+        root.dataset.theme = theme;
+        return faults;
+    }; void 0""")
+    motion = js("document.documentElement.dataset.motion")
+    js("document.documentElement.dataset.motion = 'reduced'")  # No colour on its way to another one.
+    expect(f"the saved skins look right {where}", "!(window.faults = skinFaults()).length")
+    js(f"document.documentElement.dataset.motion = {json.dumps(motion or '')}")
+
+
+DROP = """window.dropOn = (node, ...files) => {
+        const data = new DataTransfer();
+        files.forEach(file => data.items.add(file));
+        const fire = type => { const event = new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data});
+                               node.dispatchEvent(event); return event.defaultPrevented; };
+        return [fire('dragenter'), fire('dragover'), fire('drop')].every(Boolean);
+    };
+    window.asFile = (url, name) => new File([Uint8Array.from(atob(url.split(',')[1]), c => c.charCodeAt(0))], name, {type: 'image/png'});
+    void 0"""
+
+
+def wardrobe_scenario(api: Fixture, js, expect) -> None:
+    """The saved skins of the Skin panel."""
+    tile = lambda name: f"[...document.querySelectorAll('.wardrobe__tile')].find(n => n.querySelector('.wardrobe__name').textContent === '{name}')"
+    pixel = "(c => [...c.getContext('2d').getImageData(c.width / 2, 2, 1, 1).data].slice(0, 3).join())"
+
+    def called(label: str, condition) -> None:
+        end = time.monotonic() + 5
+        while not condition() and time.monotonic() < end:
+            time.sleep(0.02)
+        if not condition():
+            raise AssertionError(f"{label}: {api._skin_calls} {api._skin_uploads}")
+        expect(label, "true")
+
+    js(DROP)
+    js("esc(); press('account-toggle'); press('account-skin')")
+    expect("an empty wardrobe says what to do", "el('saved-skins-empty').offsetHeight && !el('saved-skins').offsetHeight && el('saved-skin').hidden")
+    expect("the current skin is on the stage", f"{pixel}(el('skin-front')) === '5,90,40'")
+    expect("the current skin can be kept", "el('skin-save-current').offsetHeight")
+    js("press('skin-save-current')")
+    expect("kept once, and marked as the one worn", f"{tile('Alpha')}?.dataset.active === 'true' && !{tile('Alpha')}.querySelector('.wardrobe__use')"
+           " && el('skin-save-current').hidden && el('saved-skins-empty').hidden")
+
+    # Dropping.
+    js(f"window.taken = dropOn(el('skins-meta'), asFile('{skin_url(200)}', '<img src=x onerror=boom()>.png'), asFile('{skin_url(120)}', 'Green.png'))")
+    expect("dropped skins are saved", "document.querySelectorAll('.wardrobe__tile').length === 3 && window.taken")
+    expect("a name is only text", "!document.querySelector('.wardrobe img') && el('saved-skins').textContent.includes('<img src=x')")
+    expect("the last one is on the stage", f"{pixel}(el('skin-front')) === '120,90,40' && el('saved-skin-name').textContent === 'Green'"
+           " && el('skins-meta').textContent.startsWith('Preview')")
+    expect("the home screen did not take the drop", "el('dropzone-hint').hidden && !el('skins-panel').classList.contains('is-dropping')")
+    js(f"window.taken = dropOn(document.querySelector('.stage'), asFile('{skin_url(90)}', 'missed.png'))")
+    expect("a drop beside the panel does nothing, not even open the file", "window.taken && el('dropzone-hint').hidden && !el('skins-panel').hidden")
+    js("dropOn(el('skins-panel'), new File(['x'], 'bad.png'))")
+    expect("a refused file says why", "el('skins-note').textContent.includes('not a PNG') && document.querySelectorAll('.wardrobe__tile').length === 3")
+    before = len(api._skin_calls)
+    js("dropOn(el('skins-panel'), new File([new Uint8Array(300 * 1024)], 'huge.png'))")
+    expect("a huge file is not even read", "el('skins-note').textContent.includes('too big')")
+    if api._backgrounds or len(api._skin_calls) != before:
+        raise AssertionError(f"Wrong drops: {len(api._backgrounds)} backgrounds, {api._skin_calls}")
+
+    # Looking.
+    expect("each picture is drawn sharp", f"{pixel}({tile('Green')}.querySelector('canvas')) === '120,90,40'")
+    js(f"{tile('Alpha')}.querySelector('.wardrobe__pick').click()")
+    expect("another one is looked at", f"{pixel}(el('skin-front')) === '5,90,40' && el('saved-skin-name').textContent === 'Alpha' && !el('skins-note').textContent")
+    js(f"{tile('Green')}.querySelector('.wardrobe__pick').click(); {tile('Alpha')}.querySelector('.wardrobe__pick').click();"
+       f" {tile('Green')}.querySelector('.wardrobe__pick').click()")
+    expect("quick looking ends at the last one", f"{pixel}(el('skin-front')) === '120,90,40' && {pixel}(el('skin-back')) === '120,90,40'")
+    skins_look(js, expect, "in a 1024 px window")
+
+    # Changing.
+    js("press('saved-skin-rename')")
+    expect("rename starts with the name", "document.activeElement.id === 'saved-skin-input' && el('saved-skin-input').value === 'Green'")
+    js("key('Escape')")
+    expect("Escape only leaves the name", "!el('skins-panel').hidden && el('saved-skin-input').hidden && document.activeElement.id === 'saved-skin-rename'")
+    js("press('saved-skin-rename'); el('saved-skin-input').value = ' '; key('Enter')")
+    expect("a refused name can be corrected", "el('skins-note').textContent.includes('Type a name') && !el('saved-skin-input').hidden")
+    js("el('saved-skin-input').value = 'Forest'; key('Enter')")
+    expect("renamed", f"{tile('Forest')} && el('saved-skin-name').textContent === 'Forest' && el('saved-skin-input').hidden && el('skins-note').hidden")
+    js("el('saved-skin').querySelector('[data-model=slim]').click()")
+    expect("the model changes on the tile and on the stage", f"{tile('Forest')}.querySelector('.wardrobe__model').textContent === 'Slim'"
+           " && el('skins-meta').textContent.includes('Slim') && el('saved-skin').querySelector('[data-model=slim]').getAttribute('aria-checked') === 'true'")
+
+    # One click.
+    api._hold = threading.Event()
+    js(f"window.one = {tile('Forest')}.querySelector('.wardrobe__use'); one.click(); one.click(); one.click()")
+    expect("Use is locked while a skin is on its way", "[...document.querySelectorAll('.wardrobe__use')].every(b => b.disabled) && el('skin-choose').disabled")
+    called("three clicks are one upload", lambda: len(api._skin_uploads) == 1)
+    api._hold.set()
+    api._hold = None
+    expect("the used skin is the active one", f"{tile('Forest')}.dataset.active === 'true' && {tile('Alpha')}.dataset.active === 'false'"
+           " && document.querySelectorAll('.wardrobe__active').length === 1")
+    expect("and everything works again", "[...document.querySelectorAll('.wardrobe__use')].every(b => !b.disabled) && !el('skin-choose').disabled"
+           f" && el('saved-skin').hidden && {pixel}(el('skin-front')) === '120,90,40'")
+    for answer, words in (("limit", "too many skin changes"), ("refuse", "still running"), ("crash", "went wrong")):
+        api._skin_answer = answer
+        js(f"{tile('Alpha')}.querySelector('.wardrobe__use').click()")
+        expect(f"{answer}: said, and nothing stays locked", f"el('skins-note').textContent.includes('{words}')"
+               f" && [...document.querySelectorAll('.wardrobe__use')].every(b => !b.disabled) && {tile('Forest')}.dataset.active === 'true'")
+    api._skin_answer = "ok"
+    js("window.__maestro.skins.onUploaded({uuid: 'someone-else'})")
+    expect("an answer for another account changes nothing", f"!el('skins-meta').textContent.includes('Uploaded') && {tile('Forest')}.dataset.active === 'true'")
+    js("window.__maestro.job.onBusy(true)")
+    expect("another job locks Use too", f"{tile('Alpha')}.querySelector('.wardrobe__use').disabled && !el('skin-add').disabled")
+    js("window.__maestro.job.onBusy(false)")
+
+    # Adding and deleting.
+    js("press('skin-add')")
+    expect("a picked skin is added and shown", f"{tile('Picked')}?.dataset.chosen === 'true' && {pixel}(el('skin-front')) === '60,90,40'")
+    api._skin_answer = "cancel"
+    js("press('saved-skin-delete')")
+    called("delete is asked in Python", lambda: api._skin_calls[-1][0] == "delete")
+    expect("Cancel keeps it", f"{tile('Picked')} && !el('saved-skin').hidden")
+    api._skin_answer = "ok"
+    js("press('saved-skin-delete')")
+    expect("deleted, and the current skin is back on the stage", f"!{tile('Picked')} && el('saved-skin').hidden && {pixel}(el('skin-front')) === '120,90,40'"
+           " && document.activeElement.id === 'skin-add'")
+
+    # Many of them, and another account.
+    for number in range(40):
+        api._saved.append({"id": f"{number + 500:032x}", "name": f"A long name for skin number {number}", "variant": "classic", "image": skin_url(number)})
+    js("window.__maestro.account.onSignedIn({username: 'Bravo', uuid: 'bravo'})")
+    expect("another account sees the same skins, none of them worn", "el('skins-who').textContent === 'Bravo' && document.querySelectorAll('.wardrobe__tile').length === 43")
+    js("window.__maestro.account.onSignedIn({username: 'Alpha', uuid: 'alpha'})")
+    expect("the panel scrolls, the page does not", "el('skins-panel').scrollHeight > el('skins-panel').clientHeight + 100"
+           " && document.documentElement.scrollHeight <= innerHeight && el('skins-who').textContent === 'Alpha' && document.querySelectorAll('.wardrobe__tile').length === 43")
+    js("document.querySelector('.wardrobe__tile:last-child .wardrobe__pick').click(); el('skins-panel').scrollTop = 1e6")
+    expect("the stage stays in view at the end of the list", "rect('skin-front').top >= rect('skins-panel').top - 40 && rect('skin-front').height")
+    skins_look(js, expect, "with 43 of them")
+    api._saved = api._saved[:3]
+    js("esc()")
+    expect("Escape closes the panel", "el('skins-panel').hidden")
 
 
 def bug_button(js, expect, where: str) -> None:
@@ -1234,6 +1487,11 @@ def small_scenario(api: Fixture, js, expect) -> None:
         expect(f"{toggle} opens in a small window", f"!document.getElementById('{toggle}-panel').hidden")
         expect(f"{toggle} panel is whole", f"!outside('#{toggle}-panel').length && el('{toggle}-panel').clientHeight > 60")
         js(f"document.getElementById('{toggle}-toggle').click()")
+    js("esc(); press('account-toggle'); press('account-skin')")
+    expect("the Skin panel is whole in a small window", "document.querySelectorAll('.wardrobe__tile').length === 3 && !outside('#skins-panel').length && el('skins-panel').clientHeight > 200")
+    js("document.querySelector('.wardrobe__pick').click()")
+    skins_look(js, expect, "in a small window")
+    js("esc()")
     # Windows makes no window wider than the screen, and GitHub's screen has only 1024 px.
     window.resize(1280, 760)
     expect(f"a bigger window is back to normal on a screen of {widest} px",
@@ -1281,6 +1539,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
             expect(panel, f"!el('{panel}-panel').hidden")
         js("press('account-skin')")
         expect("skin panel", "!el('skins-panel').hidden")
+        wardrobe_scenario(api, js, expect)
         js("""window.__maestro.preflight.onResult({checks:[{status:'block', title:'Incompatible mods',
                 detail:'Disable VulkanMod.', fix:'open_mods'}], blocked:true})""")
         expect("renderer conflict blocks launch", "el('preflight-launch').disabled && !el('preflight-mods').hidden")
@@ -1461,7 +1720,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
     except Exception as exc:
         failures.append(str(exc))
         print("FAIL", exc, flush=True)
-        print("Page errors", js("window.pageErrors"), flush=True)
+        print("Page errors", js("window.pageErrors"), js("window.faults"), flush=True)
     finally:
         window.destroy()
 

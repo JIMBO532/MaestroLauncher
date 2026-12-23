@@ -2307,6 +2307,265 @@ def test_skins() -> None:
             patch.undo()
 
 
+class _FakeMinecraft:
+    """The skin service: remembers what each account wears and serves its own copy of a picture."""
+
+    def __init__(self) -> None:
+        self.worn: dict[str, tuple[bytes, str]] = {}  # by access token
+        self.uploads: list[tuple[str, str]] = []
+        self.before_upload: Callable[[str], None] = lambda _token: None
+
+    @staticmethod
+    def served(png: bytes) -> bytes:
+        import struct
+        import zlib
+
+        note = b"tEXtserved"
+        return png[:33] + struct.pack(">I", 6) + note + struct.pack(">I", zlib.crc32(note)) + png[33:]
+
+    def get_profile(self, token: str) -> Any:
+        from core import skins
+
+        png, variant = self.worn.get(token, (b"", ""))
+        url = f"https://textures.minecraft.net/texture/{hash(png):x}" if png else None
+        return skins.Profile(name="Tester", uuid=token, skins=(), capes=(), active_skin_url=url,
+                             active_variant=variant.upper() or None, active_cape_url=None)
+
+    def fetch(self, url: str, cache: Any, uuid: str, **_options: Any) -> bytes:
+        png = next(png for png, _variant in self.worn.values() if url.endswith(f"{hash(png):x}"))
+        Path(cache).mkdir(parents=True, exist_ok=True)
+        (Path(cache) / f"{uuid}.png").write_bytes(self.served(png))
+        return self.served(png)
+
+    def upload(self, token: str, png: bytes, variant: str = "classic") -> Any:
+        self.before_upload(token)
+        self.uploads.append((token, variant))
+        self.worn[token] = (png, variant)
+        return self.get_profile(token)
+
+
+def test_saved_skins() -> None:
+    """The wardrobe: add, preview data, rename, model, delete, save the current skin, and one click to change."""
+    print("\nSaved skins\n")
+    from core import disk, skinlibrary, skins
+
+    patch = _Patcher()
+    game = _FakeMinecraft()
+    other = Account(username="Other", uuid="1" * 32, access_token="other-access", refresh_token="other-refresh")
+
+    def picture(colour: int, slim: bool = False) -> bytes:
+        import io as _io
+
+        from PIL import Image as _Image
+
+        image = _Image.new("RGBA", (64, 64), (colour, 80, 40, 255))
+        if slim:
+            image.paste((0, 0, 0, 0), (54, 20, 56, 32))
+        buffer = _io.BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def done() -> None:
+        join_worker("maestro-skin-upload")
+        join_worker("maestro-skin")
+
+    def shown() -> dict[str, dict]:
+        return {skin["name"]: skin for skin in api.saved_skins()["skins"]}
+
+    def binned(path: Path, **_options: Any) -> bool:
+        gone.append(path)
+        path.unlink()
+        return True
+
+    gone: list[Path] = []
+    red, blue, green = picture(200), picture(10, slim=True), picture(90)
+    with tempfile.TemporaryDirectory(prefix="maestro-test-wardrobe-") as temp:
+        data, folder = Path(temp) / "data", Path(temp) / "game"
+        folder.mkdir()
+        try:
+            check("the library is beside the skin cache, for every account and game folder",
+                  web.skins_library_dir() == web.data_dir() / "skins_library" and web.skins_library_dir().parent == web.skins_cache_dir().parent)
+            patch(web, "skins_library_dir", lambda: data / "skins_library")
+            patch(web, "skins_cache_dir", lambda: data / "skins")
+            patch(web, "_client_id", lambda: "test-client-id")
+            patch(disk, "recycle", binned)
+            patch(skins, "get_profile", game.get_profile)
+            patch(skins, "fetch_skin_png", game.fetch)
+            patch(skins, "upload_skin", game.upload)
+            api, window = _play_api(str(folder))
+            accounts.add_or_update(str(folder), TEST_ACCOUNT)
+            check("an empty wardrobe", api.saved_skins() == {"ok": True, "skins": [], "canSave": False}, repr(api.saved_skins()))
+
+            # Adding from the file picker and from a drop.
+            file = Path(temp) / "blue_knight.png"
+            file.write_bytes(blue)
+            picker = _PickingWindow([str(file)])
+            api.bind(picker)  # type: ignore[arg-type]
+            added = api.add_saved_skin()
+            first = added.get("skins", [{}])[0]
+            check("a picked file is saved under its name", added.get("ok") is True and first.get("name") == "blue knight", repr(added)[:200])
+            check("its thin arms are noticed", first.get("variant") == "slim")
+            check("the page gets the picture as data", first.get("image") == web._png_data_url(blue))
+            check("and never a path or a checksum", set(first) == {"id", "name", "variant", "image", "active"}, repr(set(first)))
+            check("the answer says which one", added.get("id") == first.get("id"))
+            picker.picked = []
+            check("closing the picker adds nothing", api.add_saved_skin().get("cancelled") is True and len(shown()) == 1)
+            dropped = api.add_saved_skin_data("<b>Red.png", web._png_data_url(red))
+            check("a dropped file is saved too", dropped.get("ok") is True and set(shown()) == {"blue knight", "<b>Red"}, repr(set(shown())))
+            check("the same picture twice is one skin", api.add_saved_skin_data("again.png", web._png_data_url(red)).get("id") == dropped["id"] and len(shown()) == 2)
+            for label, name, content in (
+                ("a path", "x.png", str(file)), ("no text", "x.png", None), ("a number as name", 5, "data:image/png;base64,"),
+                ("not base64", "x.png", "data:image/png;base64,***"), ("another picture", "x.png", web._png_data_url(b"GIF89a" + b"0" * 99)),
+                ("the wrong size", "x.png", web._png_data_url(_skin_png(100, 100))), ("too much", "x.png", "data:image/png;base64," + "A" * 9_000_000),
+                ("a cut off picture", "x.png", web._png_data_url(green[:len(green) - 60])),
+            ):
+                answer = api.add_saved_skin_data(name, content)  # type: ignore[arg-type]
+                check(f"{label} is refused with a reason", answer.get("ok") is False and len(answer.get("error", "")) > 10, repr(answer))
+            check("nothing refused was saved", len(shown()) == 2)
+
+            # Changing what is saved.
+            red_id = dropped["id"]
+            check("rename", api.rename_saved_skin(red_id, " Red  knight ").get("ok") is True and "Red knight" in shown())
+            check("an empty name is refused", api.rename_saved_skin(red_id, "  ").get("ok") is False and "Red knight" in shown())
+            check("model", api.set_saved_skin_variant(red_id, "slim").get("ok") is True and shown()["Red knight"]["variant"] == "slim")
+            check("an unknown model is refused", api.set_saved_skin_variant(red_id, "wide").get("ok") is False)
+            api.set_saved_skin_variant(red_id, "classic")
+            for call in (lambda: api.rename_saved_skin("../x", "x"), lambda: api.set_saved_skin_variant(None, "slim"),  # type: ignore[arg-type]
+                         lambda: api.delete_saved_skin("0" * 32), lambda: api.use_saved_skin("../../x")):
+                answer = call()
+                check("an id that is not in the library is refused", answer.get("ok") is False and api._busy is False, repr(answer))
+
+            # One click.
+            picker.scripts.clear()
+            started = api.use_saved_skin(red_id)
+            done()
+            check("Use uploads the saved skin with its model", started.get("ok") is True and game.uploads == [("fake-access-token", "classic")], repr(game.uploads))
+            check("it is the active one, although Minecraft serves another copy", [name for name, skin in shown().items() if skin["active"]] == ["Red knight"])
+            check("the used one comes first", list(shown())[0] == "Red knight")
+            check("the panel and the head are refreshed", bool(picker.pushed("skins.onUploaded(")) and bool(picker.pushed("skins.onProfile("))
+                  and bool(picker.pushed("account.onAccounts(")))
+            check("onUploaded says whose skin it was", _payload(picker.pushed("skins.onUploaded(")[0])["uuid"] == TEST_ACCOUNT.uuid)
+            check("the current skin needs no saving", api.saved_skins()["canSave"] is False)
+            check("saving it anyway makes no second one", api.save_current_skin().get("ok") is True and len(shown()) == 2)
+            api.set_saved_skin_variant(red_id, "slim")
+            check("with another model it is no longer what is worn", not any(skin["active"] for skin in shown().values()))
+            api.set_saved_skin_variant(red_id, "classic")
+
+            # One at a time.
+            entered, leave = threading.Event(), threading.Event()
+            game.before_upload = lambda _token: (entered.set(), leave.wait(10))
+            count = len(game.uploads)
+            api.use_saved_skin(first["id"])
+            entered.wait(10)
+            again = [api.use_saved_skin(red_id), api.use_saved_skin(first["id"]), api.upload_skin("classic")]
+            leave.set()
+            done()
+            game.before_upload = lambda _token: None
+            check("a second click during an upload is refused", all(answer.get("ok") is False for answer in again) and len(game.uploads) == count + 1, repr(again))
+            check("and the first one goes through", shown()["blue knight"]["active"] is True)
+
+            # A login that expired is renewed once.
+            renewed = Account(username="Tester", uuid=TEST_ACCOUNT.uuid, access_token="renewed-access", refresh_token="renewed-refresh")
+            patch(auth, "refresh", lambda *_a: renewed)
+
+            def expired(token: str) -> None:
+                if token == "fake-access-token":
+                    raise skins.SkinAuthExpired("expired")
+
+            game.before_upload = expired
+            game.uploads.clear()
+            api.use_saved_skin(red_id)
+            done()
+            check("a 401 is renewed once and tried again", game.uploads == [("renewed-access", "classic")] and shown()["Red knight"]["active"] is True, repr(game.uploads))
+
+            # Errors leave the library and the controls as they were.
+            for error, words in ((skins.SkinRateLimited("429"), "too many skin changes"), (skins.SkinOffline("offline"), "offline"),
+                                 (skins.InvalidSkin("Minecraft rejected that skin."), "rejected"), (RuntimeError("boom"), "boom")):
+                def fail(_token: str, _error: Exception = error) -> None:
+                    raise _error
+
+                game.before_upload = fail
+                picker.scripts.clear()
+                api.use_saved_skin(first["id"])
+                done()
+                failed = picker.pushed("skins.onUploadFailed(")
+                check(f"{type(error).__name__} is explained", bool(failed) and words in failed[0].lower() and "upload again" not in failed[0].lower(), repr(failed))
+                check("nothing stays locked and nothing is lost", api._busy is False and len(shown()) == 2 and shown()["Red knight"]["active"] is True)
+            game.before_upload = lambda _token: None
+
+            # The account changes while the skin is on its way.
+            def switched(_token: str) -> None:
+                with api._folder_lock:
+                    api._set_account(other)
+                raise skins.SkinAuthExpired("expired")
+
+            game.before_upload = switched
+            game.uploads.clear()
+            picker.scripts.clear()
+            api.use_saved_skin(first["id"])
+            done()
+            check("another account never gets the skin", game.uploads == [] and "other-access" not in game.worn, repr(game.uploads))
+            check("and its login is left alone", api._account is other and api._busy is False)
+            check("that is explained", "account changed" in "".join(picker.pushed("skins.onUploadFailed(")).lower())
+            game.before_upload = lambda _token: None
+            check("the library is the same for the other account", len(shown()) == 2 and not any(skin["active"] for skin in shown().values()))
+
+            # The current skin of an account.
+            game.worn["other-access"] = (green, "classic")
+            api.get_skin()
+            join_worker("maestro-skin")
+            check("a skin that is not saved can be", api.saved_skins()["canSave"] is True)
+            kept = api.save_current_skin()
+            check("Save current skin", kept.get("ok") is True and shown()["Other"]["active"] is True and kept["canSave"] is False, repr(set(shown())))
+            del game.worn["other-access"]
+            api.get_skin()
+            join_worker("maestro-skin")
+            check("Minecraft's default skin is nothing to save", api.saved_skins()["canSave"] is False and not shown()["Other"]["active"]
+                  and api.save_current_skin().get("ok") is False)
+
+            # Uploading a new file keeps it.
+            api._account = TEST_ACCOUNT
+            new = Path(temp) / "New_Look.PNG"
+            new.write_bytes(picture(33))
+            picker.picked = [str(new)]
+            api.pick_skin_file()
+            api.upload_skin("slim")
+            done()
+            check("an uploaded file is saved by itself", shown().get("New Look", {}).get("variant") == "slim" and shown()["New Look"]["active"] is True, repr(set(shown())))
+            api.pick_skin_file()
+            api.upload_skin("classic")
+            done()
+            check("uploading it again changes its model, not the count", len(shown()) == 4 and shown()["New Look"]["variant"] == "classic" and shown()["New Look"]["active"] is True)
+            new.write_bytes(picture(34))
+            api.pick_skin_file()
+            with_error = _Patcher()
+            with_error(skinlibrary, "add_skin", lambda *_a, **_k: (_ for _ in ()).throw(skinlibrary.SkinLibraryError("The drive is full.")))
+            picker.scripts.clear()
+            api.upload_skin("classic")
+            done()
+            with_error.undo()
+            check("a full drive does not turn the upload into a failure", bool(picker.pushed("skins.onUploaded(")) and not picker.pushed("skins.onUploadFailed(")
+                  and "drive is full" in "".join(picker.pushed("job.onNotice(")).lower())
+
+            # Delete.
+            window.answer = picker.answer = False
+            check("delete asks first", api.delete_saved_skin(red_id).get("cancelled") is True and "Red knight" in shown() and not gone)
+            window.answer = picker.answer = True
+            removed = api.delete_saved_skin(red_id)
+            check("delete goes to the Recycle Bin", removed.get("ok") is True and [path.stem for path in gone] == [red_id] and "Red knight" not in shown())
+
+            # Signed out and damaged.
+            api._account = None
+            check("signed out: Use says so", "sign in" in api.use_saved_skin(first["id"]).get("error", "").lower() and api._busy is False)
+            check("the wardrobe is still there", len(shown()) == 3)
+            (data / "skins_library" / "library.json").write_bytes(b"{broken")
+            check("a damaged list still shows the skins", len(api.saved_skins()["skins"]) == 3)
+            patch(skinlibrary, "list_skins", lambda *_a: (_ for _ in ()).throw(RuntimeError("surprise")))
+            check("a surprise is an answer, not a crash", api.saved_skins().get("ok") is False)
+        finally:
+            patch.undo()
+
+
 def test_join_and_packs() -> None:
     """play() with join=(host, port) and with a "pack:<folder>" variant;
     packs are listed in the version selector."""
@@ -2456,6 +2715,7 @@ def main() -> int:
         test_copy_logs()
         test_accounts()
         test_skins()
+        test_saved_skins()
         test_join_and_packs()
         test_page_contract()
     except Exception as exc:  # noqa: BLE001

@@ -274,12 +274,13 @@ def _check_texture_url(url: str) -> str:
     return urllib.parse.urlunsplit(parts._replace(scheme="https"))
 
 
-def fetch_skin_png(url: str, cache_dir: Path | str, uuid: str) -> bytes:
+def fetch_skin_png(url: str, cache_dir: Path | str, uuid: str, offline_copy: bool = True) -> bytes:
     """Download a skin image, caching it per account for offline viewing.
 
     If the cached copy came from the same URL it is returned without a
     download. If the download fails because we are offline, any cached copy
-    is returned instead; with no cache, SkinOffline is raised.
+    is returned instead; with no cache, SkinOffline is raised. Without
+    ``offline_copy`` only the picture at ``url`` itself will do.
     """
     safe_url = _check_texture_url(url)
     cached = load_cached_skin(cache_dir, uuid)
@@ -289,7 +290,7 @@ def fetch_skin_png(url: str, cache_dir: Path | str, uuid: str) -> bytes:
     try:
         response = _request("GET", safe_url, "downloading the skin")
     except SkinOffline:
-        if cached is not None:
+        if cached is not None and offline_copy:
             return cached
         raise
     _raise_for_status(response, "downloading the skin")

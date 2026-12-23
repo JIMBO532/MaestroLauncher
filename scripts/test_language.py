@@ -23,7 +23,7 @@ import language_texts as source
 from gui_web import app, language
 
 # What looks like a text in a script but is not one, or is the same everywhere.
-NOT_TEXTS = {"(prefers-reduced-motion: reduce)", "Installed", "Tab", "Escape", "Enter", "Minecraft ", "Language",
+NOT_TEXTS = {"(prefers-reduced-motion: reduce)", "Installed", "Tab", "Escape", "Enter", "Minecraft ", "Language", "Files",
              "x-button x-button--small "}
 
 

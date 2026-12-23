@@ -79,6 +79,7 @@ from core import (
     profiles,
     repair,
     singleton,
+    skinlibrary,
     skins,
     update,
     worlds,
@@ -95,6 +96,7 @@ from gui_web.api_instances import InstanceApi
 from gui_web.api_mods import ModsApi
 from gui_web.api_options import OptionsApi
 from gui_web.api_screenshots import ScreenshotsApi
+from gui_web.api_skins import SkinsApi
 from gui_web.api_storage import StorageApi
 from gui_web.api_worlds import WorldsApi
 
@@ -487,6 +489,11 @@ def skins_cache_dir() -> Path:
     return data_dir() / "skins"
 
 
+def skins_library_dir() -> Path:
+    """The saved skins, the same ones for every account and game folder."""
+    return data_dir() / "skins_library"
+
+
 def _reveal_in_explorer(path: Path) -> None:
     """Open Explorer with ``path`` selected. A seam the tests replace.
 
@@ -778,7 +785,7 @@ def _ordered_versions(directory: Path, snapshots: bool = False) -> tuple[list[di
     return versions, warning
 
 
-class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, OptionsApi, FriendsApi):
+class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, SkinsApi, OptionsApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled
@@ -851,6 +858,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         # A skin picked and validated but not uploaded yet. The page only
         # ever sees a preview of it, never a path it could swap.
         self._pending_skin: Optional[bytes] = None
+        self._pending_skin_name = ""
         # Exact redaction for launches and skin requests, including after a
         # switch or renewal. Never persist this set or send it to the page.
         self._session_tokens: set[str] = set()
@@ -3426,6 +3434,9 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             payload = "Could not load your skin. Close the panel and try again."
         with self._folder_lock:
             if self._skin_current(uuid, generation):
+                if event == "onProfile":
+                    picture = payload["skin"] and base64.b64decode(payload["skin"].partition(",")[2])
+                    self._worn = (uuid, picture, payload["variant"])
                 self._push("skins", event, payload)
                 self._push_accounts(self._directory)
 
@@ -3498,30 +3509,15 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             if self._account is None:
                 return {"ok": False, "error": "Sign in first, then choose your skin."}
             uuid, generation = self._account.uuid, self._folder_generation
-        try:
-            selection = self._window.create_file_dialog(
-                webview.FileDialog.OPEN,
-                allow_multiple=False,
-                file_types=(LANGUAGE.text("Minecraft skins (*.png)"),),
-            )
-        except Exception as exc:  # noqa: BLE001 -- native dialog can fail for reasons outside our control
-            return {"ok": False, "error": f"Could not open the file picker: {exc}"}
-        if not selection:
-            return {"ok": False, "cancelled": True}
-        path = Path(selection[0])
-        try:
-            width, height = skins.validate_skin_png(path)
-            data = path.read_bytes()
-            skins.validate_skin_png(data)
-        except skins.InvalidSkin as exc:
-            return {"ok": False, "error": f"{exc} Pick another file."}
-        except OSError as exc:
-            return {"ok": False, "error": f"Could not read {path.name} ({exc.strerror or exc}). Pick another file."}
+        refusal, name, data = self._pick_skin()
+        if refusal:
+            return refusal
+        width, height = skins.validate_skin_png(data)
         with self._folder_lock:
             if not self._skin_current(uuid, generation):
                 return {"ok": False, "error": "The account changed. Choose your skin again."}
-            self._pending_skin = data
-        return {"ok": True, "name": path.name, "width": width, "height": height, "dataUrl": _png_data_url(data)}
+            self._pending_skin, self._pending_skin_name = data, skinlibrary.name_from_file(name)
+        return {"ok": True, "name": name, "width": width, "height": height, "dataUrl": _png_data_url(data)}
 
     def upload_skin(self, variant: str) -> dict:
         """Upload the picked skin to the active account as Classic or Slim."""
@@ -3530,20 +3526,20 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         if not self._claim():
             return {"ok": False, "error": "Something else is still running. Wait for it, then click Upload again."}
         with self._folder_lock:
-            png = self._pending_skin
-            account = self._account
+            png, name = self._pending_skin, self._pending_skin_name
+            account, generation = self._account, self._folder_generation
         if account is None or png is None or self._restoring:
             self._release()
             return {"ok": False, "error": "Check the active account and choose a skin file first."}
         return self._start_job(
-            "maestro-skin-upload", self._upload_skin_worker, account.uuid, png, variant
+            "maestro-skin-upload", self._upload_skin_worker, account.uuid, generation, png, variant, "", name
         )
 
-    def _upload_skin_worker(self, uuid: str, png: bytes, variant: str) -> None:
+    def _upload_skin_worker(self, uuid: str, generation: int, png: bytes, variant: str, saved_id: str, name: str) -> None:
+        """Put a skin on the account ``uuid`` and on no other. ``saved_id`` is set when it is a saved skin."""
         self._status("Uploading your skin to Minecraft...")
-        generation = self._folder_generation
         try:
-            skins.upload_skin_with_refresh(
+            profile = skins.upload_skin_with_refresh(
                 lambda: self._live_token(uuid, generation),
                 lambda: self._renew_for(uuid, generation).access_token,
                 png,
@@ -3557,8 +3553,11 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         with self._folder_lock:
             if self._pending_skin is png:
                 self._pending_skin = None
+        warning = self._keep_uploaded(uuid, generation, png, variant, saved_id, name, profile)
         self._result("Skin changed. It can take a minute to show up in game and for other players.")
-        self._push("skins", "onUploaded", {})
+        if warning:
+            self._notice(warning)
+        self._push("skins", "onUploaded", {"uuid": uuid})
         refreshed = self.get_skin()
         if not refreshed["ok"]:
             self._push("skins", "onError", refreshed["error"])
@@ -3566,13 +3565,13 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
     @staticmethod
     def _skin_error(exc: BaseException) -> str:
         if isinstance(exc, skins.SkinRateLimited):
-            return "Minecraft says too many skin changes. Wait a minute, then click Upload again."
+            return "Minecraft says too many skin changes. Wait a minute, then try again."
         if isinstance(exc, skins.InvalidSkin):
-            return f"{exc} Choose another file."
+            return f"{exc} Choose another skin."
         if isinstance(exc, skins.SkinOffline) or (isinstance(exc, AuthError) and _is_network_failure(exc)):
-            return "You're offline, so the skin could not be uploaded. Connect to the internet and click Upload again."
+            return "You're offline, so the skin could not be uploaded. Connect to the internet, then try again."
         if isinstance(exc, AccountNeedsSignIn):
-            return f"{exc} Click your name at the top right to sign in again, then upload."
+            return f"{exc} Click your name at the top right to sign in again, then change your skin."
         if isinstance(exc, AuthError):
             return f"The skin could not be uploaded: {exc}"
         LOG.error("Uploading the skin failed unexpectedly: %r", exc)

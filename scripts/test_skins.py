@@ -305,6 +305,8 @@ def test_cache(root: Path) -> None:
         requests.request = offline
         check("offline with a cache returns the cached skin",
               skins.fetch_skin_png(url + "new", cache, uuid) == png)
+        check("offline, only the new picture will do -> SkinOffline, not the old copy",
+              raises(lambda: skins.fetch_skin_png(url + "new", cache, uuid, offline_copy=False), SkinOffline) is not None)
         check("offline with no cache -> SkinOffline",
               raises(lambda: skins.fetch_skin_png(url, cache, "11111111-0000-0000-0000-000000000000"), SkinOffline) is not None)
 

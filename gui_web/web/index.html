@@ -89,41 +89,69 @@
   </div>
 
   <!-- The active account's skin, front and back, drawn pixel for pixel from
-       the PNG by app.js; and the way to change it. Opened from the account
-       panel, since a skin belongs to an account rather than to the launcher. -->
+       the PNG by app.js; the way to change it; and beside it the saved skins
+       (wardrobe.js). Opened from the account panel, since a skin belongs to an
+       account rather than to the launcher. The saved ones are shared by all. -->
   <div class="skins-panel" id="skins-panel" role="dialog" aria-label="Skin" hidden>
-    <div class="skins-panel__title">Skin</div>
-    <div class="skins-panel__who" id="skins-who"></div>
-    <div class="skins-panel__stage">
-      <figure class="skins-panel__view">
-        <canvas class="skins-panel__canvas" id="skin-front" width="160" height="320"></canvas>
-        <figcaption>Front</figcaption>
-      </figure>
-      <figure class="skins-panel__view">
-        <canvas class="skins-panel__canvas" id="skin-back" width="160" height="320"></canvas>
-        <figcaption>Back</figcaption>
-      </figure>
-    </div>
-    <div class="skins-panel__meta" id="skins-meta"></div>
-    <p class="skins-panel__note" id="skins-note" hidden></p>
-
-    <div class="skins-panel__change">
-      <div class="settings-panel__section-label">Change skin</div>
-      <div class="skins-panel__row">
-        <button class="settings-panel__mini-button" id="skin-choose" type="button">Choose file&hellip;</button>
-        <span class="skins-panel__file" id="skin-file"></span>
+    <div class="skins-panel__now">
+      <div class="skins-panel__title">Skin</div>
+      <div class="skins-panel__who" id="skins-who"></div>
+      <div class="skins-panel__stage">
+        <figure class="skins-panel__view">
+          <canvas class="skins-panel__canvas" id="skin-front" width="160" height="320"></canvas>
+          <figcaption>Front</figcaption>
+        </figure>
+        <figure class="skins-panel__view">
+          <canvas class="skins-panel__canvas" id="skin-back" width="160" height="320"></canvas>
+          <figcaption>Back</figcaption>
+        </figure>
       </div>
-      <div class="skins-panel__pending" id="skin-pending" hidden>
+      <div class="skins-panel__meta" id="skins-meta"></div>
+      <p class="skins-panel__note" id="skins-note" role="status" hidden></p>
+
+      <div class="skins-panel__picked" id="saved-skin" hidden>
+        <div class="skins-panel__picked-name" id="saved-skin-name"></div>
+        <input class="skins-panel__input" id="saved-skin-input" type="text" maxlength="40" autocomplete="off" spellcheck="false" aria-label="Name of the skin" hidden>
         <div class="skins-panel__models" role="radiogroup" aria-label="Arm width">
           <button class="skins-panel__model" type="button" role="radio" data-model="classic" aria-checked="true">Classic</button>
           <button class="skins-panel__model" type="button" role="radio" data-model="slim" aria-checked="false">Slim</button>
         </div>
         <div class="skins-panel__actions">
-          <button class="settings-panel__mini-button" id="skin-discard" type="button">Cancel</button>
-          <button class="skins-panel__upload" id="skin-upload" type="button">Upload</button>
+          <button class="settings-panel__mini-button" id="saved-skin-delete" type="button">Delete</button>
+          <button class="settings-panel__mini-button" id="saved-skin-rename" type="button">Rename</button>
+        </div>
+      </div>
+
+      <div class="skins-panel__change">
+        <div class="settings-panel__section-label">Change skin</div>
+        <div class="skins-panel__row">
+          <button class="settings-panel__mini-button" id="skin-choose" type="button">Choose file&hellip;</button>
+          <span class="skins-panel__file" id="skin-file"></span>
+        </div>
+        <div class="skins-panel__pending" id="skin-pending" hidden>
+          <div class="skins-panel__models" role="radiogroup" aria-label="Arm width">
+            <button class="skins-panel__model" type="button" role="radio" data-model="classic" aria-checked="true">Classic</button>
+            <button class="skins-panel__model" type="button" role="radio" data-model="slim" aria-checked="false">Slim</button>
+          </div>
+          <div class="skins-panel__actions">
+            <button class="settings-panel__mini-button" id="skin-discard" type="button">Cancel</button>
+            <button class="skins-panel__upload" id="skin-upload" type="button">Upload</button>
+          </div>
         </div>
       </div>
     </div>
+
+    <section class="skins-panel__saved" aria-labelledby="saved-skins-title">
+      <div class="skins-panel__saved-head">
+        <div class="skins-panel__title" id="saved-skins-title">Saved skins</div>
+        <span class="skins-panel__count" id="saved-skins-count"></span>
+        <button class="settings-panel__mini-button" id="skin-add" type="button">Add skin&hellip;</button>
+      </div>
+      <button class="settings-panel__mini-button skins-panel__keep" id="skin-save-current" type="button" hidden>Save current skin</button>
+      <div class="wardrobe" id="saved-skins" role="list" hidden></div>
+      <p class="skins-panel__empty" id="saved-skins-empty" hidden>No saved skins yet. Add a skin file, or drop one here.</p>
+    </section>
+    <div class="skins-panel__drop" aria-hidden="true"><span>Drop to save this skin</span></div>
   </div>
 
   <!-- Each icon carries its own label now rather than one shown on hover --
@@ -576,6 +604,7 @@
 <script src="browse.js"></script>
 <script src="badmod.js"></script>
 <script src="extra.js"></script>
+<script src="wardrobe.js"></script>
 <script src="worlds.js"></script>
 <script src="screenshots.js"></script>
 <script src="storage.js"></script>

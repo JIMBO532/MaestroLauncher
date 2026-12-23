@@ -1070,13 +1070,13 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
   color: var(--fg);
 }
 
-:is(.content-panel__results, .content-details)::-webkit-scrollbar { width: 8px; }
-:is(.content-panel__results, .content-details)::-webkit-scrollbar-track { background: transparent; }
-:is(.content-panel__results, .content-details)::-webkit-scrollbar-thumb {
+:is(.content-panel__results, .content-details, .skins-panel, .skins-panel__now)::-webkit-scrollbar { width: 8px; }
+:is(.content-panel__results, .content-details, .skins-panel, .skins-panel__now)::-webkit-scrollbar-track { background: transparent; }
+:is(.content-panel__results, .content-details, .skins-panel, .skins-panel__now)::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.16);
   border-radius: 999px;
 }
-:is(.content-panel__results, .content-details)::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+:is(.content-panel__results, .content-details, .skins-panel, .skins-panel__now)::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
 
 /* ------------------------------------------------------------ bottom group */
 
@@ -1892,15 +1892,21 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
 /* Beside the rail like About and Settings, but starting below the account
    button it opens from, so the name and face stay in view. */
 .skins-panel {
+  --top: clamp(84px, 11vh, 118px);
+  --tallest: calc(100vh - var(--dock-clearance, 220px) - var(--top));
   position: absolute;
-  top: clamp(84px, 11vh, 118px);
+  top: var(--top);
   bottom: var(--dock-clearance, 220px);
   margin: auto 0;
   height: fit-content;
-  max-height: calc(100vh - var(--dock-clearance, 220px) - 24px);
+  max-height: var(--tallest);
   overflow-y: auto;
   right: calc(var(--edge) + 74px + 14px);
-  width: 340px;
+  width: min(664px, calc(100vw - 2 * var(--edge) - 88px));
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
   padding: 20px 20px 16px;
   background: rgba(10, 10, 10, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -2052,6 +2058,169 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
 
 .skins-panel__upload:hover { background: var(--blue-lift); transform: translateY(-1px); }
 .skins-panel__upload:active { transform: scale(0.97); }
+
+/* What is on the stage stays in view while the saved skins scroll. On a short
+   window this side is taller than the panel and scrolls by itself. */
+.skins-panel__now {
+  position: sticky;
+  top: 0;
+  min-width: 0;
+  max-height: calc(var(--tallest) - 38px);
+  overflow-y: auto;
+  margin: -4px; /* room for the focus ring */
+  padding: 4px;
+}
+
+/* A thin light edge, or black hair would disappear into the panel. */
+.skins-panel canvas { filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.45)); }
+
+.skins-panel__saved { min-width: 0; }
+.skins-panel__saved-head { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.skins-panel__count { flex: 1 1 auto; font-size: 12px; color: var(--muted); }
+.skins-panel__keep { width: 100%; margin-top: 10px; }
+.skins-panel__keep[hidden] { display: none; }
+
+.skins-panel__empty {
+  margin: 12px 0 0;
+  padding: 44px 24px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.skins-panel__empty[hidden] { display: none; }
+
+.skins-panel__picked { margin-top: 10px; }
+.skins-panel__picked[hidden] { display: none; }
+.skins-panel__picked .skins-panel__actions { margin-top: 8px; }
+
+.skins-panel__picked-name {
+  margin-bottom: 8px;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.skins-panel__picked-name[hidden] { display: none; }
+
+.skins-panel__input {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+.skins-panel__input[hidden] { display: none; }
+
+.wardrobe {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(98px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.wardrobe[hidden] { display: none; }
+
+.wardrobe__tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 7px 7px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color var(--base) var(--ease), border-color var(--base) var(--ease);
+}
+.wardrobe__tile:hover { background: rgba(255, 255, 255, 0.08); }
+.wardrobe__tile[data-chosen="true"] { border-color: rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.1); }
+
+.wardrobe__pick {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 0 7px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.wardrobe__pick canvas { width: 48px; height: 96px; image-rendering: pixelated; }
+
+.wardrobe__name {
+  max-width: 100%;
+  margin-top: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.wardrobe__model { margin-top: 2px; font-size: 11px; color: var(--muted); }
+
+.wardrobe__use, .wardrobe__active {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.wardrobe__use {
+  background: rgba(255, 255, 255, 0.1);
+  border: 0;
+  border-radius: 7px;
+  color: var(--fg);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--base) var(--ease), transform var(--fast) var(--ease);
+}
+.wardrobe__use:hover:not(:disabled), [data-chosen="true"] .wardrobe__use { background: var(--blue); }
+[data-chosen="true"] .wardrobe__use:hover:not(:disabled) { background: var(--blue-lift); }
+.wardrobe__use:active:not(:disabled) { transform: scale(0.97); }
+.wardrobe__use:disabled { opacity: 0.4; cursor: default; }
+.wardrobe__active { color: var(--green); }
+.wardrobe__active::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+
+/* Over the part of the panel that is in view, however far it is scrolled. */
+.skins-panel__drop { display: none; }
+.skins-panel.is-dropping .skins-panel__drop {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  grid-column: 1 / -1;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #16181d;
+  border: 1px dashed rgba(255, 255, 255, 0.6);
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.skins-panel__now > :is(.skins-panel__title, .skins-panel__who) { display: inline-block; margin: 0 8px 0 0; }
+.skins-panel__picked .skins-panel__actions > button { flex: 1 1 auto; }
+
+@media (max-height: 800px) {
+  .skins-panel__canvas { width: 80px; height: 160px; }
+  .skins-panel__stage { margin: 8px 0 6px; padding: 10px 0 8px; }
+}
+@media (max-height: 700px) {
+  .skins-panel__canvas { width: 64px; height: 128px; }
+  .skins-panel__view figcaption { display: none; }
+}
 
 /* ------------------------------------------- dialogs: actions + checklist */
 

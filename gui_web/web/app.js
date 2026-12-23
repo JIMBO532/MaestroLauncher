@@ -1190,7 +1190,7 @@
   // file) wins.
   function carriesFiles(event) {
     var types = event.dataTransfer && event.dataTransfer.types;
-    return !!types && Array.prototype.indexOf.call(types, t("Files")) !== -1;
+    return !!types && Array.prototype.indexOf.call(types, "Files") !== -1; // The browser's word, in every language.
   }
 
   // A background-image drop only makes sense on the bare home screen. With
@@ -1206,8 +1206,9 @@
 
   ["dragenter", "dragover"].forEach(function (type) {
     document.addEventListener(type, function (event) {
-      if (!carriesFiles(event) || anyOverlayPanelOpen()) return;
-      event.preventDefault();
+      if (!carriesFiles(event)) return;
+      event.preventDefault(); // Also over an open panel: a file that misses it must not replace the page.
+      if (anyOverlayPanelOpen()) return;
       dropHint.hidden = false;
     });
   });
@@ -1220,8 +1221,9 @@
   });
 
   document.addEventListener("drop", function (event) {
-    if (!carriesFiles(event) || anyOverlayPanelOpen()) return;
+    if (!carriesFiles(event)) return;
     event.preventDefault();
+    if (anyOverlayPanelOpen()) return;
     dropHint.hidden = true;
     var files = event.dataTransfer.files;
     if (files && files[0]) {
@@ -1396,6 +1398,7 @@
       // The preflight's own rule (a blocker keeps Launch off) outlives the job.
       updatePreflightLaunch();
     }
+    window.dispatchEvent(new Event("maestro-busy"));
   }
 
   /* ----------------------------------------------------------- account -- */
@@ -2175,12 +2178,13 @@
   var skinPending = document.getElementById("skin-pending");
   var skinDiscardButton = document.getElementById("skin-discard");
   var skinUploadButton = document.getElementById("skin-upload");
-  var skinModelButtons = skinsPanel.querySelectorAll(".skins-panel__model");
+  var skinModelButtons = skinPending.querySelectorAll(".skins-panel__model");
 
-  var SKIN_SCALE = 10;           // canvas pixels per texel: 16x32 texels -> 160x320
   var currentSkin = null;        // {skin, cape, variant, offline} as app.py sent it
   var pendingSkinUrl = null;     // a picked file's preview, not uploaded yet
   var pendingModel = "classic";
+  var savedPreview = null;       // {image, variant} of a saved skin being looked at (wardrobe.js)
+  var skinTurn = 0;              // pictures load in any order; only the last one asked for is drawn
 
   function loadImage(url) {
     return new Promise(function (resolve, reject) {
@@ -2227,8 +2231,9 @@
     return canvas;
   }
 
+  // A figure is 16 texels wide on a canvas of any size.
   function part(ctx, image, sx, sy, w, h, dx, dy, mirror) {
-    var S = SKIN_SCALE;
+    var S = ctx.canvas.width / 16;
     if (!mirror) {
       ctx.drawImage(image, sx, sy, w, h, dx * S, dy * S, w * S, h * S);
       return;
@@ -2248,9 +2253,10 @@
   }
 
   // dx/dy below are in texels on a 16x32 figure, centred horizontally.
-  function drawSkinViews(image, slim, cape) {
-    var front = clearCanvas(skinFront);
-    var back = clearCanvas(skinBack);
+  // Without a back canvas only the front is drawn.
+  function drawSkinViews(image, slim, cape, frontCanvas, backCanvas) {
+    var front = clearCanvas(frontCanvas);
+    var back = backCanvas && clearCanvas(backCanvas);
     if (!image) return;
     var legacy = image.naturalHeight === 32;
     image = opaqueInnerLayer(image);
@@ -2276,6 +2282,7 @@
       part(front, image, 4, 52, 4, 12, bx + 4, 20);                // left trouser
     }
     part(front, image, 40, 8, 8, 8, bx, 0);                        // hat
+    if (!back) return;
 
     // -- back: the player's right side is on the viewer's right --
     part(back, image, 24, 8, 8, 8, bx, 0);                         // head
@@ -2300,13 +2307,22 @@
     }
   }
 
-  function renderSkin(skinUrl, capeUrl, variant) {
-    return Promise.all([loadImage(skinUrl), loadImage(capeUrl)]).then(function (images) {
+  // Draws on the stage, then calls shown(info), or failed() for a picture that cannot be read.
+  function renderSkin(skinUrl, capeUrl, variant, shown, failed) {
+    var turn = ++skinTurn;
+    Promise.all([loadImage(skinUrl), loadImage(capeUrl)]).then(function (images) {
+      if (turn !== skinTurn) return;
       var image = images[0];
       var slim = variant ? variant === "slim" : looksSlim(image);
-      drawSkinViews(image, slim, images[1]);
-      return { slim: slim, hasSkin: !!image, hasCape: !!images[1] };
+      drawSkinViews(image, slim, images[1], skinFront, skinBack);
+      shown({ slim: slim, hasSkin: !!image, hasCape: !!images[1] });
+    }, function () {
+      if (turn === skinTurn) failed();
     });
+  }
+
+  function skinEvent(what) {
+    window.dispatchEvent(new CustomEvent("maestro-skins", { detail: what }));
   }
 
   function describeSkin(info, offline) {
@@ -2324,12 +2340,13 @@
 
   function showCurrentSkin() {
     if (!currentSkin || !currentSkin.skin) {
+      skinTurn += 1;
       clearCanvas(skinFront);
       clearCanvas(skinBack);
-      skinsMeta.textContent = currentSkin && currentSkin.offline ? t("Offline") : t("Default skin");
+      skinsMeta.textContent = !currentSkin ? "" : currentSkin.offline ? t("Offline") : t("Default skin");
       return;
     }
-    renderSkin(currentSkin.skin, currentSkin.cape, currentSkin.variant).then(function (info) {
+    renderSkin(currentSkin.skin, currentSkin.cape, currentSkin.variant, function (info) {
       describeSkin(info, currentSkin.offline);
     }, function () {
       setSkinNote(t("That skin image could not be read."));
@@ -2337,11 +2354,26 @@
   }
 
   function showPendingSkin() {
-    renderSkin(pendingSkinUrl, currentSkin && currentSkin.cape, pendingModel).then(function (info) {
+    renderSkin(pendingSkinUrl, currentSkin && currentSkin.cape, pendingModel, function (info) {
       skinsMeta.textContent = (info.slim ? t("Preview · Slim model · not uploaded yet") : t("Preview · Classic model · not uploaded yet"));
     }, function () {
       setSkinNote(t("That file could not be shown. Choose another one."));
     });
+  }
+
+  function showSavedSkin() {
+    renderSkin(savedPreview.image, currentSkin && currentSkin.cape, savedPreview.variant, function (info) {
+      skinsMeta.textContent = info.slim ? t("Preview · Slim model") : t("Preview · Classic model");
+    }, function () {
+      setSkinNote(t("That skin image could not be read."));
+    });
+  }
+
+  // A picked file first, then the saved skin being looked at, then what the account wears.
+  function showSkin() {
+    if (pendingSkinUrl) showPendingSkin();
+    else if (savedPreview) showSavedSkin();
+    else showCurrentSkin();
   }
 
   function setPendingModel(model) {
@@ -2370,11 +2402,14 @@
     skinsPanel.hidden = false;
     skinsWho.textContent = accountUsername;
     clearPending();
+    savedPreview = null;
     setSkinNote("");
     skinsMeta.textContent = t("Loading your skin…");
+    skinTurn += 1;
     clearCanvas(skinFront);
     clearCanvas(skinBack);
     currentSkin = null;
+    skinEvent("opened");
     if (!hasBridge()) return;
     bridge.get_skin().then(function (result) {
       if (result && !result.ok && result.error) {
@@ -2408,7 +2443,9 @@
         return;
       }
       setSkinNote("");
+      savedPreview = null;
       pendingSkinUrl = result.dataUrl;
+      skinEvent("picked");
       skinFileLabel.textContent = result.name;
       skinPending.hidden = false;
       setPendingModel(currentSkin && currentSkin.variant === "slim" ? "slim" : "classic");
@@ -2425,7 +2462,7 @@
 
   skinDiscardButton.addEventListener("click", function () {
     clearPending();
-    showCurrentSkin();
+    showSkin();
   });
 
   skinUploadButton.addEventListener("click", function () {
@@ -2442,19 +2479,40 @@
       currentSkin = payload;
       skinsWho.textContent = payload.username;
       setSkinNote(payload.note || "");
-      if (pendingSkinUrl) return; // keep showing their preview
-      showCurrentSkin();
+      skinEvent("profile");
+      if (!pendingSkinUrl && !savedPreview) showSkin(); // else keep showing their preview
     },
     onError: function (text) {
       skinsMeta.textContent = "";
       setSkinNote(text);
     },
-    onUploaded: function () {
+    onUploaded: function (payload) {
+      if (payload && payload.uuid && payload.uuid !== accountUuid) return; // It was for the account before.
       clearPending();
+      savedPreview = null;
+      setSkinNote("");
+      skinEvent("uploaded");
       skinsMeta.textContent = t("Uploaded. Loading your new skin…");
     },
     onUploadFailed: function (text) {
       setSkinNote(text);
+    }
+  };
+
+  // What wardrobe.js needs from here.
+  window.MaestroSkins = {
+    carriesFiles: carriesFiles,
+    note: setSkinNote,
+    // Show a saved skin on the stage, or with null whatever was there before.
+    preview: function (skin) {
+      if (skin) clearPending();
+      savedPreview = skin;
+      showSkin();
+    },
+    drawFront: function (canvas, url, variant) {
+      loadImage(url).then(function (image) {
+        drawSkinViews(image, variant === "slim", null, canvas, null);
+      }, function () {}); // An empty tile; its name and buttons still work.
     }
   };
 

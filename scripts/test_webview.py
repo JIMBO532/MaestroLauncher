@@ -1537,6 +1537,12 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         for panel in ("settings", "content", "about", "account"):
             js(f"press('{panel}-toggle')")
             expect(panel, f"!el('{panel}-panel').hidden")
+        expect("the account menu covers the rail", "(() => { const menu = rect('account-panel');"
+               " const under = [...document.querySelectorAll('.rail__item')].map(b => b.getBoundingClientRect())"
+               ".map(r => [r.left + r.width / 2, r.top + r.height / 2])"
+               ".filter(([x, y]) => x > menu.left && x < menu.right && y > menu.top && y < menu.bottom);"
+               " return under.length && under.every(([x, y]) => el('account-panel').contains(document.elementFromPoint(x, y))); })()")
+        expect("nothing shows through the account menu", "!getComputedStyle(el('account-panel')).backgroundColor.startsWith('rgba')")
         js("press('account-skin')")
         expect("skin panel", "!el('skins-panel').hidden")
         wardrobe_scenario(api, js, expect)

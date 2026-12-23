@@ -47,6 +47,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; own restart is off, or a successful update would start it twice.
 RestartApplications=no
 
+; On by default since Inno Setup 6.7, and inherited by everything Setup starts:
+; the reopened launcher could then not follow its own folder links (error 448).
+; It protects installers that run as administrator, which this one never does.
+RedirectionGuard=no
+
 ; The Mojang notice goes here rather than in LicenseFile: the licence page is
 ; the MIT terms for this launcher's own source, which is a different thing
 ; from "this is not a Mojang product", and burying the second inside the
@@ -114,6 +119,25 @@ function SetEnvironmentVariable(lpName: String; lpValue: String): BOOL;
 function DeleteEnvironmentVariable(lpName: String; lpValue: Cardinal): BOOL;
   external 'SetEnvironmentVariableW@kernel32.dll stdcall';
 
+function GetCurrentProcess(): THandle;
+  external 'GetCurrentProcess@kernel32.dll stdcall';
+function GetProcessMitigationPolicy(hProcess: THandle; Policy: Integer; var Flags: DWORD; Length: UINT_PTR): BOOL;
+  external 'GetProcessMitigationPolicy@kernel32.dll stdcall';
+
+{ True if the launcher that started this Setup was itself reopened by an
+  older Setup, whose RedirectionGuard it still has. It came along to here,
+  and no process can switch it off for itself. }
+function RedirectionGuarded(): Boolean;
+var
+  Flags: DWORD;
+begin
+  Flags := 0;
+  Result := False;
+  { 16 = ProcessRedirectionTrustPolicy, bit 1 = EnforceRedirectionTrust }
+  if GetProcessMitigationPolicy(GetCurrentProcess(), 16, Flags, 4) then
+    Result := (Flags and 1) <> 0;
+end;
+
 { Setup was started by the old launcher, a PyInstaller one-file build, so
   it inherited that build's private _PYI_* variables. Passed on to the
   reopened launcher they make its bootloader think it is its own child
@@ -178,8 +202,13 @@ begin
   try
     { Success or failure alike: the reopened launcher reads the marker the
       old one left and says which it was. }
-    Started := Exec(ExpandConstant('{app}\{#AppExeName}'), '', ExpandConstant('{app}'),
-      SW_SHOWNORMAL, ewNoWait, ResultCode);
+    { Explorer starts the launcher as its own child, free of the policy. }
+    if RedirectionGuarded() and FileExists(ExpandConstant('{app}\{#AppExeName}')) then
+      Started := Exec(ExpandConstant('{win}\explorer.exe'), ExpandConstant('"{app}\{#AppExeName}"'), '',
+        SW_SHOWNORMAL, ewNoWait, ResultCode);
+    if not Started then
+      Started := Exec(ExpandConstant('{app}\{#AppExeName}'), '', ExpandConstant('{app}'),
+        SW_SHOWNORMAL, ewNoWait, ResultCode);
   except
   end;
   if Started then

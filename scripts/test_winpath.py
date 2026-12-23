@@ -220,6 +220,44 @@ def restore_temp(saved: dict[str, str | None]) -> None:
 # -- java_safe_path ----------------------------------------------------------
 
 
+def guard_tests(root: Path) -> None:
+    print("redirection_guarded")
+    asked: list[tuple] = []
+
+    def kernel(flags: int, works: int = 1) -> Any:
+        def policy(process: int, which: int, buffer: Any, size: int) -> int:
+            asked.append((process, which, size))
+            buffer._obj.value = flags
+            return works
+
+        return types.SimpleNamespace(
+            GetCurrentProcess=lambda: 7, GetProcessMitigationPolicy=policy)
+
+    for label, flags, works, expected in (
+        ("off", 0, 1, False),
+        ("enforced", 1, 1, True),
+        ("only audited, which blocks nothing", 2, 1, False),
+        ("enforced and audited", 3, 1, True),
+        ("a Windows that does not know the policy", 1, 0, False),
+    ):
+        with Patch((winpath, "_kernel32", lambda: kernel(flags, works))):
+            check(label, winpath.redirection_guarded() is expected)
+    check("this process, the right policy, four bytes", set(asked) == {(7, 16, 4)}, str(asked))
+    check("the real call answers", winpath.redirection_guarded() in (True, False))
+    with Patch((winpath, "sys", types.SimpleNamespace(platform="linux")), (winpath, "_kernel32", None)):
+        check("off Windows it is False", winpath.redirection_guarded() is False)
+
+    (root / GREEK / "guard").mkdir(parents=True)
+    with Patch((winpath, "link_roots", roots_in()), (winpath, "redirection_guarded", lambda: True)):
+        try:
+            java_safe_path(root / GREEK / "guard")
+            message = ""
+        except JavaPathError as exc:
+            message = str(exc)
+    check("a blocked link asks for a restart, not for another folder", message.endswith(winpath.LINKS_BLOCKED), message)
+    shutil.rmtree(root / GREEK)
+
+
 def unit_tests(root: Path) -> None:
     print("java_safe_path")
     links = root / "links"
@@ -633,6 +671,7 @@ def main() -> int:
         if real:
             real_launch(root, version, unfixed)
         else:
+            guard_tests(root)
             unit_tests(root)
             java_tests(root)
             command_tests(root, version)

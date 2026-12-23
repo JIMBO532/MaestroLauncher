@@ -211,7 +211,7 @@ def test_running_installer_gets_the_right_arguments():
         )
         args = spawned[0]
         assert args[0] == str(path)
-        for flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/RELAUNCH=1", "/WAITPID1=111", "/WAITPID2=222"):
+        for flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NOREDIRECTIONGUARD", "/RELAUNCH=1", "/WAITPID1=111", "/WAITPID2=222"):
             assert flag in args, (flag, args)
         assert not ready_path(args).exists(), "ready file not cleaned up"
         marker = json.loads((workdir / update.PENDING_MARKER).read_text())
@@ -267,6 +267,16 @@ def test_installer_gets_no_pyinstaller_variables():
         {"PATH": "x", "_PYI_PARENT_PROCESS_LEVEL": "1", "_pyi_archive_file": "a", "_PYI_APPLICATION_HOME_DIR": "d"}
     )
     assert env == {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"}, env
+
+
+def test_setup_does_not_block_folder_links():
+    # Inno Setup turns RedirectionGuard on by itself, and the launcher it reopens inherits it.
+    script = (Path(__file__).resolve().parent.parent / "MaestroLauncher.iss").read_text(encoding="utf-8")
+    assert "\nRedirectionGuard=no\n" in script
+    # Started by a launcher that already has it, Setup leaves the reopening to Explorer.
+    assert "if RedirectionGuarded()" in script and "explorer.exe" in script
+    workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/build.yml").read_text(encoding="utf-8")
+    assert "GetProcessMitigationPolicy" in workflow
 
 
 def test_launcher_pids_from_source():

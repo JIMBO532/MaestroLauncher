@@ -23,17 +23,28 @@ import hashlib
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 DEFAULT_ADVICE = (
     "Choose a game folder without those characters in Settings "
     "(e.g. C:\\Games\\Minecraft)."
 )
 
+LINKS_BLOCKED = (
+    "Windows is blocking MaestroLauncher's folder links (error 448). This can happen "
+    "right after an update. Close MaestroLauncher completely, including its icon next "
+    "to the clock, then open it again from the Start Menu or Desktop. "
+    "Your worlds are safe."
+)
+
 # Where the plain-named folder for Java's temporary files lives, inside a links root.
 TEMP_DIRNAME = "tmp"
 
 _HASH_LENGTH = 12
+
+# winnt.h: ProcessRedirectionTrustPolicy, and the EnforceRedirectionTrust bit of its flags.
+_REDIRECTION_TRUST_POLICY = 16
+_ENFORCE_REDIRECTION_TRUST = 1
 
 
 class JavaPathError(RuntimeError):
@@ -58,6 +69,36 @@ def ansi_code_page() -> int:
     if sys.platform != "win32":
         return 0
     return int(ctypes.windll.kernel32.GetACP())
+
+
+def _kernel32() -> Any:
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.GetProcessMitigationPolicy.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t
+    ]
+    return kernel32
+
+
+def redirection_guarded() -> bool:
+    """True if Windows refuses this process the junctions a normal user made (error 448).
+
+    RedirectionGuard is meant for installers. A process inherits it from the
+    one that started it and cannot turn it off, so a launcher reopened by such
+    an installer has it until it is closed -- and so has any game it starts.
+    """
+    if sys.platform != "win32":
+        return False
+    flags = ctypes.c_uint32(0)
+    try:
+        kernel32 = _kernel32()
+        known = kernel32.GetProcessMitigationPolicy(
+            kernel32.GetCurrentProcess(), _REDIRECTION_TRUST_POLICY,
+            ctypes.byref(flags), ctypes.sizeof(flags),
+        )
+    except (AttributeError, OSError):
+        return False
+    return bool(known) and bool(flags.value & _ENFORCE_REDIRECTION_TRUST)
 
 
 def is_java_encodable(text: str) -> bool:
@@ -170,7 +211,7 @@ def java_safe_path(path: Path | str, advice: str = DEFAULT_ADVICE) -> str:
                 candidate = os.path.join(str(link), *rest)
                 if is_java_encodable(candidate):
                     return candidate
-    raise JavaPathError(text, folder.name or str(folder), advice)
+    raise JavaPathError(text, folder.name or str(folder), LINKS_BLOCKED if redirection_guarded() else advice)
 
 
 def _user_tag() -> str:

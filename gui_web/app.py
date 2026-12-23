@@ -82,6 +82,7 @@ from core import (
     skinlibrary,
     skins,
     update,
+    winpath,
     worlds,
 )
 from core.accounts import AccountNeedsSignIn
@@ -2037,6 +2038,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             LOG.exception("Play failed unexpectedly for %s/%s", version, variant)
             if getattr(exc, "winerror", None) == 448:
                 self._failed(
+                    winpath.LINKS_BLOCKED if winpath.redirection_guarded() else
                     "Windows blocked a folder link in this installation (error 448). "
                     "Check the selected game folder and use the Windows account that created it. "
                     "Keep your saves and backups in place."

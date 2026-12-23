@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 logging.getLogger("maestro").addHandler(logging.NullHandler())
 
-from core import backups, gameoptions, installer, instances, migration, mrpack, profiles, servers, worlds  # noqa: E402
+from core import backups, gameoptions, installer, instances, migration, mrpack, profiles, servers, winpath, worlds  # noqa: E402
 from core.instances import InstanceError, Source  # noqa: E402
 from gui_web import app  # noqa: E402
 
@@ -67,6 +68,34 @@ class Fixture(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         installer._make_directory_link(path, target)
         self.assertTrue(installer._is_link_to(path, target))
+
+
+# Runs in its own process: a policy, once on, stays on until the process ends.
+GUARDED = """
+import ctypes, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from core import installer, winpath
+flags = ctypes.c_uint32(1)
+if not ctypes.windll.kernel32.SetProcessMitigationPolicy(16, ctypes.byref(flags), ctypes.c_size_t(4)):
+    sys.exit(3)
+assert winpath.redirection_guarded()
+game, instance = Path(sys.argv[2]), Path(sys.argv[3])
+probe = game / "probe"
+installer._make_directory_link(probe, game / "maestro-shared")
+try:
+    os.listdir(probe)
+    sys.exit(3)
+except OSError as error:
+    assert error.winerror == 448, error
+try:
+    installer.link_shared_data(instance, game)
+except installer.InstallError as error:
+    assert str(error) == winpath.LINKS_BLOCKED, error
+else:
+    sys.exit("not refused")
+"""
+_POPEN = subprocess.Popen
 
 
 class Folders(Fixture):
@@ -148,6 +177,36 @@ class Folders(Fixture):
         self.assertTrue(link.samefile(target))
         self.assertEqual((link / "World" / "level.dat").read_bytes(), b"original")
         self.assertEqual(len(list(link.parent.glob("saves.maestro-moved-*"))), 1)
+
+    def test_blocked_link_under_redirection_guard_asks_for_a_restart(self) -> None:
+        link, target = self._linked_saves()
+        original = link.lstat().st_ino
+        for guarded, words in ((True, "Start Menu or Desktop"), (False, "local drive")):
+            with self.subTest(guarded=guarded), self._stat_blocked(link, every_link=True), \
+                    patch.object(winpath, "redirection_guarded", return_value=guarded):
+                with self.assertRaisesRegex(installer.InstallError, words):
+                    installer.link_shared_data(link.parent, self.game)
+            self._assert_original_kept(link, target, original)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_real_redirection_guard(self) -> None:
+        """What a launcher reopened by an older Setup met, for a used and for a new instance."""
+        link, target = self._linked_saves()
+        original = link.lstat().st_ino
+        fresh = installer.variant_instance("26.4", "optimized", self.game)
+        for instance in (link.parent, fresh):
+            with patch("subprocess.Popen", _POPEN):
+                done = subprocess.run(
+                    [sys.executable, "-B", "-c", GUARDED, str(Path(__file__).resolve().parents[1]), str(self.game), str(instance)],
+                    capture_output=True, text=True, timeout=60)
+            os.rmdir(self.game / "probe")
+            if done.returncode == 3:
+                self.skipTest("this Windows does not block links made by this user")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self._assert_original_kept(link, target, original)
+        # Not swapped for an empty folder, which would have hidden every world.
+        installer.link_shared_data(fresh, self.game)
+        self.assertEqual((fresh / "saves" / "World" / "level.dat").read_bytes(), b"original")
 
     def test_blocked_link_restored_when_replacement_fails(self) -> None:
         link, target = self._linked_saves()

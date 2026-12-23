@@ -21,7 +21,7 @@ from typing import Callable, Optional
 
 import minecraft_launcher_lib as mll
 
-from core import disk, loaders, net
+from core import disk, loaders, net, winpath
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
 LOG = logging.getLogger("maestro.installer")
@@ -975,6 +975,7 @@ def _require_directory(path: Path, notes: list[str]) -> None:
     if os.path.isdir(str(path)):
         return
     if _is_directory_link(path):
+        _refuse_if_guarded(path)
         raise InstallError(
             f"{path} is a link to {os.path.realpath(str(path))}, which does not "
             "exist (a drive that is not connected, or a folder copied from "
@@ -996,6 +997,19 @@ def _require_directory(path: Path, notes: list[str]) -> None:
         if os.path.isdir(str(path)):
             return  # a concurrent caller fixed it first
         raise InstallError(f"Could not create the folder {path}. {disk.explain(exc)}") from exc
+
+
+def _refuse_if_guarded(link: Path) -> None:
+    """Stop before a working link is taken for a broken one and replaced.
+
+    Under RedirectionGuard every link looks dead, and an empty folder in its
+    place would hide the player's worlds.
+    """
+    try:
+        link.stat()
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 448 and winpath.redirection_guarded():
+            raise InstallError(winpath.LINKS_BLOCKED) from exc
 
 
 def _ensure_usable_directory(path: Path, notes: list[str]) -> None:
@@ -1021,6 +1035,7 @@ def _ensure_usable_directory(path: Path, notes: list[str]) -> None:
                 "check the folder is not read-only or blocked by antivirus."
             ) from exc
         return
+    _refuse_if_guarded(path)
     try:
         if _is_directory_link(path):
             os.unlink(str(path))
@@ -1039,6 +1054,8 @@ def _ensure_usable_directory(path: Path, notes: list[str]) -> None:
 
 def _repair_blocked_link(link: Path, target: Path) -> str:
     """Rebuild only a verified launcher junction, without following its old target."""
+    if winpath.redirection_guarded():
+        raise InstallError(winpath.LINKS_BLOCKED)  # A new link would be blocked just the same.
     message = (
         f"Windows blocked the {link.name} folder link for {link.parent.name} (error 448). "
         "Check that the game folder is on a local drive owned by your Windows user. "

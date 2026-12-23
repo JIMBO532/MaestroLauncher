@@ -438,6 +438,9 @@ def run_installer(
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         f"/LOG={log_path}",
+        # Setup's RedirectionGuard would pass to the launcher it reopens and
+        # block every shared folder there (error 448).
+        "/NOREDIRECTIONGUARD",
         "/RELAUNCH=1",
         f"/READYFILE={ready}",
     ]

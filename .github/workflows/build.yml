@@ -153,6 +153,21 @@ jobs:
               Select-Object -First 1
           } until ($window -or (Get-Date) -ge $deadline)
           if (!$window) { throw 'No responsive launcher window' }
+          # Setup must not hand its RedirectionGuard to the launcher: with it,
+          # Windows blocks every shared folder link (error 448).
+          Add-Type -Namespace Maestro -Name Native -MemberDefinition @'
+          [DllImport("kernel32.dll", SetLastError = true)]
+          public static extern bool GetProcessMitigationPolicy(IntPtr process, int policy, out uint flags, UIntPtr size);
+          '@
+          foreach ($launcher in Get-Process -Name MaestroLauncher | Where-Object Path -eq $exe) {
+            [uint32]$flags = 0
+            # 16 = ProcessRedirectionTrustPolicy, bit 1 = EnforceRedirectionTrust
+            if (![Maestro.Native]::GetProcessMitigationPolicy($launcher.Handle, 16, [ref]$flags, [UIntPtr]::new(4))) {
+              throw "Could not read the redirection policy: error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+            }
+            if ($flags -band 1) { throw "RedirectionGuard is on in the launcher (process $($launcher.Id))" }
+            Write-Host "RedirectionGuard is off in process $($launcher.Id)"
+          }
           # Hold the child handle before it exits so Windows retains the exit code.
           $app = [Diagnostics.Process]::GetProcessById($window.Id)
           $null = $app.Handle

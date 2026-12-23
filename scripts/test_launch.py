@@ -199,7 +199,7 @@ def main() -> int:
         # anything Mojang offers, installed or not.
         ("a real but uninstalled version", lambda: build_command("1.20.4", TARGET, DUMMY_USERNAME, DUMMY_UUID, DUMMY_TOKEN)),
         ("an empty token", lambda: build_command(version, TARGET, DUMMY_USERNAME, DUMMY_UUID, "")),
-        ("too little memory", lambda: build_command(version, TARGET, DUMMY_USERNAME, DUMMY_UUID, DUMMY_TOKEN, memory_mb=64)),
+        ("too little memory", lambda: build_command(version, TARGET, DUMMY_USERNAME, DUMMY_UUID, DUMMY_TOKEN, memory_mb=512)),
     ):
         try:
             call()

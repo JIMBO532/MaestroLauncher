@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import installer, preflight  # noqa: E402
+from core import installer, launch, preflight  # noqa: E402
 from core.preflight import BLOCK, OK, WARN, GB  # noqa: E402
 
 _passed = 0
@@ -69,7 +69,11 @@ def test_memory() -> None:
     s = statuses(ev(6656, 8192, 7000))
     check("leaving 1.5 GB warns", s.get("memory") == WARN, str(s))
     s = statuses(ev(400, 8192, 7000))
-    check("below 512 MB blocks", s.get("memory") == BLOCK, str(s))
+    check("far too little blocks", s.get("memory") == BLOCK, str(s))
+    s = statuses(ev(512, 8192, 7000))
+    check("512 MB blocks", s.get("memory") == BLOCK, str(s))
+    check("1 GB is fine", statuses(ev(1024, 8192, 7000)) == {"memory": OK})
+    check("one minimum everywhere", preflight.MIN_RECOMMENDED_MB == launch.MINIMUM_MEMORY_MB == 1024 and launch.DEFAULT_MEMORY_MB == 2048)
     s = statuses(ev(2048, 16384, 12000, java_64bit=False))
     check("32-bit Java + 2 GB warns", s.get("memory_java32") == WARN, str(s))
     s = statuses(ev(1536, 16384, 12000, java_64bit=False))

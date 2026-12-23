@@ -367,7 +367,7 @@ class Preferences(Fixture):
         key = (self.version, self.variant)
         self.assertTrue(api.set_instance_memory(*key, 4096)["ok"])
         self.assertTrue(api.set_instance_memory(self.version, "vanilla", 1024)["ok"])
-        for bad in (-1, 1, 200000, True, 2048.5):
+        for bad in (-1, 1, 512, 200000, True, 2048.5):
             self.assertFalse(api.set_instance_memory(*key, bad)["ok"])
         path = put(self.root / "fixture" / "bin" / "javaw.exe")
         api._window = Mock()
@@ -383,6 +383,9 @@ class Preferences(Fixture):
         self.assertEqual(api.get_instance_info(self.version, "fabric")["settings"]["memoryMb"], 0)
         self.assertEqual(profiles.settings(app.data_dir(), self.root / "other", *key)["memoryMb"], 0)
         self.assertTrue(api.choose_instance_java(*key, True)["ok"])
+        # An older launcher offered 0.5 GB. Such an instance uses the launcher's default again.
+        profiles._set(app.data_dir(), self.game, *key, "memoryMb", 512)
+        self.assertEqual(api.get_instance_info(*key)["settings"]["memoryMb"], 0)
         self.assertTrue(api.set_instance_memory(*key, 0)["ok"])
         self.assertEqual(api.get_instance_info(*key)["settings"], {
             "memoryMb": 0, "java": None, "window": "", "javaOptions": "", "seconds": 0, "lastPlayed": 0,

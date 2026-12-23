@@ -132,12 +132,7 @@
 
   function memoryMb() {
     var m = maestro();
-    if (m && typeof m.memoryMb === "function") return m.memoryMb();
-    try {
-      return Number(window.localStorage.getItem("maestro.memoryMb")) || 2048;
-    } catch (e) {
-      return 2048;
-    }
+    return m && typeof m.memoryMb === "function" ? m.memoryMb() : 2048;
   }
 
   // The shared status line under Play.

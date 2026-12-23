@@ -69,13 +69,14 @@ class Fixture:
         self._undo = 0
         self._big = self._servers = None
         self._language, self._job_open = "en", False
+        self._bounds = {"ok": True, "minMemoryMb": 1024, "defaultMemoryMb": 3072}
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
         self._window.evaluate_js(f"window.__maestro.{channel}.{event}({json.dumps(payload)})")
         return {"ok": True}
 
     def get_launch_settings_bounds(self) -> dict:
-        return {"ok": True, "minMemoryMb": 512, "defaultMemoryMb": 3072}
+        return self._bounds
 
     def get_game_folder(self) -> dict:
         return {"ok": True, "path": "fixture"}
@@ -917,6 +918,28 @@ def language_scenario(api: Fixture, js, expect) -> None:
     expect("and back to English", f"!window.old && {get}('play-button').textContent.toUpperCase().includes('PLAY')")
 
 
+def memory_scenario(api: Fixture, js, expect) -> None:
+    """After the languages, because the page loads again each time: what an unusable saved amount becomes."""
+    import gui_web.app as web
+
+    api._bounds = web.Api.get_launch_settings_bounds(None)  # What the launcher itself says.
+    slider = "document.getElementById('ram-slider')"
+
+    def starts_at(saved: str | None, amount: int, label: str) -> None:
+        keep = "removeItem('maestro.memoryMb')" if saved is None else f"setItem('maestro.memoryMb', {json.dumps(saved)})"
+        js(f"window.old = true; localStorage.{keep}; location.reload()")
+        expect(f"saved memory {saved!r} starts at {label}",
+               f"!window.old && window.Maestro && {slider}.min === '1024' && {slider}.value === '{amount}' && Maestro.memoryMb() === {amount}"
+               f" && document.getElementById('ram-value').textContent === '{label}'")
+
+    for unusable in (None, "", "512", "1023", "0", "-4096", "1536.5", "99999", "Infinity", "lots"):
+        starts_at(unusable, 2048, "2.0 GB")
+    for chosen, label in ((1024, "1.0 GB"), (4096, "4.0 GB"), (16384, "16.0 GB")):
+        starts_at(str(chosen), chosen, label)
+    js(f"{slider}.value = '512'; {slider}.dispatchEvent(new Event('input'))")
+    expect("the slider ends at 1 GB", "localStorage.getItem('maestro.memoryMb') === '1024' && Maestro.memoryMb() === 1024")
+
+
 def shortcut_scenario(api: Fixture, js, expect) -> None:
     api._wanted = {"version": "1.20.1", "variant": "pack:pack-example", "label": "Example · 1.20.1", "loader": "fabric"}
     plays = len(api._plays)
@@ -1327,6 +1350,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         big_scenario(api, js, expect)
         small_scenario(api, js, expect)
         language_scenario(api, js, expect)
+        memory_scenario(api, js, expect)
         expect("no script errors", "window.pageErrors.length === 0")
     except Exception as exc:
         failures.append(str(exc))

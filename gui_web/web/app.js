@@ -336,11 +336,19 @@
 
   // -- memory --
   //
-  // core/launch.py already takes memory_mb; this only has to show and
-  // remember the choice; passing it into a real launch is later wiring.
+  // Without a usable choice the game gets DEFAULT_MEMORY_MB, as in core/launch.py.
+  // The slider once went down to 512 MB and remembered it, which is too little to
+  // play with, so a saved amount only counts while the slider still offers it.
 
+  var DEFAULT_MEMORY_MB = 2048;
   var ramSlider = document.getElementById("ram-slider");
   var ramValue = document.getElementById("ram-value");
+
+  /** What the player chose, or 0. */
+  function savedMemoryMb() {
+    var saved = Number(readLocal("maestro.memoryMb", ""));
+    return Number.isInteger(saved) && saved >= Number(ramSlider.min) && saved <= Number(ramSlider.max) ? saved : 0;
+  }
 
   function formatGb(memoryMb) {
     return t("{number} GB", {number: (memoryMb / 1024).toFixed(1)});
@@ -371,18 +379,12 @@
   });
 
   onBridgeReady(function (available) {
-    var saved = Number(readLocal("maestro.memoryMb", "")) || null;
-    if (!available) {
-      setRamValue(saved || 2048);
-      return;
-    }
+    setRamValue(savedMemoryMb() || DEFAULT_MEMORY_MB);
+    if (!available) return;
     bridge.get_launch_settings_bounds().then(function (result) {
-      if (result && result.ok) {
-        ramSlider.min = String(result.minMemoryMb);
-        setRamValue(saved || result.defaultMemoryMb);
-      } else {
-        setRamValue(saved || 2048);
-      }
+      if (!result || !result.ok) return;
+      ramSlider.min = String(result.minMemoryMb);
+      setRamValue(savedMemoryMb() || result.defaultMemoryMb);
     });
   });
 
@@ -1628,7 +1630,7 @@
   }
 
   function currentMemoryMb() {
-    return Number(readLocal("maestro.memoryMb", "")) || Number(ramSlider.value) || 2048;
+    return savedMemoryMb() || Number(ramSlider.value) || DEFAULT_MEMORY_MB;
   }
 
   // The one way a launch starts: Play, the preflight checklist's buttons,

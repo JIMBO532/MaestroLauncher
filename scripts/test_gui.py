@@ -1766,6 +1766,13 @@ def test_preflight() -> None:
             join_worker("maestro-play")
             join_worker("maestro-play-watch")
             check("a pre-flight that crashes does not block Play", len(launches) == 1, repr(launches))
+
+            for unusable in (512, 1023, 0, -1, None, "lots"):
+                launches.clear()
+                api.play("1.21.1", "fabric", unusable)
+                join_worker("maestro-play")
+                join_worker("maestro-play-watch")
+                check(f"asking for {unusable!r} MB starts with 2 GB", [entry["memory_mb"] for entry in launches] == [2048], repr(launches))
     finally:
         patch.undo()
 

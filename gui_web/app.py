@@ -1699,7 +1699,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             memory = int(memory_mb or launch.DEFAULT_MEMORY_MB)
         except (TypeError, ValueError):
             memory = launch.DEFAULT_MEMORY_MB
-        memory = max(memory, launch.MINIMUM_MEMORY_MB)
+        if memory < launch.MINIMUM_MEMORY_MB:
+            memory = launch.DEFAULT_MEMORY_MB
         if not self._claim():
             LOG.warning("play() refused: another job is already running.")
             return {"ok": False, "error": "Something else is still running."}

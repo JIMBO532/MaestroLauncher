@@ -34,10 +34,10 @@ from core.installer import base_game_version, find_java_executable, is_installed
 from core.servers import ServerError, join_options, supports_quick_play
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
 
-DEFAULT_MEMORY_MB = 2048
+DEFAULT_MEMORY_MB = 2048  # What Minecraft's own launcher gives the game.
 
-# Below this the game will not get past the loading screen.
-MINIMUM_MEMORY_MB = 512
+# The least the launcher offers. With half of it the game stops while loading.
+MINIMUM_MEMORY_MB = 1024
 
 # Our own logs, kept away from <dir>/logs/ where the game writes its own.
 LOG_DIRNAME = "launcher_logs"

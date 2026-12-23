@@ -1215,9 +1215,12 @@ def big_scenario(api: Fixture, js, expect) -> None:
 def small_scenario(api: Fixture, js, expect) -> None:
     """A Full HD screen at 200% leaves 960x492: everything still has to be in reach."""
     window = api._window
+    normal = js("devicePixelRatio")
+    screens, scale = placement.screens()
+    widest = int((screens[0][2] - screens[0][0]) / scale) if screens else 1280
     window.resize(960, 492)
     window.show()  # WebView2 does not lay a hidden page out again.
-    expect("small window is zoomed out", "innerWidth >= 1000 && innerHeight >= 590")
+    expect("small window is zoomed out", f"innerWidth >= 1000 && innerHeight >= 590 && devicePixelRatio < {normal} - 0.01")
     js("""window.outside = selector => [...document.querySelectorAll(selector)].filter(node => {
              const box = node.getBoundingClientRect();
              return box.width && (box.left < 0 || box.top < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1);
@@ -1231,8 +1234,10 @@ def small_scenario(api: Fixture, js, expect) -> None:
         expect(f"{toggle} opens in a small window", f"!document.getElementById('{toggle}-panel').hidden")
         expect(f"{toggle} panel is whole", f"!outside('#{toggle}-panel').length && el('{toggle}-panel').clientHeight > 60")
         js(f"document.getElementById('{toggle}-toggle').click()")
+    # Windows makes no window wider than the screen, and GitHub's screen has only 1024 px.
     window.resize(1280, 760)
-    expect("a bigger window is back to normal", "innerWidth > 1200 && innerWidth < 1300")
+    expect(f"a bigger window is back to normal on a screen of {widest} px",
+           f"Math.abs(devicePixelRatio - {normal}) < 0.01 && innerWidth > {min(1280, widest) - 80} && innerWidth < 1300")
     window.hide()
 
 

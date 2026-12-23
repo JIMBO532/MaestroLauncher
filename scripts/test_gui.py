@@ -359,11 +359,12 @@ def test_offline_version_list() -> None:
 
 
 def test_links_are_fixed() -> None:
-    """The two links under Play open one address each, and the page cannot choose another."""
-    print("\nLinks under Play\n")
+    """The page's own links open one address each, and the page cannot choose another."""
+    print("\nLinks to the web\n")
     api = web.Api()
     for method, address in (("open_discord", "https://discord.gg/6XG4ANYKCg"),
-                            ("open_minecraft_news", "https://www.minecraft.net/en-us/article")):
+                            ("open_minecraft_news", "https://www.minecraft.net/en-us/article"),
+                            ("open_bug_report", "https://discord.com/users/1428753747718176941")):
         opened: list[tuple] = []
         patch = _Patcher()
         try:

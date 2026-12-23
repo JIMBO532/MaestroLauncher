@@ -121,9 +121,10 @@ LANGUAGE = language.Language(WEB_ROOT / "i18n")
 
 WINDOW_TITLE = "MaestroLauncher"
 
-# The two links under Play. Only here: the page asks for one by name and never sends an address.
+# Where the page's own links go. Only here: the page asks for one by name and never sends an address.
 DISCORD_URL = "https://discord.gg/6XG4ANYKCg"
 MINECRAFT_NEWS_URL = "https://www.minecraft.net/en-us/article"
+BUG_REPORT_URL = "https://discord.com/users/1428753747718176941"
 
 # Matches --bg in styles.css. Set on the window too so the native frame does not
 # flash white before the first paint.
@@ -3638,6 +3639,10 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
     def open_minecraft_news(self) -> dict:
         """Minecraft's own news and updates, in the browser."""
         return self._open_page(MINECRAFT_NEWS_URL)
+
+    def open_bug_report(self) -> dict:
+        """The developer's Discord profile, to send a message to."""
+        return self._open_page(BUG_REPORT_URL)
 
     @staticmethod
     def _open_page(url: str) -> dict:

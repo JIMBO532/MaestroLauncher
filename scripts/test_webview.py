@@ -84,6 +84,10 @@ class Fixture:
         self._status_links.append("news")
         return {"ok": False, "error": "No browser here."}
 
+    def open_bug_report(self) -> dict:
+        self._status_links.append("bug")
+        return {"ok": True}
+
     def get_launch_settings_bounds(self) -> dict:
         return self._bounds
 
@@ -924,7 +928,9 @@ def language_scenario(api: Fixture, js, expect) -> None:
     for name in ("mods", "servers", "instances", "friends", "settings", "about", "content"):
         js(f"{get}('{name}-toggle').click()")
         expect(f"{name} fits in Greek", f"document.documentElement.scrollWidth <= innerWidth && (p => p && !p.hidden && p.scrollWidth <= p.clientWidth + 1)({get}('{name}-panel'))")
-    js(f"{get}('settings-toggle').click()")
+    js(f"{get}('settings-toggle').click(); document.querySelector('[data-section=support]').click()")
+    bug_button(js, expect, "in Greek")
+    expect("and in Greek words", f"/[α-ω]/.test({get}('report-bug').textContent) && /[α-ω]/.test({get}('report-bug').nextElementSibling.textContent)")
     pick("en")
     expect("and back to English", f"!window.old && {get}('play-button').textContent.toUpperCase().includes('PLAY')")
 
@@ -980,6 +986,26 @@ def links_scenario(api: Fixture, js, expect) -> None:
     if api._status_links != ["discord", "news"]:
         raise AssertionError(f"The links opened {api._status_links}")
     js("__maestro.job.onBusy(true); __maestro.job.onBusy(false)")
+
+
+def bug_button(js, expect, where: str) -> None:
+    """Settings > Support is open: the button looks like its neighbours and its words are in view, in every theme."""
+    js("""window.bugFaults = () => {
+        const id = name => document.getElementById(name), root = document.documentElement, theme = root.dataset.theme, faults = [];
+        const button = id('report-bug'), logs = id('settings-copy-logs'), help = button.nextElementSibling;
+        if (logs.nextElementSibling.nextElementSibling !== button || help.tagName !== 'P' || !help.textContent.includes('Discord')) faults.push('order');
+        for (const option of document.querySelectorAll('[data-theme-option]')) {
+            root.dataset.theme = option.dataset.themeOption;
+            for (const name of ['color', 'backgroundColor', 'fontSize', 'fontWeight', 'padding', 'borderRadius', 'width', 'height'])
+                if (getComputedStyle(button)[name] !== getComputedStyle(logs)[name]) faults.push([root.dataset.theme, name]);
+            const box = button.getBoundingClientRect(), view = button.closest('.settings-panel__scroll').getBoundingClientRect();
+            if (!box.height || box.top < view.top || box.bottom - 12 > view.bottom) faults.push([root.dataset.theme, 'out of view']);
+            for (const node of [button, help]) if (!node.offsetHeight || node.scrollWidth > node.clientWidth) faults.push([root.dataset.theme, 'cut off']);
+        }
+        root.dataset.theme = theme;
+        return faults;
+    }; void 0""")
+    expect(f"Report a bug is in Support {where}", "!bugFaults().length")
 
 
 def memory_scenario(api: Fixture, js, expect) -> None:
@@ -1394,6 +1420,15 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         expect("game settings", "el('ram-slider').offsetWidth && !el('motion-toggle').offsetWidth")
         js("document.querySelector('[data-section=support]').click()")
         expect("support settings", "el('settings-copy-logs').offsetWidth && !el('ram-slider').offsetWidth")
+        bug_button(js, expect, "in English")
+        js("press('report-bug')")
+        end = time.monotonic() + 5
+        while api._status_links[-1] != "bug" and time.monotonic() < end:
+            time.sleep(0.05)
+        if api._status_links != ["discord", "news", "bug"]:
+            raise AssertionError(f"Report a bug opened {api._status_links}")
+        passed.append("Report a bug opens its page")
+        expect("and Settings stays open", "!el('settings-panel').hidden && el('report-bug').offsetWidth")
         js("esc()")
         expect("settings Escape", "el('settings-panel').hidden && document.activeElement.id === 'settings-toggle'")
         js("""__maestro.versions.onLoaded({versions: Array.from({length:200}, (_, i) =>

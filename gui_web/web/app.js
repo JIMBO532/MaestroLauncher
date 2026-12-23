@@ -2549,7 +2549,7 @@
     }
   });
 
-  // -- the two links under Play. Python knows the addresses. --
+  // -- links to the web. Python knows the addresses. --
 
   function sayUnopened(result) {
     if (result && !result.ok) holdStatus(result.error, "error");
@@ -2559,6 +2559,9 @@
   });
   document.getElementById("status-news").addEventListener("click", function () {
     bridge.open_minecraft_news().then(sayUnopened);
+  });
+  document.getElementById("report-bug").addEventListener("click", function () {
+    bridge.open_bug_report().then(sayUnopened);
   });
 
   var manualCheck = false;

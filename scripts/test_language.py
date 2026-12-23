@@ -60,9 +60,9 @@ class Files(unittest.TestCase):
 
     def test_the_reader_finds_what_it_should(self) -> None:
         found, bare = source.script_texts(
-            'say(t("One, \\"two\\"", {a: "Not this one"})); // t("comment")\nx = t(on ? "Yes" : "No"); y = "Left out here"; z = /t\\("no"\\)/;')
+            'say(t("One, \\"two\\"", {a: "Not this one"})); // t("comment")\nx = t(on ? "Yes" : "No"); y = "Left out here"; w = "SHOUTED..."; z = /t\\("no"\\)/;')
         self.assertEqual(found, {'One, "two"', "Yes", "No"})
-        self.assertEqual(bare, ["Not this one", "Left out here"])
+        self.assertEqual(bare, ["Not this one", "Left out here", "SHOUTED..."])
 
 
 class Messages(unittest.TestCase):

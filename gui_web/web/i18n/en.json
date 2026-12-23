@@ -630,6 +630,7 @@
  "Launch cancelled.": "Launch cancelled.",
  "Launcher": "Launcher",
  "Launching needs the app window, not a plain browser preview.": "Launching needs the app window, not a plain browser preview.",
+ "LAUNCHING...": "LAUNCHING...",
  "Leave out {shown}. It can run other code or expose your account.": "Leave out {shown}. It can run other code or expose your account.",
  "Leave out {shown}. The launcher sets this itself; use Memory for the amount of RAM.": "Leave out {shown}. The launcher sets this itself; use Memory for the amount of RAM.",
  "Left {count} newly available mod(s) uninstalled.": "Left {count} newly available mod(s) uninstalled.",

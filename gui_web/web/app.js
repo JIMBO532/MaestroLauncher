@@ -1626,7 +1626,7 @@
     playState = state;
     playButton.dataset.state = state;
     playButton.textContent =
-      state === "launching" ? "LAUNCHING..." : state === "playing" ? t("PLAYING NOW") : t("PLAY");
+      state === "launching" ? t("LAUNCHING...") : state === "playing" ? t("PLAYING NOW") : t("PLAY");
   }
 
   function currentMemoryMb() {

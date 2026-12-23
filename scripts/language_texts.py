@@ -32,7 +32,7 @@ _TOKEN = re.compile(
     r"""|(?P<regex>(?<=[(,=:!&|?{};+\n ])/(?![/*\s])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[gimsuy]*)|(?P<name>[\w$.]+)|(?P<mark>\S)""",
     re.S)
 _ATTRIBUTES = ("aria-label", "title", "placeholder", "alt")
-_SENTENCE = re.compile(r"^[A-Z“(←][a-z’']+(?:$|[ .,:…—-].*)|[a-z]{2,} [a-z]+ [a-z]{2,}|[a-z]{3,}[.:…]? $|^ [a-z]{3,}", re.S)
+_SENTENCE = re.compile(r"^[A-Z“(←][a-z’']+(?:$|[ .,:…—-].*)|[a-z]{2,} [a-z]+ [a-z]{2,}|[a-z]{3,}[.:…]? $|^ [a-z]{3,}|^[A-Z]{3,}(?: [A-Z]{3,}|[.…])", re.S)
 
 
 def _value(literal: str) -> str:

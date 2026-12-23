@@ -630,6 +630,7 @@
  "Launch cancelled.": "Η εκκίνηση ακυρώθηκε.",
  "Launcher": "Launcher",
  "Launching needs the app window, not a plain browser preview.": "Η εκκίνηση θέλει το παράθυρο της εφαρμογής, όχι απλή προεπισκόπηση σε browser.",
+ "LAUNCHING...": "ΞΕΚΙΝΑ...",
  "Leave out {shown}. It can run other code or expose your account.": "Βγάλε το {shown}. Μπορεί να τρέξει άλλον κώδικα ή να εκθέσει τον λογαριασμό σου.",
  "Leave out {shown}. The launcher sets this itself; use Memory for the amount of RAM.": "Βγάλε το {shown}. Το ορίζει ο ίδιος ο launcher· για τη RAM χρησιμοποίησε τη Μνήμη.",
  "Left {count} newly available mod(s) uninstalled.": "Νέα διαθέσιμα mods που έμειναν χωρίς εγκατάσταση: {count}.",

@@ -75,7 +75,9 @@ def _unescape(value: str) -> str:
             return chr(int(match[1], 16))
         return _ESCAPES.get(match[2], match[2])
 
-    return re.sub(r"\\(?:x([0-9a-fA-F]{1,4})|(.))", one, value, flags=re.DOTALL)
+    value = re.sub(r"\\(?:x([0-9a-fA-F]{1,4})|(.))", one, value, flags=re.DOTALL)
+    # Qt writes an emoji as the two halves UTF-16 has for it.
+    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def read_ini(text: str) -> dict[str, str]:
@@ -101,7 +103,7 @@ def read_ini(text: str) -> dict[str, str]:
 def _number(value: object) -> int:
     try:
         return int(value)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -137,7 +139,7 @@ def _read_multimc(folder: Path, launcher: str, pictures: list[Path]) -> Found:
             if part.get("disabled"):
                 continue
             if uid == "net.minecraft":
-                version = number
+                version = str(number)
             elif uid in _LOADERS:
                 loader, pinned = _LOADERS[uid], number or None
             elif uid not in _PLAIN and not part.get("dependencyOnly"):
@@ -191,6 +193,7 @@ def _content(found: Found) -> tuple[list[transfer.File], list[str]]:
 
 
 def _measured(found: Found) -> Found:
+    found = _with(found, memory_mb=profiles._memory(found.memory_mb))
     if found.problem:
         return found
     try:
@@ -329,7 +332,7 @@ def bring(
     """Copy one instance. The original stays as it is, and a copy that stops halfway is removed."""
     if found.problem:
         raise InstanceError(found.problem)
-    if not found.game.is_dir():
+    if not found.folder.is_dir():
         raise InstanceError("Its folder is not there any more. Look for instances again.")
     if _in_use(found):
         raise InstanceError("One of its worlds is open. Close Minecraft first, then try again.")
@@ -354,7 +357,7 @@ def bring(
     except InstanceError:
         pass
     try:
-        if profiles._memory(found.memory_mb):
+        if found.memory_mb:
             profiles.set_memory(data, game, item.version, item.variant, found.memory_mb)
     except InstanceError:
         pass

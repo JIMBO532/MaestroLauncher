@@ -124,11 +124,11 @@ class TransferApi:
             source = self._instance_source(directory, version, variant)
             number = self._next_turn()
             self._checked_mods = None
-            return {"id": number, **self._spawn("maestro-upgrade-check", self._upgrade_check_worker, number, directory, source, target)}
+            return {"id": number, **self._spawn("maestro-upgrade-check", self._upgrade_check_worker, number, directory, source, target, variant)}
 
         return self._answer("upgrade_check", start)
 
-    def _upgrade_check_worker(self, number: int, directory: Path, source: Source, target: str) -> None:
+    def _upgrade_check_worker(self, number: int, directory: Path, source: Source, target: str, variant: str) -> None:
         rows: list[upgrade.Row] = []
 
         def check() -> dict:
@@ -141,7 +141,7 @@ class TransferApi:
             if number != self._transfer_turn:
                 return  # Another check was started since.
             self._checked_mods = (number, directory, source, target, rows) if answer["ok"] else None
-        self._push("upgrade", "onChecked", {**answer, "id": number, "target": target})
+        self._push("upgrade", "onChecked", {**answer, "id": number, "target": target, "version": source.version, "variant": variant})
 
     def upgrade_make(self, number: int, name: str, betas: bool, settings: bool, worlds: bool) -> dict:
         """Make the copy from the check with this number. The outcome arrives as upgrade.onComplete."""

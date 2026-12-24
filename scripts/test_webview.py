@@ -309,6 +309,8 @@ class Fixture:
 
     def settings_look(self, version: str, variant: str, target_version: str, target_variant: str = "") -> dict:
         self._transfers.append(("look", version, target_version, target_variant))
+        if self._hold:
+            self._hold.wait(20)
         return {"ok": True, "items": ["options", "config"], "fits": self._fits_settings}
 
     def settings_copy(self, version: str, variant: str, chosen: dict) -> dict:
@@ -322,8 +324,12 @@ class Fixture:
 
     def upgrade_check(self, version: str, variant: str, target: str) -> dict:
         mods = [("<b>Lamp</b>", "ready", "2"), ("Sodium", "ready", "0.6"), ("Torch", "beta", "2-beta"), ("Rope", "missing", ""), ("Own", "unknown", "")]
-        self._send("upgrade", "onChecked", {"ok": True, "id": 5, "target": target, "mods": [
-            {"name": name, "status": status, "enabled": name != "Torch", "now": "1", "then": then} for name, status, then in mods]})
+        answer = {"ok": True, "id": 5, "target": target, "version": version, "variant": variant, "mods": [
+            {"name": name, "status": status, "enabled": name != "Torch", "now": "1", "then": then} for name, status, then in mods]}
+        if self._hold_check:
+            self._late = answer
+        else:
+            self._send("upgrade", "onChecked", answer)
         return {"ok": True, "id": 5}
 
     def upgrade_make(self, number: int, name: str, betas: bool, settings: bool, worlds: bool) -> dict:
@@ -1534,6 +1540,12 @@ def transfer_scenario(api: Fixture, js, expect) -> None:
     expect("a new instance can take settings", f"{ticked} === '100' && el('settings-warning').hidden")
     js("el('instance-version').dispatchEvent(new Event('change'))")
     expect("another version is looked at again", f"{ticked} === '100' && !el('settings-options').disabled")
+    api._hold = threading.Event()
+    choose("settings-from", "0")
+    expect("not created without the settings that were chosen", "el('instance-save').disabled")
+    api._hold.set()
+    expect("until they were looked at", f"{ticked} === '100' && !el('instance-save').disabled")
+    api._hold = None
     js("el('instance-name').value = 'Sandbox'; press('instance-save')")
     expect("created", "el('instance-settings')")
     sent = calls("create")[-1][1]
@@ -1544,6 +1556,18 @@ def transfer_scenario(api: Fixture, js, expect) -> None:
     expect("an older instance", "Maestro.selection().version === '1.20.1' && el('instance-upgrade')")
     js("press('instance-upgrade')")
     expect("only newer releases", "[...el('upgrade-target').options].map(o => o.value).join() === '1.21.1'")
+    api._hold_check = True
+    js("press('upgrade-check')")
+    until("the check runs", lambda: hasattr(api, "_late"), expect)
+    js("esc(); Maestro.selectInstance({variant: 'instance:' + 'a'.repeat(32), version: '1.21.1'}); press('instances-toggle'); press('instance-new')")
+    js("esc(); Maestro.selectInstance({variant: 'optimized', version: '1.21.1'}); press('instances-toggle')")
+    expect("another instance", "el('instance-upgrade')")
+    js("esc(); Maestro.selectInstance({variant: 'pack:pack-example', version: '1.20.1'}); press('instances-toggle')")
+    expect("the first one again", "Maestro.selection().version === '1.20.1' && el('instance-upgrade')")
+    js("press('instance-upgrade')")
+    api._send("upgrade", "onChecked", {**api._late, "variant": "instance:" + "a" * 32})
+    expect("an answer about another instance is not shown", "!document.querySelector('.t-state') && !el('upgrade-check').disabled")
+    api._hold_check = False
     js("press('upgrade-check')")
     expect("each mod has its answer", "[...document.querySelectorAll('.t-state')].map(s => s.textContent).join() === 'Ready,Ready,Beta only,Not yet,Unknown'"
            " && el('upgrade-summary').textContent.startsWith('2 of 5') && !el('upgrade-results').querySelector('b')")
@@ -1552,6 +1576,17 @@ def transfer_scenario(api: Fixture, js, expect) -> None:
     api._hold = threading.Event()
     js("press('upgrade-make')")
     expect("only Cancel works meanwhile", "el('upgrade-make').disabled && el('upgrade-name').disabled && el('upgrade-cancel').offsetWidth && !el('upgrade-cancel').disabled")
+    js("esc(); press('instances-toggle')")
+    expect("the page was left", "el('instance-upgrade')")
+    js("press('instance-upgrade')")
+    expect("Cancel is still there after coming back", "el('upgrade-cancel')?.offsetWidth && el('upgrade-check').disabled")
+    js("press('upgrade-cancel')")
+    expect("cancelled elsewhere", f"{text}.includes('Nothing was added') && !el('upgrade-check').disabled && !el('upgrade-cancel')")
+    js("press('upgrade-check')")
+    expect("checked again", "el('upgrade-make')")
+    api._hold = threading.Event()
+    js("press('upgrade-make')")
+    expect("it runs again", "el('upgrade-cancel').offsetWidth")
     js("press('upgrade-cancel')")
     expect("cancelled", f"{text}.includes('Nothing was added') && !el('upgrade-make').disabled && !el('upgrade-name').disabled && !el('upgrade-cancel').offsetWidth")
     api._hold = None

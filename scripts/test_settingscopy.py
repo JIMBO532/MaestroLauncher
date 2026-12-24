@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -147,6 +148,22 @@ class Settings(unittest.TestCase):
     def new_with(self, text: str) -> Source:
         put(self.new.folder / "options.txt", text)
         return self.new
+
+    def test_a_read_only_file_changes_nothing(self) -> None:
+        before = self.fill_new()
+        settingscopy.copy(self.old, self.new, ["servers"])
+        between = tree(self.new.folder)
+        os.chmod(self.new.folder / "options.txt", stat.S_IREAD)
+        with self.assertRaises(InstanceError):
+            settingscopy.copy(self.old, self.new, ALL)
+        self.assertEqual(tree(self.new.folder), between)
+        settingscopy.undo(self.new)
+        os.chmod(self.new.folder / "options.txt", stat.S_IWRITE)
+        self.assertEqual(tree(self.new.folder), before)
+
+    def test_an_empty_file_is_nothing_to_copy(self) -> None:
+        put(self.old.folder / "options.txt", "")
+        self.assertEqual(settingscopy.available(self.old), ["servers", "config"])
 
     def test_refusals(self) -> None:
         for items in ((), ("saves",), ("options", "saves")):

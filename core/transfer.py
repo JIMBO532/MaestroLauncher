@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import stat
 import threading
@@ -45,6 +46,14 @@ def compare(one: str, other: str) -> Optional[int]:
     return (a > b) - (a < b)
 
 
+def long(path: Path) -> Path:
+    """The same path without Windows' limit of 260 characters, which most PCs still have. Java writes past it."""
+    text = os.path.abspath(path)
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return Path(text)
+    return Path("\\\\?\\UNC" + text[1:] if text.startswith("\\\\") else "\\\\?\\" + text)
+
+
 def is_link(path: Path) -> bool:
     """A symlink or junction. Not a file OneDrive keeps online: that one can simply be read."""
     info = path.lstat()
@@ -58,7 +67,7 @@ def scan(
 
     ``skip`` gets each path relative to ``root``.
     """
-    files, links = [], []
+    files, links, root = [], [], long(root)
     stack = [root / name for name in names]
     while stack:
         path = stack.pop()
@@ -83,7 +92,7 @@ def copy(
     cancel: Optional[threading.Event] = None,
 ) -> None:
     """Copy into ``folder``. A file that is there already is written over."""
-    files = list(files)
+    files, folder = list(files), long(folder)
     done, total = 0, sum(file.size for file in files)
     for file in files:
         stop_if(cancel)

@@ -248,7 +248,10 @@
       askLoaders(version.value, loader, loaderNote);
       version.addEventListener("change", function () { askLoaders(version.value, loader, loaderNote); });
     }
-    var picker = create ? window.MaestroTransfer.settingsPicker(function () { return { version: version.value }; }, function () {}) : null;
+    var picker = create ? window.MaestroTransfer.settingsPicker(function () { return { version: version.value }; }, function () {
+      // Created before the answer is here, it would be without the settings.
+      confirm.disabled = picker.waiting();
+    }) : null;
     if (create) version.addEventListener("change", picker.refresh);
     var confirm = button("instance-save", {create: t("Create"), duplicate: t("Duplicate"),
                          rename: t("Save name"), export: t("Export locally")}[action], null, true);

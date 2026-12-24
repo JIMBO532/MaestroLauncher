@@ -135,16 +135,26 @@ def _bring_mods(
 def _bring_worlds(source: Source, folder: Path, on_progress: Optional[ProgressCallback], cancel: Optional[threading.Event]) -> int:
     taken: set[str] = set()
     for saves in worldfiles.roots(source).values():
-        names = [name for name in backups.world_names(source.game, saves) if name.casefold() not in taken]
+        names = backups.world_names(source.game, saves)
         if not names:
             continue
+        # Shared worlds and this version's own can have the same name.
+        places = {}
+        for name in names:
+            place, number = name, 2
+            while place.casefold() in taken:
+                place, number = f"{name} ({number})", number + 1
+            taken.add(place.casefold())
+            places[name] = place
         files = backups._scan(source.game, saves, names)
         worldfiles._room_for(folder, sum(file.size for file in files))
-        transfer.copy([transfer.File(file.path, "saves/" + file.name, file.size, file.modified) for file in files],
-                      folder, "Copying the worlds…", on_progress, cancel)
+        moved = []
+        for file in files:
+            world, slash, rest = file.name.partition("/")
+            moved.append(transfer.File(file.path, "saves/" + places[world] + slash + rest, file.size, file.modified))
+        transfer.copy(moved, folder, "Copying the worlds…", on_progress, cancel)
         if files != backups._scan(source.game, saves, names):
             raise InstanceError("The world changed while it was copied. Close Minecraft and try again.")
-        taken |= {name.casefold() for name in names}
     return len(taken)
 
 

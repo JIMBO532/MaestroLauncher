@@ -97,6 +97,17 @@ class Upgrade(unittest.TestCase):
         self.assertEqual((made.instance.directory / "saves/Home/region/r.0.0.mca").read_bytes(), b"land")
         self.assertFalse((made.instance.directory / "options.txt").exists())
 
+    def test_two_worlds_of_one_name_both_come(self) -> None:
+        self.mod("lamp")
+        one, two = self.game / "one" / "saves", self.game / "two" / "saves"
+        for saves, text in ((one, b"1"), (two, b"2")):
+            (saves / "Home").mkdir(parents=True)
+            (saves / "Home" / "level.dat").write_bytes(text)
+        with patch.object(upgrade.worldfiles, "roots", return_value={"shared": one, "own": two}):
+            made = self.make(with_worlds=True)
+        self.assertEqual(made.worlds, 2)
+        self.assertEqual({path.parent.name: path.read_bytes() for path in made.instance.directory.glob("saves/*/level.dat")}, {"Home": b"1", "Home (2)": b"2"})
+
     def test_one_that_would_not_start_stays_out(self) -> None:
         self.mod("good")
         self.mod("lost", jar("lost", "2", depends={"gone": "*"}))

@@ -47,6 +47,7 @@
   function settingsPicker(target, changed) {
     var rows = sources(target());
     var asked = 0;
+    var waiting = false;
     var from = h("select", { class: "x-select", id: "settings-from" }, [h("option", { value: "", text: t("Don't copy settings") })].concat(
       rows.map(function (item, at) { return h("option", { value: String(at), text: item.label }); })));
     var boxes = KINDS.map(function (kind) { return check("settings-" + kind[0], kind[1], false); });
@@ -57,15 +58,21 @@
     function look(keep) {
       var number = ++asked;
       var source = rows[from.value];
+      waiting = !!source;
       what.hidden = true;
       if (!keep) boxes.forEach(function (box) { box.input.checked = false; });
       ui.setMessage(warning, "");
       changed();
       if (!source) return;
       var to = target();
+      function failed(error) {
+        ui.setMessage(warning, error || t("Could not look at these settings. Try again."), "error");
+        changed();
+      }
       ui.api().settings_look(source.version, source.variant, to.version, to.variant || "").then(function (result) {
         if (number !== asked) return;
-        if (!result || !result.ok) return ui.setMessage(warning, (result && result.error) || t("Could not look at these settings. Try again."), "error");
+        waiting = false;
+        if (!result || !result.ok) return failed(result && result.error);
         boxes.forEach(function (box, at) {
           var there = result.items.indexOf(KINDS[at][0]) >= 0;
           box.input.disabled = !there;
@@ -77,11 +84,12 @@
           : result.fits === "newer" ? t("These settings are from a newer Minecraft. {version} may reset some of them.", {version: to.version})
           : result.fits === "unknown" ? t("The launcher can't tell which Minecraft is newer. Some settings may be reset.") : "", "warn");
         changed();
-      });
+      }, function () { if (number === asked) { waiting = false; failed(); } });
     }
     from.addEventListener("change", function () { look(false); });
     return {
       node: h("div", { class: "i-form" }, [field(t("Copy settings from"), from), what, warning]),
+      waiting: function () { return waiting; },
       refresh: function () { if (from.value) look(true); },
       value: function () {
         var source = rows[from.value];
@@ -136,7 +144,7 @@
     var at = known.indexOf(here.version);
     // Without snapshots: no telling which is newer, and few mods are made for them.
     var newer = (at < 0 ? known : known.slice(0, at)).filter(function (version) { return /^\d+(\.\d+)+$/.test(version); });
-    up = { tab: tab, checked: null, working: false };
+    up = { tab: tab, checked: null, checking: false, working: !!(up && up.working) };
     var results = h("div", { class: "i-form", id: "upgrade-results" });
     up.results = results;
     up.target = h("select", { class: "x-select", id: "upgrade-target" }, newer.map(function (version) { return h("option", { value: version, text: version }); }));
@@ -147,10 +155,21 @@
       newer.length ? row([field("Minecraft", up.target), up.look]) : hint(t("This instance already has the newest Minecraft in the list.")),
       newer.length ? hint(t("Only looks. Nothing in {name} is changed.", {name: here.name})) : null
     ]), results);
+    if (!up.working) return;
+    // The copy that was started before this page was left.
+    up.stop = stopButton(up);
+    up.look.disabled = up.target.disabled = true;
+    results.append(row([up.stop]));
+    tab.message(t("Working…"));
+  }
+
+  function stopButton(page) {
+    return button("upgrade-cancel", t("Cancel"), function () { page.stop.disabled = true; ui.api().transfer_cancel(); });
   }
 
   function lookUp() {
     var page = up;
+    page.checking = true;
     page.checked = null;
     page.results.replaceChildren();
     page.look.disabled = page.target.disabled = true;
@@ -161,7 +180,11 @@
   }
 
   function checked(result) {
-    if (!up || !up.tab.isOpen() || (result.target && result.target !== up.target.value)) return;
+    if (!up || !up.checking || !up.tab.isOpen()) return;
+    var here = up.tab.selection;
+    // It may have been asked before another instance was opened.
+    if (result.target && (result.target !== up.target.value || result.version !== here.version || result.variant !== here.variant)) return;
+    up.checking = false;
     up.look.disabled = up.target.disabled = false;
     if (!result.ok) return up.tab.fail(result.error);
     up.tab.message("");
@@ -189,7 +212,7 @@
         if (reply && !reply.ok) made(reply);
       }, function () { made({ ok: false }); });
     }, true);
-    page.stop = button("upgrade-cancel", t("Cancel"), function () { page.stop.disabled = true; ui.api().transfer_cancel(); });
+    page.stop = stopButton(page);
     page.controls = [name, betas.input, settings.input, worlds.input];
     page.can = function () { return !!name.value.trim() && (ready || beta && betas.input.checked); };
     page.controls.forEach(function (control) { control.addEventListener("input", lock); });
@@ -230,6 +253,10 @@
     if (result.entry) m.refreshVersions();
     if (!up) return;
     up.working = false;
+    if (!up.checked) {
+      up.results.replaceChildren();
+      up.look.disabled = up.target.disabled = false;
+    }
     lock();
     if (!up.tab.isOpen()) return;
     if (result.cancelled) return up.tab.message(t("Cancelled. Nothing was added."));
@@ -337,6 +364,7 @@
     var picked = chosen().length;
     if (!list.working) list.go.textContent = picked === 1 ? t("Import 1 instance") : t("Import {count} instances", {count: picked});
     list.go.disabled = busy || !picked;
+    list.go.hidden = list.working;
     list.stop.hidden = !list.working;
     if (!list.working) list.stop.disabled = false;
     list.results.classList.toggle("is-locked", list.working);

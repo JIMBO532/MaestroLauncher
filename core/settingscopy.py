@@ -44,7 +44,7 @@ def available(source: Source, target: Optional[Source] = None) -> list[str]:
         place = _place(source, item)
         if target is not None and place == _place(target, item):
             continue
-        if _config(source) if item == CONFIG else place.is_file():
+        if _config(source) if item == CONFIG else place.is_file() and place.stat().st_size:
             found.append(item)
     return found
 
@@ -93,6 +93,8 @@ def gather(source: Source, items: Sequence[str], folder: Path) -> None:
 def _write(source: Source, item: str, data: Optional[bytes]) -> None:
     """Into the same file, not over it: a new options.txt would end the link between built-in versions."""
     place = _place(source, item)
+    if data is not None and place.is_file() and place.read_bytes() == data:
+        return
     if data is None:
         if not source.shared:
             place.unlink(missing_ok=True)
@@ -132,6 +134,10 @@ def copy(source: Source, target: Source, items: Sequence[str]) -> None:
                     shutil.copyfile(place, before / FILES[item])
             disk.write_json(before / RECORD, {"items": existed})
 
+            for item in wanted:  # A read-only file is better noticed before anything has changed.
+                if item != CONFIG and existed[item]:
+                    open(_place(target, item), "r+b").close()
+
             previous = Path(work) / "previous"
             if kept.exists():
                 disk.rename(kept, previous)
@@ -169,22 +175,32 @@ def can_undo(target: Source) -> bool:
 
 
 def _put_back(target: Source, kept: Path) -> None:
-    """Can be done again after it broke off halfway."""
+    """Can be done again after it broke off halfway. One file that is in use does not keep the others from coming back."""
+    failure = None
     for item, existed in _record(kept).items():
-        old, place = kept / FILES[item], _place(target, item)
-        if item != CONFIG:
-            if not existed or old.is_file():
-                _write(target, item, old.read_bytes() if existed else None)
-            continue
-        if existed and not old.exists():
-            continue  # It was never moved away, or is back already.
-        if place.exists():
-            number = 1
-            while (aside := kept / f"replaced-{number}").exists():
-                number += 1
-            disk.rename(place, aside)
-        if existed:
-            disk.rename(old, place)
+        try:
+            _put_one_back(target, kept, item, existed)
+        except OSError as exc:
+            failure = exc
+    if failure:
+        raise failure
+
+
+def _put_one_back(target: Source, kept: Path, item: str, existed: bool) -> None:
+    old, place = kept / FILES[item], _place(target, item)
+    if item != CONFIG:
+        if not existed or old.is_file():
+            _write(target, item, old.read_bytes() if existed else None)
+        return
+    if existed and not old.exists():
+        return  # It was never moved away, or is back already.
+    if place.exists():
+        number = 1
+        while (aside := kept / f"replaced-{number}").exists():
+            number += 1
+        disk.rename(place, aside)
+    if existed:
+        disk.rename(old, place)
 
 
 def undo(target: Source) -> None:

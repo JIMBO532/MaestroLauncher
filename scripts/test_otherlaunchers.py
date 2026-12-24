@@ -141,6 +141,42 @@ class Launchers(unittest.TestCase):
                     other.bring(self.game, self.data, item)
         self.assertEqual(instances.list_instances(self.game), [])
 
+    def test_odd_values_spoil_nothing(self) -> None:
+        self.curse("fine", {})
+        self.put("cf/Instances/much/minecraftinstance.json", '{"gameVersion":"1.20.1","isMemoryOverride":true,"allocatedMemory":1e999}')
+        self.curse("more", {"isMemoryOverride": True, "allocatedMemory": 10 ** 25})
+        found = other.look(self.root / "cf")
+        self.assertEqual([(item.memory_mb, item.problem) for item in found], [(0, "")] * 3)
+        for version in (1, ["1"], {"a": 1}, None):
+            self.prism(parts=[{"uid": "net.minecraft", "version": version}])
+            item, = other.look(self.root / "Prism")
+            self.assertTrue(item.problem and isinstance(item.version, str))
+
+    def test_an_emoji_in_the_name(self) -> None:
+        self.prism(config='[General]\nConfigVersion=1.3\nname="Fun \\xd83d\\xde00 \\xd83d"\n')
+        found, = other.look(self.root / "Prism")
+        self.assertEqual(found.name, "Fun \U0001f600 \ufffd")
+        self.assertIn("Fun", other.bring(self.game, self.data, found).name)
+
+    def test_one_that_was_never_started(self) -> None:
+        folder = self.prism()
+        (folder / "minecraft").rmdir()
+        found, = other.look(self.root / "Prism")
+        self.assertEqual(other.bring(self.game, self.data, found).version, "1.21.1")
+
+    def test_paths_longer_than_windows_likes(self) -> None:
+        self.prism()
+        self.put("Prism/instances/One/minecraft/config/a.json")
+        found, = other.look(self.root / "Prism")
+        opened, real = [], Path.open
+
+        def spy(path, *args, **kwargs):
+            opened.append(str(path))
+            return real(path, *args, **kwargs)
+        with patch.object(Path, "open", spy):
+            other.bring(self.game, self.data, found)
+        self.assertEqual([path[:4] for path in opened if path.endswith("a.json")], ["\\\\?\\"] * 2)
+
     def test_changes_to_minecraft_are_said(self) -> None:
         self.prism(parts=[{"uid": "net.minecraft", "version": "1.8.9"}, {"uid": "org.multimc.jarmod.x"}, {"uid": "net.minecraftforge", "version": "1", "disabled": True}])
         found, = other.look(self.root / "Prism")

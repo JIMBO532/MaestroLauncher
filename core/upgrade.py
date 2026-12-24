@@ -37,6 +37,7 @@ class Upgraded:
     instance: instances.Instance
     mods: bundles.BundleReport
     worlds: int
+    links: tuple[str, ...] = ()  # packs that are links to another folder; those stay behind
 
 
 def _offered(hashes: Sequence[str], target: str, loader: str, kinds: Sequence[str]) -> dict[str, ModFile]:
@@ -160,6 +161,23 @@ def _bring_worlds(source: Source, folder: Path, on_progress: Optional[ProgressCa
     return len(taken)
 
 
+def _unpacked(source: Source) -> tuple[list[transfer.File], tuple[str, ...]]:
+    """The resource packs and shaders that are folders, also the hidden ones, and the names of linked ones."""
+    files, links = [], []
+    for group in instances.PACK_TYPES:
+        root = source.content(group)
+        for folder in (root, root / instances.DISABLED):
+            if not folder.is_dir() or transfer.is_link(folder):
+                continue
+            names = [item.name for item in folder.iterdir() if item.name != instances.DISABLED
+                     and (transfer.is_link(item) or item.is_dir())]
+            found, linked = transfer.scan(folder, names)
+            place = (Path(group) / folder.relative_to(root)).as_posix()
+            files += [transfer.File(file.path, f"{place}/{file.name}", file.size, file.modified) for file in found]
+            links += linked
+    return files, tuple(links)
+
+
 def make(
     source: Source, rows: Sequence[Row], target: str, name: str, *, betas: bool = False, settings: bool = True,
     with_worlds: bool = False, on_progress: Optional[ProgressCallback] = None, cancel: Optional[threading.Event] = None,
@@ -171,7 +189,7 @@ def make(
     chosen = [row for row in rows if row.file and (row.status == READY or betas and row.status == BETA)]
     if not chosen:
         raise InstanceError("None of these mods is ready for that version yet.")
-    outcome: list = [None, 0]
+    outcome: list = [None, 0, ()]
 
     def fill(folder: Path) -> None:
         outcome[0] = _bring_mods(chosen, target, source.loader, folder, on_progress, cancel)
@@ -179,6 +197,9 @@ def make(
             raise InstanceError("None of these mods can run together on that version yet. Try again in a few weeks.")
         packs = [transfer.File(path, relative, path.stat().st_size, 0) for path, relative in source.files()
                  if not relative.startswith("mods/")]
+        unpacked, outcome[2] = _unpacked(source)
+        packs += unpacked
+        worldfiles._room_for(folder, sum(file.size for file in packs))
         transfer.copy(packs, folder, "Copying resource packs and shaders…", on_progress, cancel)
         if settings and (there := settingscopy.available(source)):
             settingscopy.gather(source, there, folder)
@@ -192,4 +213,4 @@ def make(
         raise transfer.TransferCancelled("Cancelled. Nothing was changed.") from exc
     except (ModError, modmanager.ModManagerError) as exc:
         raise InstanceError(str(exc)) from exc
-    return Upgraded(item, outcome[0], outcome[1])
+    return Upgraded(item, outcome[0], outcome[1], outcome[2])

@@ -148,6 +148,34 @@ def test_friendship() -> None:
     check("strangers cannot be blocked by id", "no longer" in refusal(lambda: eve.do("block", id=bob.id)))
 
 
+def test_two_at_once() -> None:
+    print("\nBlocking, taking back and accepting at the same moment\n")
+
+    def rows(a: Player, b: Player) -> set:
+        return {(row["owner"] == a.id, row["state"]) for row in control("dump")[2] if {row["owner"], row["other"]} == {a.id, b.id}}
+
+    gone = "DELETE FROM friendships WHERE owner = ? AND other = ?"
+    block = "INSERT INTO friendships (owner, other, state, created_at) VALUES (?, ?, 'blocked', 1)"
+    for how in ("accept", "ask back"):
+        amy, bob = Player("Amy"), Player("Bob")
+        amy.do("request", code=bob.code)
+        control("meanwhile", steps=[{"sql": gone, "values": [amy.id, bob.id]}, {"sql": block, "values": [amy.id, bob.id]}])
+        said = refusal(lambda: bob.do("respond", id=amy.id, accept=True) if how == "accept" else bob.do("request", code=amy.code))
+        check(f"{how}: nobody becomes a friend of someone who just blocked them", (False, "accepted") not in rows(amy, bob)
+              and (True, "blocked") in rows(amy, bob) and not amy.sees(bob) and not bob.sees(amy), repr(rows(amy, bob)))
+        check(f"{how}: the answer tells the truth, but not of the block", bool(said) == (how == "accept") and "lock" not in said, said)
+    amy, bob = Player("Amy"), Player("Bob")
+    amy.do("request", code=bob.code)
+    control("meanwhile", steps=[{"sql": gone, "values": [amy.id, bob.id]}])
+    said = refusal(lambda: bob.do("respond", id=amy.id, accept=True))
+    check("a request taken back can't be accepted any more", bool(said) and rows(amy, bob) == set(), f"{said} {rows(amy, bob)}")
+    amy.do("request", code=bob.code)
+    accepted = "UPDATE friendships SET state = 'accepted' WHERE owner = ? AND other = ?"
+    both = "INSERT INTO friendships (owner, other, state, created_at) VALUES (?, ?, 'accepted', 1)"
+    control("meanwhile", steps=[{"sql": accepted, "values": [amy.id, bob.id]}, {"sql": both, "values": [bob.id, amy.id]}])
+    check("accepting twice at once is fine", not refusal(lambda: bob.do("respond", id=amy.id, accept=True)) and bool(amy.sees(bob)))
+
+
 def test_presence() -> None:
     print("\nPresence\n")
     control("advance", seconds=61)
@@ -436,6 +464,7 @@ def main() -> int:
         URL = f"http://127.0.0.1:{int(process.stdout.readline())}"
         test_identity()
         test_friendship()
+        test_two_at_once()
         test_presence()
         test_invites()
         test_mod_lists()

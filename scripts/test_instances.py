@@ -465,7 +465,9 @@ class Preferences(Fixture):
         self.assertEqual(prefs()["window"], "")
         fine = "-XX:+UseG1GC -Xms512M -Dfabric.log.level=debug --add-opens=java.base/java.lang=ALL-UNNAMED"
         with patch.object(installer, "find_java_executable", return_value=None):
-            self.assertTrue(api.set_instance_java_options(*key, f"  {fine}  ", 2048)["ok"], "nothing to try them with yet")
+            self.assertEqual(api.set_instance_java_options(*key, f"  {fine}  ", 2048), {"ok": True, "untried": True}, "nothing to try them with yet")
+            self.assertEqual(api.set_instance_java_options(*key, "", 2048), {"ok": True})
+            api.set_instance_java_options(*key, fine, 2048)
             self.assertEqual(prefs()["javaOptions"], fine)
             for bad in ("-Xmx4G", "-XX:MaxHeapSize=4g", "-XX:OnError=calc", "-XX:OnOutOfMemoryError=calc", "-javaagent:x.jar", "-agentlib:jdwp",
                         "-Xbootclasspath/a:x.jar", "-XX:VMOptionsFile=x", "-Dminecraft.api.session.host=http://evil", "-Dcom.sun.management.jmxremote",

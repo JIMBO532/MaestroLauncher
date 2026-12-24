@@ -83,9 +83,10 @@
     live.hidden = true;
     body.replaceChildren();
     newsSection(t("In this build"), [
-      t("Create separate Vanilla or Fabric instances, then choose memory and Java for each one."),
-      t("Back up worlds before an upgrade and export mods and packs for private use."),
-      t("Choose a background theme, dim the image or reduce motion in Settings.")
+      t("Many bugs are fixed. Worlds, mods, settings and logins are safer when something goes wrong halfway."),
+      t("Instances > Newer Minecraft… shows which of your mods are ready, and makes a copy with them."),
+      t("Instances > Copy settings… brings keybinds, servers and mod settings from another instance."),
+      t("New instance > Import from another launcher… copies from Prism Launcher, MultiMC and CurseForge.")
     ]);
     var result = m.lastCheck();
     if (checking) return;

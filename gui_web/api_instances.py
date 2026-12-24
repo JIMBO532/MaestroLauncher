@@ -444,7 +444,7 @@ class InstanceApi:
         return self._instance_edit(version, variant, "window", name=opens)
 
     def set_instance_java_options(self, version: str, variant: str, options: str, memory_mb: int) -> dict:
-        """Saved only if Java starts with them. ``memory_mb`` is the page's own slider."""
+        """Saved only if Java starts with them; ``untried`` when there is no Java to ask yet. ``memory_mb`` is the page's own slider."""
         return self._instance_edit(version, variant, "javaOptions", name=options, memory=memory_mb)
 
     def choose_instance_java(self, version: str, variant: str, reset: bool = False) -> dict:
@@ -479,9 +479,12 @@ class InstanceApi:
                 amount = prefs["memoryMb"] or memory
                 if type(amount) is not int or not launch.MINIMUM_MEMORY_MB <= amount <= profiles.MAX_MEMORY_MB:
                     amount = launch.DEFAULT_MEMORY_MB
-                if options and java and Path(java).is_file():
+                there = bool(java) and Path(java).is_file()
+                if options and there:
                     gameoptions.try_java_options(java, options, amount)
                 profiles.set_java_options(self._x_data_dir(), game, version, variant, name)
+                if options and not there:
+                    return {"ok": True, "untried": True}
             elif kind == "java":
                 selected: Optional[str] = None
                 if reset is not True:

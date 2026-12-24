@@ -470,7 +470,7 @@
     try {
       var result = await operation();
       if (token !== serial || panel.hidden) return;
-      if (result && result.ok) return load(status);
+      if (result && result.ok) return load(result.untried ? t("Saved, but not tried yet: Java is downloaded the first time you play this version. If the game doesn't start then, remove these options.") : status);
       if (!typed) render();
       if (!result || !result.cancelled) fail(result && result.error);
     } catch (e) {

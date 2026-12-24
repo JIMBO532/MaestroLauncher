@@ -144,6 +144,9 @@ MOD_LOADER = "fabric"
 
 # What the version selector offers per Minecraft version: plain Fabric,
 # Fabric plus the optimization pack, and the unmodded game.
+# Beside the settings: which process is the game, for a launcher that is closed and opened again.
+RUNNING_FILE = "running-game.json"
+
 VARIANTS = ("fabric", "optimized", "vanilla")
 VARIANT_LABELS = {"fabric": "Fabric", "optimized": "Fabric · Optimized", "vanilla": "Vanilla"}
 
@@ -162,6 +165,15 @@ def data_dir() -> Path:
     directory = base / "MaestroLauncher"
     directory.mkdir(parents=True, exist_ok=True)
     return directory
+
+
+def _earlier_game() -> Optional[launch.EarlierGame]:
+    """The game that is still open from before the launcher was closed."""
+    try:
+        return launch.earlier_game(data_dir() / RUNNING_FILE)
+    except Exception:  # noqa: BLE001 -- must never keep the launcher from opening
+        LOG.warning("Could not check for a game that is still open.", exc_info=True)
+        return None
 
 
 def custom_background_path() -> Path:
@@ -859,6 +871,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         # cleared when it exits. Repair (and the mod manager) refuse to touch
         # an instance while its game is open.
         self._running_instance: Optional[Path] = None
+        # The same for a game that was still open when this launcher started.
+        self._earlier: Optional[launch.EarlierGame] = _earlier_game()
         # What the last launch used, for "Copy logs for help" on its crash.
         self._last_launch: Optional[dict] = None
         # The crash report of the last game that died, for "Open crash report".
@@ -1754,7 +1768,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             self._release()
             return {
                 "ok": False,
-                "error": "Minecraft is already running. Close it before starting it again.",
+                "error": "Minecraft is already running. Close it before starting it again." if self._game else
+                         "Minecraft is still open from before. Close it first. If you can't see it, end Java in Windows' Task Manager.",
             }
         # Checked again now the flag is held: a folder change that landed
         # between the check above and the claim signed the old login out,
@@ -1826,20 +1841,27 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         return minecraft
 
     def _game_running(self) -> bool:
-        game = self._game
+        game = self._game or self._earlier
         if game is None:
             return False
         try:
-            return game.is_running()
+            running = game.is_running()
+            if not running and game is self._earlier:
+                self._earlier = None
+            return running
         except Exception:
             # A failed poll is not proof of exit. Protect the game until
             # the watcher or a later poll can confirm that it has closed.
             LOG.warning("Could not check the Minecraft process", exc_info=True)
             return True
 
+    def _open_instance(self) -> Optional[Path]:
+        earlier = self._earlier
+        return self._running_instance or (earlier.instance if earlier and self._game is None else None)
+
     def _instance_running(self, path: Path) -> bool:
         """Vanilla and Fabric can name the same instance, including through a junction."""
-        running = self._running_instance
+        running = self._open_instance()
         return (running is None or _same_path(running, path)) and self._game_running()
 
     def _require_idle(self, instance: Path) -> None:
@@ -1850,7 +1872,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
 
     def _shared_data_running(self, directory: Path) -> bool:
         """A different built-in version can still be using the same packs or saves."""
-        running = self._running_instance
+        running = self._open_instance()
         if running is None:
             return self._game_running()
         return (not running.name.startswith((instances.FOLDER_PREFIX, mrpack.PACK_DIR_PREFIX))
@@ -2080,6 +2102,10 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         with self._busy_lock:
             self._game = game
             self._running_instance = game_directory
+        try:
+            launch.remember_game(data_dir() / RUNNING_FILE, game, game_directory)
+        except Exception:  # noqa: BLE001 -- only a launcher that is closed and opened again misses it
+            LOG.warning("Could not note which game is running.", exc_info=True)
         self._crash_report = None
         self._last_launch = {
             "directory": directory,

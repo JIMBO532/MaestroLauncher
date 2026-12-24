@@ -272,6 +272,28 @@ class Settings(unittest.TestCase):
         settingscopy.undo(one)
         self.assertFalse((one.folder / "servers.dat").exists())
 
+    def test_only_the_last_copy_into_shared_options_is_undone(self) -> None:
+        one, two = self.built_in("1.21.1"), self.built_in("1.20.1")
+        shared = put(installer.shared_data_directory(self.game) / "options.txt", "first")
+        put(one.folder / "servers.dat", "servers of one")
+        settingscopy.copy(self.old, one, ["options", "servers"])
+        put(self.new.folder / "options.txt", "newer copy")
+        settingscopy.copy(self.new, two, ["options"])
+        settingscopy.undo(one)
+        self.assertEqual(shared.read_text(), "newer copy", "a copy made later through another version stays")
+        self.assertEqual((one.folder / "servers.dat").read_text(), "servers of one")
+        settingscopy.undo(two)
+        self.assertEqual(shared.read_text(), "version:3955\nkey_jump:space\n")
+        settingscopy.copy(self.new, one, ["options"])
+        settingscopy.copy(self.old, two, ["options"])
+        self.assertEqual((settingscopy.can_undo(one), settingscopy.can_undo(two)), (False, True))
+        settingscopy.copy(self.new, one, ["options"])
+        put(self.new.folder / "servers.dat", "s")
+        settingscopy.copy(self.new, two, ["servers"])
+        self.assertTrue(settingscopy.can_undo(one), "servers are not shared")
+        settingscopy.copy(self.old, self.new, ["options"])
+        self.assertTrue(settingscopy.can_undo(one), "an instance has its own options")
+
     def test_shared_options_are_as_new_as_the_game_that_wrote_them(self) -> None:
         one = self.built_in("1.20.1")
         put(installer.shared_data_directory(self.game) / "options.txt", "version:4189\n")

@@ -338,7 +338,7 @@ class Fixture:
             self._hold.wait(20)
             return self._send("upgrade", "onComplete", {"ok": False, "cancelled": True})
         return self._send("upgrade", "onComplete", {
-            "ok": True, "name": name, "installed": 2, "needed": ["Fabric API"], "worlds": 1, "skipped": [{"name": "Rope", "why": "It needs <i>Gone</i>."}],
+            "ok": True, "name": name, "installed": 2, "needed": ["Fabric API"], "worlds": 1, "skipped": [{"name": "Rope", "why": "It needs <i>Gone</i>."}], "links": ["Far away"],
             "entry": {"version": "1.21.1", "variant": "optimized"}})
 
     def transfer_cancel(self) -> dict:
@@ -648,7 +648,7 @@ class Fixture:
         if options.startswith("-Xmx"):
             return {"ok": False, "error": "Leave out -Xmx."}
         self._java_options = options
-        return self._fixed("options") if self._crashing else {"ok": True}
+        return self._fixed("options") if self._crashing else {"ok": True, **({"untried": True} if "Untried" in options else {})}
 
     def friends_send_mods(self, uuid: str, friend_id: str, version: str, variant: str) -> dict:
         return {**self._friends_change("mods", uuid, friend_id, version, variant), "message": "3 mods"}
@@ -1592,7 +1592,7 @@ def transfer_scenario(api: Fixture, js, expect) -> None:
     expect("cancelled", f"{text}.includes('Nothing was added') && !el('upgrade-make').disabled && !el('upgrade-name').disabled && !el('upgrade-cancel').offsetWidth")
     api._hold = None
     js("el('upgrade-worlds').click(); el('upgrade-name').value = 'Next'; press('upgrade-make')")
-    expect("what came along is said", "(s => s.includes('2 mods came along') && s.includes('Fabric API') && s.includes('1 world was copied') && s.includes('Rope: It needs <i>Gone</i>.'))"
+    expect("what came along is said", "(s => s.includes('2 mods came along') && s.includes('Fabric API') && s.includes('1 world was copied') && s.includes('not copied: Far away.') && s.includes('Rope: It needs <i>Gone</i>.'))"
            "(el('transfer-report').innerText) && !el('transfer-report').querySelector('i') && el('upgrade-select').offsetWidth")
     if calls("make")[-1] != ("make", 5, "Next", False, True, True):
         raise AssertionError(f"Wrong copy: {calls('make')}")
@@ -2219,6 +2219,8 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         expect("another size is saved", "el('instance-window')?.value === '1000x700' && !el('instance-window-width')?.offsetWidth")
         js("el('instance-java-options').value='-Xmx9G'; press('instance-java-options-save')")
         expect("a refused Java option says why", "el('instances-panel').innerText.includes('Leave out -Xmx.')")
+        js("el('instance-java-options').value='-Da=Untried'; press('instance-java-options-save')")
+        expect("options nobody could try yet are not called fine", "(s => s.includes('not tried yet') && !s.includes('Java options saved'))(el('instances-panel').innerText)")
         js("el('instance-java-options').value='-XX:+UseG1GC'; press('instance-java-options-save')")
         expect("Java options are saved", "el('instances-panel').innerText.includes('Java options saved') && el('instance-java-options')?.value === '-XX:+UseG1GC'")
         js("el('instance-memory').value='4096'; el('instance-memory').dispatchEvent(new Event('change'))")
@@ -2282,7 +2284,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         js("press('about-toggle'); press('about-check-update')")
         expect("failed check is honest", "el('about-check-update').textContent.includes('failed')")
         js("press('about-notes')")
-        expect("offline notes", "el('activity-panel').innerText.includes('In this build')")
+        expect("offline notes", "el('activity-panel').innerText.includes('In this build') && el('activity-panel').innerText.includes('Newer Minecraft…')")
         js("press('activity-history'); __maestro.job.onProgress({status:'Download',current:1024,total:0,unit:'bytes',percent:0})")
         expect("unknown size", "!el('job').hasAttribute('aria-valuenow') && el('job-status').innerText.includes('KiB')")
         js("__maestro.job.onProgress({status:'Download',current:1024,total:2048,unit:'bytes',percent:50})")

@@ -29,8 +29,17 @@ class Statement {
     return this.all();
   }
 }
+// What another player does just before the next statement that starts with "INSERT INTO friendships".
+let meanwhile = null;
 const DB = {
-  prepare: (sql) => new Statement(sql),
+  prepare(sql) {
+    if (meanwhile && sql.startsWith("INSERT INTO friendships")) {
+      const first = meanwhile;
+      meanwhile = null;
+      for (const step of first) sqlite.prepare(step.sql).run(...step.values);
+    }
+    return new Statement(sql);
+  },
   async batch(statements) {
     sqlite.exec("BEGIN");
     try {
@@ -51,6 +60,7 @@ const control = {
   dump: () => ["identities", "presence", "friendships", "invites", "modlists"].map((table) => sqlite.prepare(`SELECT * FROM ${table}`).all()),
   writes: () => sqlite.prepare("SELECT total_changes() AS n").get().n,
   break: (data) => (broken = data.on),
+  meanwhile: (data) => ((meanwhile = data.steps), null),
 };
 
 createServer(async (incoming, outgoing) => {

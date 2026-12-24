@@ -246,7 +246,7 @@ const actions = {
     if (mine === "blocked") throw new Refusal(409, "blocked");
     if (mine === "pending") return {};
     // They already asked us: both sides said yes.
-    if ((await state(db, other, me)) === "pending") return accept(db, me, other, now);
+    if ((await state(db, other, me)) === "pending" && (await accept(db, me, other, now))) return {};
     if ((await count(db, "owner", me, "pending")) >= MAX_SENT) throw new Refusal(409, "too_many_requests");
     if ((await count(db, "other", other, "pending")) >= MAX_INBOX) throw new Refusal(409, "inbox_full");
     // If they blocked us this waits forever, unseen, rather than revealing the block.
@@ -262,7 +262,10 @@ const actions = {
     if ((await state(db, other, me)) !== "pending" || (await state(db, me, other)) === "blocked") {
       throw new Refusal(404, "gone");
     }
-    if (body.accept === true) return accept(db, me, other, now);
+    if (body.accept === true) {
+      if (!(await accept(db, me, other, now))) throw new Refusal(404, "gone");
+      return {};
+    }
     await db.prepare("DELETE FROM friendships WHERE owner = ? AND other = ? AND state = 'pending'").bind(other, me).run();
     return {};
   },
@@ -373,15 +376,21 @@ async function count(db, column, id, wanted) {
   return row.n;
 }
 
+// Both rows or neither, and only while the request is still there: the other player can block or
+// take it back between our look and this. False when they did.
 async function accept(db, me, other, now) {
   for (const id of [me, other]) {
     if ((await count(db, "owner", id, "accepted")) >= MAX_FRIENDS) throw new Refusal(409, "too_many_friends");
   }
   const both =
-    "INSERT INTO friendships (owner, other, state, created_at) VALUES (?1, ?2, 'accepted', ?3), (?2, ?1, 'accepted', ?3) " +
+    "INSERT INTO friendships (owner, other, state, created_at) " +
+    "SELECT a, b, 'accepted', ?3 FROM (SELECT ?1 AS a, ?2 AS b UNION ALL SELECT ?2, ?1) " +
+    "WHERE EXISTS (SELECT 1 FROM friendships WHERE owner = ?2 AND other = ?1 AND state = 'pending') " +
+    "AND NOT EXISTS (SELECT 1 FROM friendships WHERE owner = ?1 AND other = ?2 AND state = 'blocked') " +
     "ON CONFLICT (owner, other) DO UPDATE SET state = 'accepted' WHERE state = 'pending'";
   await db.prepare(both).bind(me, other, now).run();
-  return {};
+  // Two clicks at once: the second changes nothing, and they are friends all the same.
+  return (await state(db, me, other)) === "accepted";
 }
 
 function unlink(db, me, other) {

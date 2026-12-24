@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
-from core import badmod, disk, instances, loaders, modmanager  # noqa: E402
+from core import badmod, disk, installer, instances, launch, loaders, modmanager  # noqa: E402
 from gui_web.language import Language  # noqa: E402
 from fake_modrinth import FakeModrinth, jar  # noqa: E402
 
@@ -96,6 +96,38 @@ class Bridge(unittest.TestCase):
         self.api.instance_action("create", NEW, "", "Second", "fabric", self.chosen("options"))
         self.assertIn("Close Minecraft", self.pushed("onComplete")["error"])
         self.assertEqual(len(instances.list_instances(self.game)), 1)
+
+    def test_a_launcher_opened_again_knows_the_game_is_still_open(self) -> None:
+        self.api._restoring = False
+        self.api._signed_in = lambda: True
+        note = self.web.data_dir() / "running-game.json"
+        for shared in (False, True):
+            folder = installer.variant_instance(OLD, "vanilla", self.game) if shared else self.item.directory
+            folder.mkdir(parents=True, exist_ok=True)
+            game = launch._spawn([sys.executable, "-c", "import time; time.sleep(60)"], folder, self.root / "game.log", token="s3cret")
+            try:
+                launch.remember_game(note, game, folder)
+                self.assertNotIn(sys.executable, note.read_text("utf-8"), "never the command: it holds the login")
+                again = self.web.Api()
+                again._directory, again._push = self.game, Mock()
+                self.assertTrue(again._game_running())
+                self.assertEqual((again._instance_running(self.item.directory), again._shared_data_running(self.game)), (not shared, shared))
+                if not shared:
+                    self.assertTrue(again.get_instance_info(*self.at)["running"])
+                    self.assertIn("Close Minecraft", again.settings_copy(NEW, "vanilla", self.chosen("options"))["error"])
+                again._account, again._signed_in, again._restoring = Mock(), lambda: True, False
+                self.assertIn("still open from before", again.play(*self.at, 2048)["error"])
+            finally:
+                game.terminate()
+            self.assertFalse(again._game_running())
+            self.assertFalse(again._instance_running(folder))
+            self.assertFalse(self.web.Api()._game_running())
+        # Another program has that number now.
+        note.write_text(json.dumps({"pid": os.getpid(), "started": 1, "instance": str(self.game)}))
+        self.assertFalse(self.web.Api()._game_running())
+        for damaged in ("", "[]", "{}", '{"pid": "x", "started": null, "instance": 5}', '{"pid": -1, "started": 1, "instance": "x"}'):
+            note.write_text(damaged)
+            self.assertFalse(self.web.Api()._game_running(), damaged)
 
     def test_an_upgraded_copy(self) -> None:
         api = self.enterContext(FakeModrinth())

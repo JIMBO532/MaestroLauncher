@@ -269,7 +269,8 @@
     up.results.replaceChildren(report([
       result.installed === 1 ? t("1 mod came along.") : t("{count} mods came along.", {count: result.installed}),
       result.needed.length ? t("They need these, so they were added too: {names}.", {names: result.needed.join(", ")}) : "",
-      result.worlds ? (result.worlds === 1 ? t("1 world was copied.") : t("{count} worlds were copied.", {count: result.worlds})) : ""
+      result.worlds ? (result.worlds === 1 ? t("1 world was copied.") : t("{count} worlds were copied.", {count: result.worlds})) : "",
+      result.links && result.links.length ? t("These packs are links to another folder, so they were not copied: {names}.", {names: result.links.join(", ")}) : ""
     ], result.skipped, t("Left out, because the game would not start with them:")), row([select]));
     select.focus();
   }

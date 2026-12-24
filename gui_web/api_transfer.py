@@ -171,7 +171,7 @@ class TransferApi:
                 raise InstanceError(str(exc)) from exc
             return {
                 "entry": done.instance.entry(), "name": done.instance.name, "installed": len(done.mods.installed),
-                "needed": list(done.mods.needed), "worlds": done.worlds,
+                "needed": list(done.mods.needed), "worlds": done.worlds, "links": list(done.links),
                 "skipped": [{"name": mod.title, "why": mod.reason} for mod in done.mods.skipped],
             }
 

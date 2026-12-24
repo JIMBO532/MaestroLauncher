@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -97,6 +97,27 @@ class Upgrade(unittest.TestCase):
         self.assertEqual((made.instance.version, made.instance.loader, made.instance.pinned), (NEW, "fabric", None))
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         self.assertEqual([path.name for path in new.iterdir() if path.name.startswith(".")], [])
+
+    def test_packs_that_are_folders_come_along(self) -> None:
+        self.mod("lamp")
+        self.put("resourcepacks/Open/pack.mcmeta", b"{}")
+        self.put("resourcepacks/Open/assets/a.png", b"png")
+        self.put("resourcepacks/.maestro-disabled/Hidden/pack.mcmeta", b"{}")
+        self.put("shaderpacks/Glow/shaders/final.fsh", b"glow")
+        self.put("shaderpacks/Zipped.zip", b"zip")
+        elsewhere = self.game / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "pack.mcmeta").write_bytes(b"linked")
+        upgrade.instances.installer._make_directory_link(self.folder / "resourcepacks" / "Linked", elsewhere)
+        made = self.make()
+        new = made.instance.directory
+        found = {path.relative_to(new).as_posix() for group in ("resourcepacks", "shaderpacks") for path in (new / group).rglob("*") if path.is_file()}
+        self.assertEqual(found, {"resourcepacks/Open/pack.mcmeta", "resourcepacks/Open/assets/a.png", "shaderpacks/Zipped.zip",
+                                 "resourcepacks/.maestro-disabled/Hidden/pack.mcmeta", "shaderpacks/Glow/shaders/final.fsh"})
+        self.assertEqual(made.links, ("Linked",))
+        self.assertEqual((elsewhere / "pack.mcmeta").read_bytes(), b"linked")
+        with patch.object(upgrade.worldfiles.shutil, "disk_usage", return_value=Mock(free=0)), self.assertRaisesRegex(InstanceError, "free space"):
+            upgrade.make(self.source, upgrade.check(self.source, NEW), NEW, "Full")
 
     def test_betas_and_worlds_only_when_asked(self) -> None:
         self.mod("torch", kind="beta")

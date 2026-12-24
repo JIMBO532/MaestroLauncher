@@ -17,6 +17,8 @@ The flags for that come from :func:`core.servers.join_options` and are handed to
 
 from __future__ import annotations
 
+import ctypes
+import json
 import os
 import re
 import subprocess
@@ -29,7 +31,7 @@ from typing import IO, Optional, Sequence
 
 import minecraft_launcher_lib as mll
 
-from core import __version__
+from core import __version__, disk
 from core.installer import base_game_version, find_java_executable, is_installed
 from core.servers import ServerError, join_options, supports_quick_play
 from core.winpath import JavaPathError, is_java_encodable, java_safe_path, java_temp_directory
@@ -108,6 +110,70 @@ class RunningGame:
     def _close_log(self) -> None:
         if self._log_handle is not None and not self._log_handle.closed:
             self._log_handle.close()
+
+
+# -- a game that is still open when the launcher starts again ----------------
+
+
+def _started(handle: int) -> Optional[int]:
+    """When the process behind ``handle`` started, in Windows' own count. None if it is over."""
+    from ctypes import wintypes
+
+    get_times = ctypes.WinDLL("kernel32", use_last_error=True).GetProcessTimes
+    get_times.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    started, ended, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    if not get_times(handle, *map(ctypes.byref, (started, ended, kernel, user))):
+        return None
+    if ended.dwHighDateTime or ended.dwLowDateTime:
+        return None  # Over, but somebody still holds on to it.
+    return started.dwHighDateTime << 32 | started.dwLowDateTime
+
+
+def _pid_started(pid: int) -> Optional[int]:
+    if os.name != "nt" or type(pid) is not int or not 0 < pid < 2**32:
+        return None
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        return _started(handle)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+@dataclass(frozen=True)
+class EarlierGame:
+    """A game that a launcher which is closed now has started."""
+
+    pid: int
+    started: int  # Windows gives a pid to another program later, but never with the same start
+    instance: Path
+
+    def is_running(self) -> bool:
+        return _pid_started(self.pid) == self.started
+
+
+def remember_game(note: Path, game: RunningGame, instance: Path) -> None:
+    """Write down which process plays ``instance``. Never the command: it holds the login."""
+    started = _started(int(game.process._handle)) if os.name == "nt" else None
+    if started is not None:
+        disk.write_json(note, {"pid": game.pid, "started": started, "instance": str(instance)})
+
+
+def earlier_game(note: Path) -> Optional[EarlierGame]:
+    """The game in ``note``, if it is still open."""
+    try:
+        data = json.loads(note.read_text(encoding="utf-8"))
+        game = EarlierGame(data["pid"], data["started"], Path(data["instance"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return game if type(game.started) is int and game.is_running() else None
 
 
 CRASH_REPORTS_DIRNAME = "crash-reports"

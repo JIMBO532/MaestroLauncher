@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Sequence
 
-from core import backups, disk, installer, mods, transfer, worlds
+from core import backups, disk, installer, instances, mods, mrpack, transfer, worlds
 from core.instances import InstanceError, Source, checked_path
 
 OPTIONS, SERVERS, CONFIG = "options", "servers", "config"
@@ -160,8 +160,32 @@ def copy(source: Source, target: Source, items: Sequence[str]) -> None:
                 if previous.exists():
                     disk.rename(previous, kept)
                 raise
+        if OPTIONS in wanted:
+            _forget_shared_options(target)
     except OSError as exc:
         raise InstanceError(f"Could not copy the settings. {disk.explain(exc)}") from exc
+
+
+def _forget_shared_options(target: Source) -> None:
+    """The built-in versions share one options.txt, so only its last copy can be undone.
+
+    An older copy, made through another version, would take this one away with it.
+    """
+    shared = installer.shared_data_directory(target.game) / FILES[OPTIONS]
+    if not target.shared or _place(target, OPTIONS) != shared:
+        return
+    for folder in target.folder.parent.iterdir():
+        if folder == target.folder or folder.name.startswith((instances.FOLDER_PREFIX, mrpack.PACK_DIR_PREFIX)):
+            continue
+        try:
+            note = checked_path(target.game, folder / UNDO) / RECORD
+            if (record := _record(note.parent)) and record[0].pop(OPTIONS, None) is not None:
+                if record[0]:
+                    disk.write_json(note, {"items": record[0], "done": record[1]})
+                else:
+                    note.unlink()
+        except (OSError, InstanceError):
+            continue  # The copy itself is fine.
 
 
 def _record(kept: Path) -> Optional[tuple[dict[str, bool], bool]]:

@@ -389,36 +389,40 @@ class ExtraApi:
     def mods_check_updates(self, version: str, variant: str, prerelease: bool = False) -> dict:
         """``prerelease`` is the panel's "Include beta versions" switch."""
         key = f"{version}|{variant}"
+        directory, folder = self._folder_snapshot()
         try:
-            target = self._x_resolve_instance(version, variant, self._x_game_dir())
+            target = self._x_resolve_instance(version, variant, directory)
         except _Refusal as exc:
             return {"ok": False, "error": str(exc)}
         with self._x_lock:
             if self._x_mods_checking:
                 return {"ok": False, "error": "Already checking for updates."}
             self._x_mods_checking = True
-        result = self._spawn("maestro-mods-check", self._x_check_updates_worker, target, key, prerelease is True)
+        result = self._spawn("maestro-mods-check", self._x_check_updates_worker, target, key, folder, prerelease is True)
         if not result["ok"]:
             with self._x_lock:
                 self._x_mods_checking = False
         result["key"] = key
         return result
 
-    def _x_check_updates_worker(self, target: dict, key: str, prerelease: bool = False) -> None:
+    def _x_check_updates_worker(self, target: dict, key: str, folder: int, prerelease: bool = False) -> None:
+        def send(event: str, payload: dict) -> None:  # Not to a folder that was opened meanwhile.
+            self._while_current(folder, lambda: self._push("modManager", event, {"key": key, **payload}))
+
         try:
             updates = modmanager.check_updates(
                 target["instance"], target["minecraft"], target["loader"], allow_prerelease=prerelease,
             )
         except modmanager.ModManagerUnavailable as exc:
             message = f"Couldn't check for updates. {exc}"
-            self._push("modManager", "onUpdatesError", {"key": key, "message": message})
+            send("onUpdatesError", {"message": message})
             return
         except modmanager.ModManagerError as exc:
-            self._push("modManager", "onUpdatesError", {"key": key, "message": str(exc)})
+            send("onUpdatesError", {"message": str(exc)})
             return
         except Exception as exc:  # noqa: BLE001
             LOG.exception("Checking mod updates in %s failed", target["instance"])
-            self._push("modManager", "onUpdatesError", {"key": key, "message": UNEXPECTED.format(detail=exc)})
+            send("onUpdatesError", {"message": UNEXPECTED.format(detail=exc)})
             return
         finally:
             with self._x_lock:
@@ -428,11 +432,9 @@ class ExtraApi:
             for u in updates
             if u.status == modmanager.UPDATE_AVAILABLE
         ]
-        self._push(
-            "modManager",
+        send(
             "onUpdates",
             {
-                "key": key,
                 "available": available,
                 "upToDate": sum(1 for u in updates if u.status == modmanager.UP_TO_DATE),
                 "untracked": sum(1 for u in updates if u.status == modmanager.UNTRACKED),

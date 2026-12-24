@@ -418,6 +418,7 @@ def test_auth_fixes(root: Path) -> None:
         return True
 
     def fake_wait(*a, **k) -> str:
+        k["ready"]()
         raise LoginCancelled("test stop")
 
     try:
@@ -521,6 +522,56 @@ def test_redirect_page() -> None:
         check(f"a {sent} state says {words}", words in page and bool(got), page[:200])
 
 
+def test_port_in_use() -> None:
+    print("Another program on the login's port")
+    import socket
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    other = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)  # Shares its port, as every Python web server does.
+    opened: list[str] = []
+    real = auth.webbrowser.open
+    auth.webbrowser.open = lambda url: opened.append(url) or True
+    try:
+        auth.login("00000000-0000-0000-0000-000000000000", f"http://127.0.0.1:{other.server_port}/callback", timeout=1.5)
+        said = ""
+    except AuthError as exc:
+        said = str(exc)
+    finally:
+        auth.webbrowser.open = real
+        other.server_close()
+    check("it is said at once, and the login does not go to that program", "already be using that port" in said, said)
+    check("the browser is not opened for nothing", opened == [], repr(opened))
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    works = []
+    for _ in range(2):  # A second login right after the first.
+        def go() -> None:
+            with socket.create_connection(("127.0.0.1", port), 5) as browser:
+                browser.sendall(b"GET /callback?code=x HTTP/1.0\r\n\r\n")
+                while browser.recv(4096):
+                    pass
+        browser = threading.Thread(target=go)
+        works.append(auth._wait_for_redirect(f"http://127.0.0.1:{port}/callback", 10, ready=browser.start))
+        browser.join(5)
+    check("signing in again right away works", len(works) == 2)
+
+    import minecraft_launcher_lib as mll
+    original = mll.microsoft_account.complete_login
+
+    def no_xbox(*_a: object, **_k: object) -> None:
+        raise KeyError("Token")
+
+    try:
+        mll.microsoft_account.complete_login = no_xbox
+        auth._exchange_code("cid", "http://localhost/callback", "code", "verifier")
+    except AuthError as exc:
+        check("Xbox saying no is not blamed on the launcher's setup", "xbox.com" in str(exc) and "redirect" not in str(exc), str(exc))
+    finally:
+        mll.microsoft_account.complete_login = original
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="maestro-accounts-", dir=SCRATCH))
     print(f"Temp folder: {root}")
@@ -533,6 +584,7 @@ def main() -> int:
     test_auth_fixes(root)
     test_forgotten_logins(root)
     test_redirect_page()
+    test_port_in_use()
     print(f"\n{_passed} passed, {_failed} failed")
     return 0 if _failed == 0 else 1
 

@@ -409,6 +409,21 @@ def test_leaving(folder: Path) -> None:
         world = follow(first, "[Server thread/INFO]: Starting integrated minecraft server version " + version)
         check(f"{version}: a world opened after a server is single-player", (world.kind, world.server) == ("singleplayer", None))
 
+    for style, stamp in (("forge.log", "24Dec2026 20:41:48.123"), ("console", "20:41:48")):
+        def forge(*lines: str) -> friends.LogFollower:
+            path = folder / f"game-{next(serial)}.log"
+            path.write_text("".join(f"[{stamp}] {line}\n" for line in lines), encoding="utf-8")
+            follower = friends.LogFollower(path, None)
+            follower.poll()
+            return follower
+
+        joining = "[Render thread/INFO] [net.minecraft.client.gui.screens.ConnectScreen/]: Connecting to a.example.net, 25565"
+        check(f"Forge ({style}): joining is seen", forge(joining).server == ("a.example.net", 25565))
+        gone = forge(joining, "[Render thread/WARN] [minecraft/ClientCommonPacketListenerImpl]: Client disconnected with reason: Bye")
+        check(f"Forge ({style}): and leaving", gone.server is None)
+        chat = forge("[Render thread/INFO] [minecraft/ChatComponent]: [CHAT] Connecting to a.example.net, 25565")
+        check(f"Forge ({style}): chat can't fake it", chat.server is None)
+
     joined = "[Render thread/INFO]: Connecting to a.example.net, 25565"
     for reason in ("Timed out", "You are banned: \u00a7creason, with [brackets]", ""):
         gone = follow(joined, f"[Render thread/WARN]: Client disconnected with reason: {reason}")
@@ -822,6 +837,40 @@ def test_mishaps(mock: MockService, folder: Path) -> None:
         friends.load_profile = real
 
 
+def test_delete_and_switch(mock: MockService, folder: Path) -> None:
+    print("\nSwitching accounts while the friends data is deleted\n")
+    rig = Rig(mock, folder)
+    service = rig.service
+    service.set_account("d1", "Dee")
+    service.set_enabled("d1", True)
+    wait_for(lambda: service.state()["connected"])
+    answer, asked, go = mock.answer, threading.Event(), threading.Event()
+
+    def slow(secret: str, action: str) -> tuple[int, bytes]:
+        if action == "delete":
+            asked.set()
+            go.wait(5)
+            mock.known.remove(secret)
+            return 200, b"{}"
+        return answer(secret, action)
+
+    mock.answer = slow
+    deleting = threading.Thread(target=lambda: service.delete_identity("d1"))
+    deleting.start()
+    asked.wait(5)
+    service.set_account("d2", "Eve")
+    service.set_account("d1", "Dee")
+    go.set()
+    deleting.join(5)
+    for _ in range(3):
+        rig.later(700)
+        time.sleep(0.1)
+    check("what was deleted stays deleted", mock.known == [] and friends.load_profile(folder, "d1") == friends.Profile()
+          and not service.state()["enabled"], repr(mock.known))
+    mock.answer = answer
+    service.stop()
+
+
 def test_pace(mock: MockService, folder: Path) -> None:
     print("\nHow often it checks\n")
     rig = Rig(mock, folder)
@@ -1083,6 +1132,24 @@ def test_online_notice(mock: MockService, folder: Path) -> None:
     fresh.service.stop()
 
 
+def test_off_and_on(mock: MockService, folder: Path) -> None:
+    rig = Rig(mock, folder)
+    service = rig.service
+    service.set_account("o9", "Ola")
+    service.set_enabled("o9", True)
+    service.set_online_notice("o9", True)
+    wait_for(lambda: service.state()["connected"])
+    mock.lists[mock.known[-1]] = {"friends": [{"id": BOB, "name": "Bob", "status": "offline"}]}
+    rig.later(700)
+    wait_for(lambda: bool(service.state()["friends"]))
+    service.set_enabled("o9", False)
+    mock.lists[mock.known[-1]] = {"friends": [{"id": BOB, "name": "Bob", "status": "online"}]}
+    service.set_enabled("o9", True)
+    wait_for(lambda: bool(service.state()["friends"]))
+    check("turning Friends off and on tells nothing about who was online already", rig.arrived == [], repr(rig.arrived))
+    service.stop()
+
+
 def test_switching(mock: MockService, folder: Path) -> None:
     print("\nSwitching accounts\n")
     rig = Rig(mock, folder)
@@ -1204,14 +1271,14 @@ def main() -> int:
     secrets_seen: list[str] = []
     with tempfile.TemporaryDirectory(prefix="maestro-friends-") as name:
         root = Path(name)
-        for part in ("log", "store", "service", "mishaps", "pace", "backoff", "invites", "notes", "modlists", "online", "switch", "offline"):
+        for part in ("log", "store", "service", "mishaps", "delete", "pace", "backoff", "invites", "notes", "modlists", "online", "switch", "offline"):
             (root / part).mkdir()
         test_log(root / "log")
         test_leaving(root / "log")
         test_connection(root / "log")
         test_store(root / "store")
-        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_mishaps, "mishaps"), (test_pace, "pace"), (test_backoff, "backoff"),
-                           (test_invites, "invites"), (test_notes, "notes"), (test_mod_lists, "modlists"), (test_online_notice, "online"), (test_switching, "switch")):
+        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_mishaps, "mishaps"), (test_delete_and_switch, "delete"), (test_pace, "pace"), (test_backoff, "backoff"),
+                           (test_invites, "invites"), (test_notes, "notes"), (test_mod_lists, "modlists"), (test_online_notice, "online"), (test_off_and_on, "online"), (test_switching, "switch")):
             mock = MockService()
             try:
                 test(mock, root / part)

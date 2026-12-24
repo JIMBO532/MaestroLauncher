@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -91,6 +92,21 @@ class Hunted(Base):
 
         with patch.object(os, "rename", side_effect=busy):
             removal.delete(self.named)
+        self.assertEqual([p.name for p in self.bin.iterdir()], [self.item.directory.name])
+
+    def test_looking_at_the_versions_during_a_delete(self) -> None:
+        real, looks = disk.rename, []
+
+        def rename(source, target, **options):
+            real(source, target, **options)
+            if target.name.startswith(".deleting-"):
+                looks.append(threading.Thread(target=removal.recover, args=(self.game,)))
+                looks[0].start()
+                looks[0].join(0.3)
+
+        with patch.object(disk, "rename", rename):
+            removal.delete(self.named)
+        looks[0].join(5)
         self.assertEqual([p.name for p in self.bin.iterdir()], [self.item.directory.name])
 
     def test_an_instance_left_under_the_test_name_comes_back(self) -> None:

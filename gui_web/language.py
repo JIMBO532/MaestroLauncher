@@ -35,6 +35,7 @@ _SAID_LISTS = {"errors", "failed", "items", "notes", "warnings"}
 _NUMBERS = {"count", "checked", "repaired", "online", "total"}
 _HOLE = re.compile(r"\{(\w+)\}")
 _BREAK = re.compile(r"(\n+|(?<=[.!?…])\s+|; |, | \(|\)|: |\.\Z)")
+_NEXT_SENTENCE = re.compile(r"(?<!\b[A-Z][a-z])[.!?…]\s+[^\W_]")  # Not after "Mr."
 _CODE_RE = re.compile(r"\A[a-z]{2,3}(-[A-Za-z]{2,4})?\Z")
 
 
@@ -59,7 +60,7 @@ class _Template:
         self.translation = translation
         fixed = _HOLE.split(text)[::2]
         self.weight = sum(map(len, fixed))
-        self.words = _words(" ".join(fixed)) + ("{count}" in text)  # A number says that it is no name.
+        self.words = _words(" ".join(fixed)) + ("{count}" in text or "{freed}" in text)  # A number says that it is no name.
         self.anchor = max(fixed, key=len)
         pattern, seen = "", set()
         for index, piece in enumerate(_HOLE.split(text)):
@@ -71,10 +72,15 @@ class _Template:
                 seen.add(piece)
                 pattern += f"(?P<{piece}>" + (r"[\d.,]+)" if piece in _NUMBERS else ".+?)")
         self._pattern = re.compile(pattern, re.S)
+        self._last = seen and _HOLE.split(text)[-2] if not fixed[-1] else ""
 
-    def values(self, message: str) -> Optional[dict[str, str]]:
+    def values(self, message: str, strict: bool = True) -> Optional[dict[str, str]]:
+        """What is in the holes. ``strict``: only one at the very end can hold more than a part of a sentence."""
         found = self._pattern.fullmatch(message) if self.anchor in message else None
-        return found.groupdict() if found else None
+        if not found or strict and any(name != self._last and _NEXT_SENTENCE.search(value)
+                                       for name, value in found.groupdict().items()):
+            return None
+        return found.groupdict()
 
 
 class Language:
@@ -132,14 +138,14 @@ class Language:
             result[key] = entry
         return result
 
-    def _known(self, message: str, least: int) -> Optional[str]:
+    def _known(self, message: str, least: int, strict: bool = True) -> Optional[str]:
         """The translation of ``message`` as a whole, from a text with at least ``least`` words of its own."""
         if message in self._exact and _words(message) >= least:
             return self._exact[message]
         for template in self._templates:
             if template.words < least:
                 continue
-            values = template.values(message)
+            values = template.values(message, strict)
             if values is not None:
                 return _HOLE.sub(lambda hole: self._part(values[hole[1]]), template.translation)
         return None
@@ -155,7 +161,14 @@ class Language:
         whole = self._known(inside, least)
         if whole is not None:
             return message.replace(inside, whole)
-        # Several texts one after the other: the longest known stretch each time.
+        parts = self._parts(message)
+        if parts != message:
+            return parts
+        whole = self._known(inside, least, strict=False)  # A name such as "Mr. Lamp" looks like two sentences.
+        return message if whole is None else message.replace(inside, whole)
+
+    def _parts(self, message: str) -> str:
+        """Several texts one after the other: the longest known stretch each time."""
         pieces = _BREAK.split(message)
         if len(pieces) == 1 or len(pieces) > 80:
             return message
@@ -166,6 +179,9 @@ class Language:
                 if start == 0 and end == len(pieces):
                     continue
                 known = self._known(stretch, 2) if " " in stretch else None
+                if known is None and stretch.endswith(".") and " " in stretch:
+                    known = self._known(stretch[:-1], 2)
+                    known = known and known + "."
                 if known is None and end < len(pieces) and pieces[end] == ")" and " " in stretch:
                     known = self._known(stretch + ")", 2)
                     end, stretch = (end + 1, stretch) if known else (end, stretch)

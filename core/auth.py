@@ -135,13 +135,21 @@ def _to_account(data: dict) -> Account:
         raise AuthError(f"Microsoft returned a login response with no {exc} field.") from exc
 
 
+class _Listener(HTTPServer):
+    # On Windows, "reuse" means sharing a port another program listens on, and that one may get the login.
+    allow_reuse_address = False
+
+
 def _wait_for_redirect(
     redirect_uri: str,
     timeout: float,
     on_status: Optional[StatusCallback] = None,
     state: Optional[str] = None,
+    ready: Optional[Callable[[], None]] = None,
 ) -> str:
     """Serve the redirect URI until the browser comes back, and return the URL hit.
+
+    ``ready`` is called once it listens: before that there is no use in opening the browser.
 
     Runs a single-threaded HTTP server that answers exactly one real callback.
     Anything else (a favicon request, a stray probe) gets a 404 and is ignored.
@@ -195,7 +203,7 @@ def _wait_for_redirect(
             self._reply(200, "Signed in", "MaestroLauncher has what it needs.")
 
     try:
-        server = HTTPServer((host, port), Handler)
+        server = _Listener((host, port), Handler)
     except OSError as exc:
         raise AuthError(
             f"Cannot listen on {host}:{port} for the login redirect: {exc}. "
@@ -213,6 +221,8 @@ def _wait_for_redirect(
     deadline = time.monotonic() + timeout
 
     try:
+        if ready:
+            ready()
         while not captured:
             if time.monotonic() >= deadline:
                 raise AuthError(
@@ -265,12 +275,13 @@ def login(
     if select_account:
         login_url = _with_query_param(login_url, "prompt", "select_account")
 
-    if on_status:
-        on_status("Opening your browser to sign in with Microsoft")
-    if open_browser and not webbrowser.open(login_url):
-        raise AuthError(f"Could not open a browser. Open this URL by hand:\n{login_url}")
+    def go() -> None:
+        if on_status:
+            on_status("Opening your browser to sign in with Microsoft")
+        if open_browser and not webbrowser.open(login_url):
+            raise AuthError(f"Could not open a browser. Open this URL by hand:\n{login_url}")
 
-    redirect_url = _wait_for_redirect(redirect_uri, timeout, on_status=on_status, state=state)
+    redirect_url = _wait_for_redirect(redirect_uri, timeout, on_status=on_status, state=state, ready=go)
 
     try:
         auth_code = mll.microsoft_account.parse_auth_code_url(redirect_url, state)
@@ -329,6 +340,11 @@ def _exchange_code(
     except requests.RequestException as exc:
         raise _network_error(exc, "finishing the sign in") from exc
     except KeyError as exc:
+        if exc.args == ("Token",):  # The sign in itself worked; the next stop is Xbox.
+            raise AuthError(
+                "Xbox did not accept this account. Sign in once at xbox.com with it, and for a child's account "
+                "ask a parent to allow it, then try again."
+            ) from exc
         # Microsoft answered, but not with a token. complete_login() indexes the
         # token response straight away, so a refusal arrives as a bare
         # KeyError('access_token') and the real AADSTS code is thrown away.

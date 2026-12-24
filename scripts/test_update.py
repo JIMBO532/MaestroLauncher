@@ -260,6 +260,18 @@ def test_download_folder_failure_is_an_update_error():
         expect(update.UpdateError, lambda: update.download_installer("https://github.com/x", blocker / "sub" / "a.exe"))
 
 
+def test_a_length_that_is_not_a_number():
+    class Download(FakeResponse):
+        headers = {"Content-Length": "100, 100"}
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *_: None
+        iter_content = lambda self, _size: [b"abc"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with_get(Download())
+        assert update.download_installer("https://github.com/x", Path(tmp) / "a.exe").read_bytes() == b"abc"
+
+
 def test_installer_gets_no_pyinstaller_variables():
     # A one-file build's private _PYI_* variables, passed on through the
     # installer, made the reopened launcher refuse to start.

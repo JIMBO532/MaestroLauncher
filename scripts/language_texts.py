@@ -229,7 +229,7 @@ def _sentences(node: ast.AST, found: set[str], short: tuple[str, ...]) -> None:
         if re.search(r"[A-Za-z]{2,}[’']?[a-z]* [a-zA-Z’']|[A-Za-z]{3,}(?:\.\.\.|…|\.$)", fixed) and not re.match(r"[ .(]*[a-z]", text) \
                 or re.match(r"\{\w+\}(?:'s?)? ?[^ ]* ?[a-z]{2,}", text) and " " in fixed.strip() + text[-1:] and re.search(r"[a-z]{3}", fixed) \
                 or _DOING.match(text) or text.strip() in short:
-            found.add(text.strip())
+            found.add(text.strip().removeprefix(". "))  # The end of the text it is added to.
 
 
 def _read_python(node: ast.AST, found: set[str], short: tuple[str, ...]) -> None:

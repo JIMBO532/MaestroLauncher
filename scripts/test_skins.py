@@ -285,6 +285,7 @@ class FakeResponse:
     def __init__(self, status: int, content: bytes) -> None:
         self.status_code = status
         self.content = content
+        self.headers: dict = {}
 
     def json(self) -> dict:
         return json.loads(self.content)
@@ -352,6 +353,11 @@ def test_capes(root: Path) -> None:
     def safe(error):
         return error is not None and token not in str(error) and token not in repr(error)
 
+    portal = FakeResponse(200, b"<html>Sign in to this Wi-Fi")
+    portal.headers = {"Content-Type": "text/html"}
+    with patch.object(requests, "request", side_effect=[loaded, portal]):
+        check("a Wi-Fi sign in page did not change the cape",
+              raises(lambda: skins.set_cape(token, uuid, cape.id), skins.SkinOffline) is not None)
     with patch.object(requests, "request", side_effect=[loaded, loaded]) as send:
         result = skins.set_cape(token, uuid, cape.id)
         call = send.call_args

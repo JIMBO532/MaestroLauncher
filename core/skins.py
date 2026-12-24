@@ -220,6 +220,8 @@ def set_cape(access_token: str, uuid: str, cape_id: Optional[str]) -> Optional[P
     response = _request("DELETE" if cape_id is None else "PUT", CAPES_URL, doing,
                         headers=_headers(access_token), allow_redirects=False, **options)
     _raise_for_status(response, doing, cape=True)
+    if net.is_web_page(response):
+        raise SkinOffline(f"Your cape was not changed. {net.explain(net.WebPage())}")
     try:
         updated = parse_profile(_json(response))
     except SkinError:

@@ -262,6 +262,18 @@ def test_mod_manager(tmp: Path) -> None:
         wait_threads("maestro-mods-check")
         check("betas only when the switch says so", asked == [False, True, False], str(asked))
 
+        before = len(window.pushed("modManager.onUpdates"))
+        plenty = modmanager.check_updates
+
+        def folder_changes(*args, **options):
+            api._folder_generation += 1
+            return plenty(*args, **options)
+
+        modmanager.check_updates = folder_changes
+        api.mods_check_updates("1.21.1", "fabric")
+        wait_threads("maestro-mods-check")
+        check("the old game folder's updates don't show in the new one", len(window.pushed("modManager.onUpdates")) == before)
+
         def offline_check(*_a, **_k):
             raise modmanager.ModManagerUnavailable("Couldn't reach Modrinth. Check your internet connection and try again.")
 

@@ -91,6 +91,21 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.greek.payload(answer), answer)
         self.assertEqual(self.greek.payload({"items": ["Notes", "Memory"]}), {"items": ["Notes", "Memory"]})
 
+    def test_no_text_swallows_the_one_before_it(self) -> None:
+        for english, greek in (
+            ("2.4 MB freed. 10.2 MB moved to the Recycle Bin. Empty it to get the space back.",
+             "Ελευθερώθηκαν 2.4 MB. Μεταφέρθηκαν στον Κάδο Ανακύκλωσης: 10.2 MB. Άδειασέ τον για να ελευθερωθεί ο χώρος."),
+            ("2 mods: Sodium, Lithium. 1 no longer on Modrinth, so left out.",
+             "2 mods: Sodium, Lithium. Δεν είναι πια στο Modrinth, οπότε έμειναν έξω: 1."),
+            ("3 mods. Not on Modrinth, so left out: a.jar, b.jar", "3 mods. Δεν είναι στο Modrinth, οπότε έμειναν έξω: a.jar, b.jar"),
+            ("My Pack is now version 2.0. Kept 1 settings file you had changed.",
+             "Το My Pack είναι τώρα στην έκδοση 2.0. Κρατήθηκε 1 αρχείο ρυθμίσεων που είχες αλλάξει."),
+            ("1 updated, 1 failed. Press Update all to try the failed ones again.",
+             "ενημερώθηκαν 1, απέτυχαν 1. Πάτα Ενημέρωση όλων για να δοκιμάσεις ξανά όσα απέτυχαν."),
+            ("Mr. Lamp is ready.", "Έτοιμο: Mr. Lamp."),
+        ):
+            self.assertEqual(self.greek.text(english), greek)
+
     def test_a_reason_inside_a_message_is_translated_too(self) -> None:
         said = self.greek.text("Could not install 1.21.1: The drive is full. Free up some space, then try again.")
         self.assertEqual(said, "Δεν εγκαταστάθηκε: 1.21.1: Ο δίσκος είναι γεμάτος. Ελευθέρωσε λίγο χώρο και δοκίμασε ξανά.")
@@ -152,6 +167,11 @@ class Choice(unittest.TestCase):
         self.assertEqual(app._read_settings()["language"], "el")
         self.assertFalse(api.language_set("../../secret")["ok"])
         self.assertEqual(app._read_settings()["language"], "el")
+
+    def test_not_while_the_login_is_checked(self) -> None:
+        api = app.Api()
+        api._restoring = True
+        self.assertFalse(api.language_set("el")["now"], "the page would load again and miss who signed in")
 
     def test_the_page_hears_greek_and_the_log_stays_english(self) -> None:
         api, window = app.Api(), MagicMock()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
@@ -18,6 +19,9 @@ from core.instances import InstanceError, Source, checked_path
 
 
 _TEST_PREFIX = ".deleting-"
+
+
+_TESTING = threading.Lock()  # recover() must not take the name away in the middle of the test.
 
 
 @dataclass(frozen=True)
@@ -93,8 +97,9 @@ def delete(source: Source) -> None:
             raise InstanceError("This version still has packs or screenshots of its own. Press Play once so they move to the shared ones, then try again.")
         # Fails when anything in it is open, before anything has changed.
         probe = folder.with_name(_TEST_PREFIX + folder.name)
-        disk.rename(folder, probe)
-        disk.rename(probe, folder, seconds=10)  # A virus scanner may be looking at it.
+        with _TESTING:
+            disk.rename(folder, probe)
+            disk.rename(probe, folder, seconds=10)  # A virus scanner may be looking at it.
     except OSError as exc:
         raise InstanceError(f"Could not delete this instance. {disk.explain(exc)}") from exc
     removed = []
@@ -121,6 +126,11 @@ def _not_shared_yet(folder: Path) -> bool:
 
 def recover(game: Path) -> None:
     """An instance whose name was being tested when the launcher was closed gets it back."""
+    with _TESTING:
+        _recover(game)
+
+
+def _recover(game: Path) -> None:
     try:
         for hidden in (game / installer.INSTANCES_DIRNAME).glob(_TEST_PREFIX + "*"):
             folder = hidden.with_name(hidden.name.removeprefix(_TEST_PREFIX))

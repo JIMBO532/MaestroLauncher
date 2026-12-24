@@ -1491,6 +1491,47 @@ def test_small_mishaps() -> None:
         log = path.with_name("out-of-memory.log")
         log.write_text("java.lang.OutOfMemoryError: Java heap space\n", encoding="utf-8")
         ended = type("Game", (), {"log_path": log, "pid": 1})()
+        api._update_info = web.update.UpdateInfo("1.0", "2.0", "https://github.com/x", "https://github.com/a", "https://github.com/b", 1)
+        try:
+            answer = api.install_update("2.0")
+        except OSError:
+            answer = {}
+        check("a question that can't be asked installs no update", answer.get("cancelled") is True, repr(answer))
+        api._busy = True
+        recovered: list[Any] = []
+        real_recover = web.removal.recover
+        web.removal.recover = recovered.append
+        try:
+            api._run_migration(path.parent)
+        finally:
+            web.removal.recover = real_recover
+        api._busy = False
+        check("nothing moves instances while a job works on them", recovered == [])
+
+        class User32:
+            """One visible window of process 1 that is not minimized."""
+
+            moved: list[int] = []
+            IsWindowVisible = GetWindowTextLengthW = SetForegroundWindow = staticmethod(lambda _handle: 1)
+            IsIconic = staticmethod(lambda _handle: 0)
+            EnumWindows = staticmethod(lambda each, _extra: each(5, 0))
+            ShowWindow = staticmethod(lambda _handle, how: User32.moved.append(how))
+
+            @staticmethod
+            def GetWindowThreadProcessId(_handle: int, pid: Any) -> None:
+                pid._obj.value = 1
+
+        real_user32 = web.ctypes.windll.user32
+        web.ctypes.windll.user32 = User32
+        api._game, api._game_running = type("Game", (), {"pid": 1})(), lambda: True
+        try:
+            focused = api.focus_game()
+        finally:
+            web.ctypes.windll.user32 = real_user32
+            api._game = None
+            del api._game_running
+        check("a maximized game stays maximized", focused["ok"] is True and User32.moved == [], repr(User32.moved))
+
         crash = {"game": ended, "message": "x", "report": None}
         api._last_launch = {"history": ("1.21.4", "fabric"), "game": object(), "profile": "p", "directory": path.parent,
                             "gameDirectory": path.parent, "variant": "fabric", "memoryMb": 2048, "java": None}

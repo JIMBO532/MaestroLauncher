@@ -334,15 +334,17 @@ def build_presence(status: str, activity: Activity, share_server: bool) -> dict[
 
 # Whole lines only, from the game's own threads. Chat is logged on the same
 # threads but always behind a "[CHAT]" marker, so it can never match.
-_LOG_THREAD = r"\[\d\d:\d\d:\d\d\] \[(?:Render thread|Client thread|main|Server Connector #\d+|Server thread)/"
-_LOG_PREFIX = _LOG_THREAD + r"INFO\]: "
+# Forge and NeoForge write "[24Dec2026 20:41:48.123] [Render thread/INFO] [some.Class/]: ".
+_LOG_THREAD = r"\[(?:[^\s\[\]]{5,16} )?\d\d:\d\d:\d\d(?:\.\d+)?\] \[(?:Render thread|Client thread|main|Server Connector #\d+|Server thread)/"
+_LOG_SAYS = r"\](?: \[[^\s\[\]]*\])?: "
+_LOG_PREFIX = _LOG_THREAD + r"INFO" + _LOG_SAYS
 _CONNECTING_RE = re.compile(_LOG_PREFIX + r"Connecting to (\S{1,255}), (\d{1,5})")
 _WORLD_OPEN_RE = re.compile(_LOG_PREFIX + r"Starting integrated minecraft server version .*")
 _WORLD_CLOSED_RE = re.compile(_LOG_PREFIX + r"Stopping singleplayer server as player logged out")
 # Every version logs a server that could not be reached; only 1.20.2 and newer log
 # being disconnected by one.
 _SERVER_LOST_RE = re.compile(
-    _LOG_THREAD + r"(?:ERROR\]: Couldn't connect to server|WARN\]: Client disconnected with reason: .*)"
+    _LOG_THREAD + rf"(?:ERROR{_LOG_SAYS}Couldn't connect to server|WARN{_LOG_SAYS}Client disconnected with reason: .*)"
 )
 _QUITTING_RE = re.compile(_LOG_PREFIX + r"Stopping!")
 _LOG_CHUNK = 1024 * 1024
@@ -922,7 +924,7 @@ class FriendsService:
             self._save(session, enabled=enabled, secret=secret)
             session.error, session.next_at, session.failures = "", 0.0, 0
             session.last_ok = session.last_try = session.last_sent = None
-            session.people, session.invites = {}, []
+            session.people, session.invites, session.absent = {}, [], set()
             self._nudge()
         return self._changed()
 
@@ -1047,7 +1049,7 @@ class FriendsService:
                     pass  # Already gone there.
             with self._cond:
                 save_profile(self._data(), uuid, None)
-                if self._session is session:
+                if self._session is not None and self._session.uuid == uuid:  # Maybe a newer one, with the old key.
                     self._session = _Session(uuid, session.name, Profile(), error=locked)
         return self._changed()
 

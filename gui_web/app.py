@@ -1220,6 +1220,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             # when only one variant was selected. Defer it until game exit.
             if self._game_running():
                 return None
+            if version is None and self._busy:
+                return None  # A job is at work in these folders. The next look at the versions does it.
             if version is None:
                 removal.recover(directory)
                 notes = migration.migrate_all(directory)
@@ -2423,8 +2425,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         if not hwnds:
             return {"ok": False, "error": "Could not find the game window."}
 
-        SW_RESTORE = 9
-        user32.ShowWindow(hwnds[0], SW_RESTORE)
+        if user32.IsIconic(hwnds[0]):
+            user32.ShowWindow(hwnds[0], 9)  # SW_RESTORE, which would make a maximized window smaller.
         user32.SetForegroundWindow(hwnds[0])
         return {"ok": True}
 
@@ -3723,13 +3725,13 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             return {"ok": False, "error": "No window to confirm the update in."}
 
         size = f" ({info.download_size / 1_048_576:.1f} MB)" if info.download_size else ""
-        confirmed = dialogs.confirm(
-            self._window,
+        confirmed = self._confirm(
             "Update MaestroLauncher",
             f"Install MaestroLauncher {info.latest_version}? You have {info.current_version}.\n\n"
             f"The installer{size} will be downloaded from GitHub and checked against its "
             "published SHA-256 before it runs. MaestroLauncher will close while it "
             "installs and reopen when it's done. A running game is not affected.",
+            needed=True,
         )
         if not confirmed:
             return {"ok": False, "cancelled": True}

@@ -195,7 +195,7 @@
     reader.readAsDataURL(next);
   }
 
-  addButton.addEventListener("click", function () { change(ui.api().add_saved_skin(), choose); });
+  addButton.addEventListener("click", ui.once(function () { return change(ui.api().add_saved_skin(), choose); }));
   keepButton.addEventListener("click", function () { change(ui.api().save_current_skin()); });
   renameButton.addEventListener("click", rename);
   nameInput.addEventListener("keydown", function (event) {

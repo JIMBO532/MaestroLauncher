@@ -49,7 +49,7 @@
       return h("li", { class: "guide__step" + (step.done ? " is-done" : index === now ? " is-now" : ""), "aria-current": index === now ? "step" : null }, [
         h("span", { class: "guide__number", "aria-hidden": "true", text: step.done ? "✓" : String(index + 1) }),
         h("div", { class: "guide__text" }, [
-          h("div", { class: "guide__name", text: step.title + (step.done ? " (done)" : "") }),
+          h("div", { class: "guide__name", text: step.title + (step.done ? " " + t("(done)") : "") }),
           index === now ? h("div", { class: "x-hint", text: step.text }) : null,
           index === now ? h("div", { class: "x-row i-row" }, step.buttons) : null
         ])

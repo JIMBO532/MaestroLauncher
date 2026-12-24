@@ -633,6 +633,8 @@
 
 /* The first start (guide.js), right above Play. */
 .guide[hidden] { display: none; }
+/* In a small window a panel needs its room. */
+body:has(.x-panel:not([hidden]), .content-panel:not([hidden]), .settings-panel:not([hidden]), .about-panel:not([hidden]), .skins-panel:not([hidden])) .guide { display: none; }
 .guide {
   width: min(520px, calc(100vw - 2 * var(--edge)));
   padding: 16px 18px;

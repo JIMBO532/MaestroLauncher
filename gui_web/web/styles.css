@@ -2282,6 +2282,7 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
 .report__actions {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 16px;

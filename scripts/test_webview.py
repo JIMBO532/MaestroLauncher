@@ -898,8 +898,9 @@ def invite_scenario(api: Fixture, js, expect) -> None:
 def needs_scenario(api: Fixture, js, expect) -> None:
     """A mod that needs others: what comes along is said first, and Play offers what is missing."""
     result = "el('content-results').querySelector('.content-panel__result')"
-    js("""esc(); press('content-toggle');
-          __maestro.content.onResults({results:[{slug:'lamp', title:'Lamp', author:'a', downloads:1}]});""")
+    js("""esc(); press('content-toggle'); press('content-search-button')""")
+    expect("a list to replace", result)
+    js("""__maestro.content.onResults({results:[{slug:'lamp', title:'Lamp', author:'a', downloads:1}]});""")
     js(f"{result}.querySelector('.content-panel__result-install').click()")
     expect("a mod's needs are named before anything downloads",
            f"{result}.innerText.includes('Also needs: <b>Fabric API</b>. Turns on: off.') && !{result}.querySelector('b')"
@@ -1820,7 +1821,7 @@ def broken_scenario(api: Fixture, js, expect) -> None:
     expect("a failed delete says so", f"fails.includes('mods_delete') && {panel.format('mods')}")
     js("bin.click()")
     expect("a failed delete can be repeated", "fails.filter(name => name === 'mods_delete').length === 2")
-    js("__maestro.modManager.onProgress({status:'x', percent:1}); btn('mods-panel', 'Cancel').click()")
+    js("__maestro.modManager.onProgress({key:'1.21.1|optimized', status:'x', percent:1}); btn('mods-panel', 'Cancel').click()")
     expect("a failed update Cancel can be repeated", "fails.includes('mods_cancel') && !btn('mods-panel', 'Cancel').disabled")
     js("__maestro.modManager.onUpdateFailed({key:'1.21.1|optimized', message:''}); btn('mods-panel', 'Import modpack').click(); btn('mods-panel', 'Look up').click()")
     expect("a failed look up says so", f"!btn('mods-panel', 'Look up').disabled && {panel.format('mods')}")
@@ -1831,7 +1832,9 @@ def broken_scenario(api: Fixture, js, expect) -> None:
     expect("a failed server list says so", panel.format("servers"))
     js("btn('servers-panel', 'Refresh').click()")
     expect("a failed server check can be repeated", "fails.includes('servers_ping') && !btn('servers-panel', 'Refresh').disabled")
-    js("btn('servers-panel', 'Add server').click(); btn('servers-panel', 'Save').click()")
+    js("btn('servers-panel', 'Add server').click()")
+    expect("a form without versions can still be sent", "!btn('servers-panel', 'Save').disabled")
+    js("btn('servers-panel', 'Save').click()")
     expect("a failed server save can be repeated", f"fails.includes('servers_save') && !btn('servers-panel', 'Save').disabled && {panel.format('servers')}")
 
     js("press('friends-toggle'); press('friends-tab-add'); el('friends-input').value = 'MF-ABCDE-12345'; press('friends-send')")
@@ -1846,6 +1849,193 @@ def broken_scenario(api: Fixture, js, expect) -> None:
     js("press('instance-tab-launch'); el('instance-memory').value = '2048'; el('instance-memory').dispatchEvent(new Event('change'))")
     expect("a failed memory change can be repeated", f"fails.includes('set_instance_memory') && !el('instance-memory').disabled && {panel.format('instances')}")
     js("window.pywebview.api = working; __maestro.job.onBusy(true); __maestro.job.onBusy(false); esc()")
+
+
+def hunt_scenario(api: Fixture, js, expect) -> None:
+    """The bugs found by the hunt after v1.11.0. Each is tried even when an earlier one is back."""
+    broken = []
+
+    def soft(label: str, condition: str, wait: float = 1.5) -> None:
+        end = time.monotonic() + wait
+        while not js("Boolean(" + condition + ")"):
+            if time.monotonic() > end:
+                broken.append(label)
+                print("BACK", label, flush=True)
+                return
+            time.sleep(0.03)
+        expect(label, "true")
+
+    def change(name: str, value: str) -> str:
+        return f"el('{name}').value = '{value}'; el('{name}').dispatchEvent(new Event('change'));"
+
+    def open_instance(version: str, variant: str) -> None:
+        js(f"esc(); Maestro.selectInstance({{variant: '{variant}', version: '{version}'}}); press('instances-toggle')")
+        expect(f"{variant} is open", "el('instance-settings')?.offsetWidth")
+
+    # Stand-ins for single calls into Python. later(name) waits until answer(name, value) is called.
+    js("""
+        window.kept = window.pywebview.api;
+        window.fakes = {};
+        window.asked = {};
+        window.waits = {};
+        window.pywebview.api = new Proxy({}, {get: (_, name) => fakes[name] || kept[name]});
+        window.later = name => { asked[name] = 0; waits[name] = [];
+            fakes[name] = () => { asked[name] += 1; return new Promise(done => waits[name].push(done)); }; };
+        window.answer = (name, value) => waits[name].shift()(value);
+        void 0
+    """)
+    instance = "instance:" + "a" * 32
+    text = "el('instances-panel').innerText"
+
+    # A small window, and the buttons of the pre-flight check in a long language.
+    api._new = True
+    js("Maestro.refreshVersions()")
+    expect("the guide is there", "!el('guide').hidden")
+    # A hidden window tells no ResizeObserver, so measure as a resize does.
+    js("press('settings-toggle'); dispatchEvent(new Event('resize'))")
+    soft("a panel has room while the guide is shown", "innerHeight > 700 || el('settings-panel').clientHeight > 200")
+    js("esc(); press('guide-skip')")
+    js("""__maestro.preflight.onResult({checks: [{status: 'warn', title: 'A', detail: '', fix: 'auto_fix_ram'}, {status: 'warn', title: 'B', detail: '', fix: 'repair'},
+            {status: 'warn', title: 'C', detail: '', fix: 'install_missing'}, {status: 'warn', title: 'D', detail: '', fix: 'open_mods'}],
+            recommendedMemoryMb: 2048, request: {version: '1.20.1', variant: 'pack:pack-example', join: null}});
+          el('preflight').querySelectorAll('.report__actions button').forEach(b => { b.textContent += ' και κάτι ακόμα'; })""")
+    soft("the buttons of the check stay inside the card", "[...el('preflight').querySelectorAll('button')].every(b => b.getBoundingClientRect().right <="
+         " el('preflight').firstElementChild.getBoundingClientRect().right)")
+    js("Maestro.selectInstance({variant: 'optimized', version: '1.21.1'}); press('preflight-mods')")
+    soft("Open Mods shows the version that was checked", "!el('mods-panel').hidden && Maestro.selection().variant === 'pack:pack-example'")
+
+    # Content: results belong to one version.
+    js("esc(); Maestro.selectInstance({variant: 'optimized', version: '1.21.1'}); press('content-toggle'); el('content-search-input').value = 'x'; press('content-search-button')")
+    row = "el('content-results').querySelector('[data-project=p3]')"
+    expect("results", f"{row}")
+    js(f"__maestro.content.onInstallComplete({{project: 'p3'}}); {row}.querySelector('.content-panel__result-title').click()")
+    expect("the page of an installed mod", "el('content-details').querySelector('.content-panel__result-install')")
+    soft("it says Installed there too", "(b => b.disabled && b.textContent === 'Installed')(el('content-details').querySelector('.content-panel__result-install'))")
+    js("esc(); Maestro.selectInstance({variant: 'pack:pack-example', version: '1.20.1'}); press('content-toggle')")
+    soft("another version starts without the old results", f"!{row} && !el('content-hint').hidden")
+    js("__maestro.content.onResults({results: [{slug: 'late', title: 'L', author: 'a', downloads: 1}]})")
+    soft("nor with late ones", "!el('content-results').querySelector('[data-project=late]')", 0.2)
+    js("esc(); Maestro.selectInstance({variant: 'vanilla', version: '1.21.1'})")
+    soft("where mods for Vanilla go is told right", "!el('content-vanilla-note').textContent.includes('Fabric or Optimized.') || el('content-vanilla-note').textContent.includes('Shaders need')")
+
+    # Mods.
+    js("Maestro.selectInstance({variant: 'optimized', version: '1.21.1'}); press('mods-toggle')")
+    expect("mods of Optimized", "el('mods-panel').querySelector('.x-item')")
+    js("__maestro.modManager.onProgress({key: '1.20.1|fabric', status: 'x', percent: 5})")
+    soft("the update of another instance is not shown here", "!el('mods-panel').querySelector('.x-progress:not([hidden])')", 0.2)
+    js("__maestro.modManager.onUpdateFailed({key: '-', message: ''}); btn('mods-panel', 'Import modpack').click(); later('packs_pick_file')")
+    js("btn('mods-panel', 'Choose file').click(); btn('mods-panel', 'Choose file').click()")
+    soft("a double click opens one file dialog", "asked.packs_pick_file === 1")
+    js("answer('packs_pick_file', {ok: false, cancelled: true}); later('packs_install');"
+       "__maestro.packImport.onPreview({kind:'modrinth', title:'F', versions:[{id:'t', label:'E'}], selected:0}); btn('mods-panel', 'Install').click()")
+    js("__maestro.packImport.onError({drop: true, message: 'Not a file'})")
+    soft("a wrong drop leaves the running install alone", "btn('mods-panel', 'Install').disabled && !el('mods-panel').innerText.includes('Not a file')", 0.2)
+    js("answer('packs_install', {ok: false, error: 'x'}); delete fakes.packs_install; delete fakes.packs_pick_file")
+
+    # Servers.
+    js("""esc(); later('servers_import_scan'); press('servers-toggle'); btn('servers-panel', 'Import from').click();
+          btn('servers-panel', 'Cancel').click(); btn('servers-panel', 'Import from').click()""")
+    found = "{ok: true, folder: 'f', warnings: [], candidates: [{name: 'One', address: 'a', source: 's'}]}"
+    js(f"answer('servers_import_scan', {found}); answer('servers_import_scan', {found})")
+    expect("servers to import", "el('servers-panel').querySelector('.x-item--check')")
+    time.sleep(0.1)
+    soft("each server is listed once", "el('servers-panel').querySelectorAll('.x-item--check').length === 1", 0.2)
+    js("btn('servers-panel', 'Cancel').click(); later('extra_version_choices'); later('servers_save'); btn('servers-panel', 'Add server').click()")
+    soft("no saving before the versions are known", "btn('servers-panel', 'Save').disabled", 0.2)
+    js("answer('extra_version_choices', {ok: true, choices: []})")
+    soft("and saving after", "!btn('servers-panel', 'Save').disabled")
+    js("btn('servers-panel', 'Cancel').click(); later('servers_delete')")
+    js("(b => { b.click(); b.click(); })(el('servers-panel').querySelector('[aria-label^=Delete]'))")
+    soft("a double click asks once about deleting", "asked.servers_delete === 1")
+    js("esc(); fakes = {}; void 0")
+
+    # Friends.
+    js("press('friends-toggle')")
+    expect("a friend", "el('friends-panel').querySelector('[aria-label^=\"Nickname\"]')")
+    js("el('friends-panel').querySelector('[aria-label^=\"Nickname\"]').click(); fakes.friends_send_mods = () => Promise.resolve({ok: false, cancelled: true});"
+       "btn('friends-panel', 'Send my mods').click()")
+    time.sleep(0.2)
+    soft("a cancelled send says nothing", "!el('friends-panel').innerText.includes('Looking up your mods')", 0.3)
+    js("esc(); fakes = {}; void 0")
+
+    # Settings of another instance.
+    open_instance("1.21.1", instance)
+    js("__maestro.versions.onLoaded({versions: [{version: '1.21.1', optimizedInstalled: true, fabricInstalled: true, vanillaInstalled: true}],"
+       f" packs: [], instances: {json.dumps(api._instances)}}})")
+    expect("the instance again", "el('instance-settings')?.offsetWidth")
+    js("press('instance-settings')")
+    soft("Optimized and Fabric can both be copied from", "(o => o.some(n => n.endsWith('Optimized')) && o.some(n => n.endsWith('Fabric')))([...el('settings-from').options].map(n => n.textContent))")
+    js("press('transfer-back'); fakes.settings_look = () => Promise.resolve({ok: false, error: 'Locked'}); press('instance-new')")
+    js(change("settings-from", "0"))
+    expect("a failed look says so", f"{text}.includes('Locked')")
+    soft("nothing is created without the settings that were asked for", "el('instance-save').disabled", 0.3)
+    js(change("settings-from", ""))
+    soft("without settings it goes on", "!el('instance-save').disabled")
+    js("fakes = {}; void 0")
+
+    # Another launcher.
+    js("press('instance-import')")
+    expect("the import page", "el('launchers-pick')?.offsetWidth")
+    js("later('launchers_pick'); el('launchers-pick').click(); el('launchers-pick').click()")
+    soft("a double click opens one folder dialog", "asked.launchers_pick === 1")
+    js("answer('launchers_pick', {ok: false, cancelled: true}); delete fakes.launchers_pick; void 0")
+    time.sleep(0.1)
+    js("press('launchers-pick')")
+    boxes = "[...document.querySelectorAll('#launchers-results input')]"
+    expect("instances to import", f"{boxes}.length === 3")
+    js(f"later('launchers_import'); {boxes}[1].click(); press('launchers-import')")
+    soft("the ticks are locked while it copies", f"{boxes}.every(b => b.disabled)")
+    js("esc(); press('instances-toggle')")
+    expect("left and back", "el('instance-new')?.offsetWidth")
+    js("press('instance-new'); press('instance-import')")
+    expect("the import page again", f"{boxes}.length === 3")
+    soft("it still says what is copied", f"{text}.includes('Copying.') && {boxes}.map(b => Number(b.checked)).join('') === '010'")
+    js("__maestro.launchers.onComplete({ok: false, error: 'Stopped'})")
+    soft("a failed import can be repeated", f"{boxes}.map(b => Number(b.disabled)).join('') === '001' && !el('launchers-import').disabled")
+    js("fakes = {}; void 0")
+
+    # Worlds, screenshots, launch options, deleting, modpacks.
+    api._worlds = [{"root": "own", "folder": name, "name": name, "size": 1, "version": "1.21.1", "lastPlayed": 0, "readable": opens, "opens": opens}
+                   for name, opens in (("good", True), ("bad", False))]
+    open_instance("1.21.1", instance)
+    js("fakes.world_action = () => Promise.resolve({ok: false, error: 'Disk full'}); press('instance-tab-worlds')")
+    play = "[...el('worlds-drop').querySelectorAll('[data-key^=\"world/\"]')].map(w => Number(w.querySelector('.x-button--primary').disabled)).join('')"
+    expect("a world that can't be opened", f"{play} === '01'")
+    js("btn('worlds-drop', 'Back up').click()")
+    expect("a failed backup says so", f"{text}.includes('Disk full')")
+    soft("a world that can't be opened stays so", f"{play} === '01'", 0.2)
+    js("""fakes.screenshots_list = offset => { if (offset) return Promise.resolve({ok: false, error: 'Gone'});
+              __maestro.screenshots.onList({offset: 0, total: 9, shots: [{place: 'own', name: 'a.png', taken: 1}]}); return Promise.resolve({ok: true}); };
+          press('instance-tab-screenshots')""")
+    expect("more screenshots", "el('screenshots-more')")
+    js("press('screenshots-more')")
+    expect("a failed page says so", f"{text}.includes('Gone')")
+    soft("Show more can be repeated", "!el('screenshots-more').disabled")
+    js("press('instance-tab-launch'); el('instance-java-options').value = '-Xmx9G'; press('instance-java-options-save')")
+    expect("refused", f"{text}.includes('Leave out -Xmx.')")
+    soft("a refused option stays to be corrected", "el('instance-java-options').value === '-Xmx9G' && !el('instance-java-options-save').disabled")
+    js("press('instance-tab-manage'); fakes.instance_contents = () => Promise.resolve({ok: false, error: 'Unreadable'}); press('instance-delete')")
+    expect("deleting something unreadable", f"{text}.includes('Unreadable')")
+    soft("it is not still looking", f"!{text}.includes('Looking at what')", 0.2)
+    js("fakes = {}; Maestro.refreshVersions(); void 0")
+    expect("the modpack is listed", "Maestro.instanceChoices().private.some(i => i.variant === 'pack:pack-example')")
+    open_instance("1.20.1", "pack:pack-example")
+    js("later('pack_versions'); later('pack_update'); press('instance-pack-update'); press('instance-pack-file')")
+    expect("updating from a file", "asked.pack_update === 1")
+    js("__maestro.instances.onPackVersions({variant: 'pack:pack-example', versions: [{id: 'n', label: 'New'}]});"
+       "answer('pack_update', {ok: false, cancelled: true})")
+    soft("versions that came meanwhile are not lost", "el('instance-pack-version').innerText.includes('New') && !el('instance-pack-save').disabled")
+
+    # Storage.
+    js("esc(); fakes = {}; press('settings-toggle'); document.querySelector('[data-section=storage]').click()")
+    expect("measured", "el('storage-keep')")
+    js(change("storage-keep", "5"))
+    expect("measured again", "el('storage-keep')?.value === '5' && el('storage-clean')")
+    js("__maestro.storage.onReport({keep: 1, totals: [], items: [{id: 'old', label: 'Late report', size: 1, count: 1, usedBy: ''}]})")
+    soft("a late answer about another number is not shown", "!el('storage-view').innerText.includes('Late report')", 0.2)
+    js("window.pywebview.api = kept; esc(); Maestro.selectInstance({variant: 'optimized', version: '1.21.1'})")
+    if broken:
+        raise AssertionError("Back again: " + "; ".join(broken))
 
 
 def big_scenario(api: Fixture, js, expect) -> None:
@@ -1869,7 +2059,7 @@ def big_scenario(api: Fixture, js, expect) -> None:
 
     api._servers = [{"id": f"s{i}", "name": f"Server {i}", "address": f"s{i}.example", "versionLabel": "Fabric"} for i in range(150)]
     js("el('servers-toggle').click()")
-    rows = "document.querySelectorAll('#servers-panel .x-list > .x-item')"
+    rows = "document.querySelectorAll('#servers-panel .x-list > .x-item--server')"
     expect("150 servers are listed", f"{rows}.length === 150")
     js(f"window.untouched = {rows}[1]; {rows}[0].querySelectorAll('button')[1].focus()")
     js("__maestro.serverList.onPing({more: true, results: {s0: {online: true, motd: 'Hello', players_online: 1, players_max: 2}}})")
@@ -2084,6 +2274,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         crash_scenario(api, js, expect)
         badmod_scenario(api, js, expect)
         broken_scenario(api, js, expect)
+        hunt_scenario(api, js, expect)
         js("press('settings-toggle'); document.querySelector('[data-theme-option=slate]').click()")
         expect("theme saved", "document.documentElement.dataset.theme === 'slate' && localStorage.getItem('maestro.theme') === 'slate'")
         js("press('motion-toggle')")

@@ -37,8 +37,14 @@
 
   function load(offset) {
     ui.api().screenshots_list(offset).then(function (result) {
-      if (result && !result.ok && target) target.fail(result.error);
+      if (result && !result.ok) failed(result.error);
     });
+  }
+
+  function failed(error) {
+    var more = document.getElementById("screenshots-more");
+    if (more) more.disabled = false;
+    if (target) target.fail(error);
   }
 
   function tile(shot, index) {
@@ -157,7 +163,7 @@
     close: close,
     onList: function (payload) {
       if (!target || !target.isOpen()) return;
-      if (payload.error) return target.fail(payload.error);
+      if (payload.error) return failed(payload.error);
       total = payload.total;
       var known = {};
       shots = payload.offset ? shots : [];

@@ -22,7 +22,7 @@
   function say(text, tone) { if (open()) place.message(text, tone); }
   function fail(error) { if (open()) place.fail(error); }
 
-  var chooseButton = button("world-choose", t("Choose file…"), pick);
+  var chooseButton = button("world-choose", t("Choose file…"), ui.once(pick));
   var strip = h("div", { class: "x-dropzone w-strip" }, [h("div", { text: t("Drop a world's .zip here") }), chooseButton]);
   var name = h("div", { class: "x-item__name i-wrap" });
   var about = h("div", { class: "x-hint" });
@@ -47,7 +47,7 @@
   /* ------------------------------------------------------------- choosing -- */
 
   function pick() {
-    ui.api().world_pick().then(function (result) {
+    return ui.api().world_pick().then(function (result) {
       if (result && !result.ok && !result.cancelled) fail(result.error);
     });
   }

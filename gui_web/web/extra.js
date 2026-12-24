@@ -169,6 +169,19 @@
     else node.removeAttribute("data-tone");
   }
 
+  // For a button that opens a Windows dialog: a double click opened two of them.
+  function once(action) {
+    var waiting = false;
+    return function () {
+      if (waiting) return;
+      var answer = action.apply(this, arguments);
+      if (!answer) return;
+      waiting = true;
+      function done() { waiting = false; }
+      answer.then(done, done);
+    };
+  }
+
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
   }
@@ -432,7 +445,7 @@
   });
   var packDropzone = h("div", { class: "x-dropzone", id: "xpack-dropzone" }, [
     h("div", { text: t("Drop a .mrpack file here") }),
-    h("button", { class: "x-button x-button--small", type: "button", text: t("Choose file…"), onclick: choosePackFile })
+    h("button", { class: "x-button x-button--small", type: "button", text: t("Choose file…"), onclick: once(choosePackFile) })
   ]);
   ["dragenter", "dragover"].forEach(function (t) {
     packDropzone.addEventListener(t, function () { packDropzone.classList.add("is-active"); });
@@ -528,6 +541,7 @@
         clear(modsList);
         modsSummary.hidden = true;
         setModsControls(false);
+        modsProgress.hide();
       }
       mods.selection = selection;
       mods.key = key;
@@ -743,6 +757,7 @@
       setMessage(modsMessage, payload.message, "error");
     },
     onProgress: function (payload) {
+      if (payload.key !== mods.key) return;
       modsProgress.show(maestro().progressText(payload), payload.percent);
     },
     onUpdateDone: function (payload) {
@@ -768,7 +783,7 @@
       noBridge(packMessage);
       return;
     }
-    bridge.packs_pick_file().then(function (r) {
+    return bridge.packs_pick_file().then(function (r) {
       if (r && r.cancelled) return;
       if (!r || !r.ok) {
         setMessage(packMessage, (r && r.error) || t("Couldn't open the file picker."), "error");
@@ -869,6 +884,7 @@
       setMessage(packMessage, payload.message, "info");
     },
     onError: function (payload) {
+      if (payload.drop && pack.installing) return; // Not about the pack that is being installed.
       setPackInstalling(false);
       packProgress.hide();
       setMessage(packMessage, payload.message, "error");
@@ -894,7 +910,7 @@
 
   // Add / Edit
   var formName = h("input", { class: "x-input", type: "text", maxlength: "64", autocomplete: "off", spellcheck: "false", placeholder: t("My friends' server") });
-  var formAddress = h("input", { class: "x-input", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "play.example.com or 1.2.3.4:25565" });
+  var formAddress = h("input", { class: "x-input", type: "text", autocomplete: "off", spellcheck: "false", placeholder: t("play.example.com or 1.2.3.4:25565") });
   var formVersion = h("select", { class: "x-select", "aria-label": t("Version to join with") });
   var formMessage = h("div", { class: "x-note", hidden: true });
   var formSave = h("button", { class: "x-button x-button--strong", type: "button", text: t("Save"), onclick: saveServer });
@@ -1049,7 +1065,7 @@
           iconButton("edit", t("Edit {name}", {name: server.name}), function () { editServer(server); }),
           iconButton("up", t("Move up"), function () { moveServer(server, -1); }),
           iconButton("down", t("Move down"), function () { moveServer(server, 1); }),
-          iconButton("trash", t("Delete {name}", {name: server.name}), function () { deleteServer(server); })
+          iconButton("trash", t("Delete {name}", {name: server.name}), once(function () { return deleteServer(server); }))
         ])
       ])
     ]);
@@ -1061,6 +1077,8 @@
       noBridge(serversMessage);
       return;
     }
+    var asked = srv.asked = {};
+    formSave.disabled = true; // Until the versions are here, there is none to save.
     srv.editing = server;
     formName.value = server ? server.name : "";
     formAddress.value = server ? server.address : "";
@@ -1070,6 +1088,8 @@
     showServersView("edit");
     formName.focus();
     Promise.all([bridge.extra_version_choices(), currentSelection()]).then(function (answers) {
+      if (asked !== srv.asked) return; // Another server's form is open by now.
+      formSave.disabled = false;
       var r = answers[0];
       var selection = answers[1];
       clear(formVersion);
@@ -1108,7 +1128,7 @@
 
   function saveServer() {
     var bridge = api();
-    if (!bridge) return;
+    if (!bridge || formSave.disabled) return;
     var parts = (formVersion.value || "|").split("|");
     var payload = {
       id: srv.editing ? srv.editing.id : null,
@@ -1133,7 +1153,7 @@
   function deleteServer(server) {
     var bridge = api();
     if (!bridge) return;
-    bridge.servers_delete(server.id).then(function (r) {
+    return bridge.servers_delete(server.id).then(function (r) {
       if (r && r.cancelled) return;
       if (!r || !r.ok) {
         setMessage(serversMessage, (r && r.error) || t("Couldn't delete the server."), "error");
@@ -1190,6 +1210,7 @@
         setMessage(importMessage, (r && r.error) || t("Couldn't read Minecraft's server lists."), "error");
         return;
       }
+      clear(importList); // It may have been opened twice.
       srv.candidates = r.candidates;
       var fresh = r.candidates.filter(function (c) { return !c.saved; }).length;
       var notes = [];
@@ -1269,7 +1290,7 @@
 
   window.MaestroPanels = {
     h: h, api: api, railItem: railItem, register: registerPanel, close: closePanel,
-    setMessage: setMessage, iconButton: iconButton,
+    setMessage: setMessage, iconButton: iconButton, once: once,
     // A list of mods a friend sent: shown like any modpack, installed only by the button there.
     showModList: function (code, sender) {
       if (modsPanel.hidden) modsToggle.click();

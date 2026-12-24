@@ -78,6 +78,16 @@
     return bar;
   }
 
+  // The same button as in the list, which knows whether it is installed.
+  function refresh() {
+    var button = open && open.install;
+    if (!button) return;
+    var state = open.actions.button().getAttribute("data-state");
+    button.setAttribute("data-state", state);
+    button.disabled = state !== "not-installed";
+    button.textContent = open.actions.button().textContent;
+  }
+
   function close() {
     open = null;
     view.hidden = true;
@@ -98,6 +108,7 @@
   window.__maestro = window.__maestro || {};
   window.__maestro.details = {
     close: close,
+    refresh: refresh,
     open: function (project, title, version, actions) {
       open = { project: project, actions: actions, version: version };
       start(title);
@@ -128,10 +139,12 @@
           actions.install();
         });
         bar.appendChild(install);
+        open.install = install;
+        refresh();
       }
       view.appendChild(make("p", "", payload.description));
       view.appendChild(payload.version
-        ? facts([[t("Version"), payload.version.number], ["from", payload.version.date], ["", payload.version.type === "release" ? "" : payload.version.type]])
+        ? facts([[t("Version"), payload.version.number], [t("from"), payload.version.date], ["", {beta: t("beta"), alpha: t("alpha")}[payload.version.type]]])
         : make("p", "content-details__facts", 
             (payload.onlyBetas ? t("Only beta versions for Minecraft {version} yet.", {version: open.version}) : t("No version for Minecraft {version} yet.", {version: open.version}))));
       view.appendChild(facts([

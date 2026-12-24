@@ -45,6 +45,7 @@
 
   function show(report) {
     if (report.error) return fail(report.error);
+    if (report.keep !== keep) return; // Another number was chosen while this was measured.
     var most = Math.max.apply(null, report.totals.map(function (row) { return row.size; }).concat(1));
     var button = h("button", { class: "x-button x-button--danger", id: "storage-clean", type: "button" });
     var can = report.items.filter(function (item) { return !item.usedBy; });

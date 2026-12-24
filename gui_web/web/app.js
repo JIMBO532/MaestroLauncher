@@ -1865,7 +1865,10 @@
     });
   });
   preflightModsButton.addEventListener("click", function () {
+    var request = preflightResult && preflightResult.request;
     closePreflight();
+    // Join and Friends can start another version than the one beside Play.
+    if (request) window.Maestro.selectInstance(request);
     if (document.getElementById("mods-panel").hidden) document.getElementById("mods-toggle").click();
   });
   preflightRamButton.addEventListener("click", function () {
@@ -2786,7 +2789,7 @@
 
   // Content installs for the selection's mod loader, into the selected variant's folder:
   // Fabric · Optimized has its own, Fabric and Vanilla share one. With
-  // Vanilla selected the files land in Fabric's folder, but mods and shaders
+  // Vanilla selected the files land in Fabric's folder, but mods
   // only load once Fabric is what is played.
   function updateContentNote() {
     if (!contentVanillaNote) return;
@@ -2795,7 +2798,7 @@
       (isolated && isolated.loader === "vanilla")));
     contentVanillaNote.textContent = isolated
       ? t("This Vanilla instance can use resource packs. Choose an instance with a mod loader for mods and shaders.")
-      : t("Vanilla is selected. Mods and shaders install for Fabric and only load when you play Fabric or Optimized.");
+      : t("Vanilla is selected. Mods install into Fabric and only load when you play Fabric. Shaders need Fabric or Optimized.");
   }
 
   // How much room the dock and the readout under it need, measured rather
@@ -2905,6 +2908,13 @@
     });
   });
 
+  // What is on screen was looked up for another version, and would install for this one.
+  window.addEventListener("maestro-selection", function () {
+    if (!lastSearch || (lastSearch.version === currentSelection.version && lastSearch.variant === currentSelection.variant)) return;
+    clearResults();
+    showHint(contentText().search);
+  });
+
   function findResultRow(project) {
     return resultsList.querySelector('.content-panel__result[data-project="' + project + '"]');
   }
@@ -2973,6 +2983,7 @@
       var chosen = title.closest(".content-panel__result");
       window.__maestro.details.open(chosen.getAttribute("data-project"), title.textContent, currentSelection.version, {
         install: function () { chosen.querySelector(".content-panel__result-install").click(); },
+        button: function () { return chosen.querySelector(".content-panel__result-install"); },
         back: function () { title.focus(); }
       });
       return;
@@ -3013,6 +3024,7 @@
     if (!button) return;
     button.setAttribute("data-state", "not-installed");
     button.textContent = t("Install");
+    window.__maestro.details.refresh();
   }
 
   function chooseContentFiles() {
@@ -3069,6 +3081,7 @@
       var results = (payload && payload.results) || [];
       var offset = (payload && payload.offset) || 0;
       var search = lastSearch;
+      if (!search) return; // Another version or tab was chosen since.
       if (!offset) clearResults();
       lastSearch = search;
       showBundles();
@@ -3101,6 +3114,7 @@
       var row = findResultRow(payload.project);
       var button = row && row.querySelector(".content-panel__result-install");
       if (button) button.textContent = payload.percent + "%";
+      window.__maestro.details.refresh();
     },
     onInstallComplete: function (payload) {
       var row = findResultRow(payload.project);
@@ -3108,6 +3122,7 @@
       if (button) {
         button.setAttribute("data-state", "installed");
         button.textContent = t("Installed");
+        window.__maestro.details.refresh();
       }
     },
     // Nothing is downloaded yet: say what comes along and let them decide.
@@ -3210,7 +3225,14 @@
           return row.optimizedInstalled || row.fabricInstalled || row.vanillaInstalled;
         }).map(function (row) {
           return { version: row.version, variant: row.optimizedInstalled ? "optimized" : row.fabricInstalled ? "fabric" : "vanilla" };
-        })
+        }),
+        // Optimized has its own folder; Fabric and Vanilla share one.
+        folders: (versionsData || []).reduce(function (rows, row) {
+          if (row.optimizedInstalled) rows.push({ version: row.version, variant: "optimized", name: "Optimized" });
+          if (row.fabricInstalled) rows.push({ version: row.version, variant: "fabric", name: "Fabric" });
+          else if (row.vanillaInstalled) rows.push({ version: row.version, variant: "vanilla", name: "Vanilla" });
+          return rows;
+        }, [])
       };
     },
     // The selected instance was deleted: another selection, and a word about it.

@@ -115,13 +115,14 @@ class ExtraApi:
             LOG.exception("Checking whether the game is running failed")
             return True
 
-    def _x_progress(self, channel: str):
+    def _x_progress(self, channel: str, key: str = ""):
         """A progress callback that feeds both our panel and the shared bar,
-        rate-limited the same way Api._reporter() is."""
+        rate-limited the same way Api._reporter() is. ``key`` says which instance
+        it is about, for a panel that can show another one."""
 
         def emit(progress: Progress) -> None:
             payload = progress.to_dict()
-            self._push(channel, "onProgress", payload)
+            self._push(channel, "onProgress", {**payload, "key": key})
             self._push("job", "onProgress", payload)
 
         throttle = getattr(self._x_app(), "_Throttle", None)
@@ -479,7 +480,7 @@ class ExtraApi:
                 target["instance"],
                 target["minecraft"],
                 target["loader"],
-                on_progress=self._x_progress("modManager"),
+                on_progress=self._x_progress("modManager", key),
                 cancel_event=cancel,
                 allow_prerelease=prerelease,
             )
@@ -590,7 +591,7 @@ class ExtraApi:
             self._push(
                 "packImport",
                 "onError",
-                {"message": "That didn't look like a file. Drop a .mrpack file, or press Choose file."},
+                {"drop": True, "message": "That didn't look like a file. Drop a .mrpack file, or press Choose file."},
             )
             return
         self._push("packImport", "onFileDropped", {"path": paths[0], "extra": len(paths) - 1})

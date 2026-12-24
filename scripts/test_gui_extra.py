@@ -318,7 +318,7 @@ def test_mod_manager(tmp: Path) -> None:
         check("update all passes the beta choice on", asked[-2:] == [False, True], str(asked))
         check("update summary", done and "1 updated" in done[-1]["text"] and "1 up to date" in done[-1]["text"]
               and "1 skipped" in done[-1]["text"], str(done[-1:]))
-        check("progress pushed", window.pushed("modManager.onProgress"))
+        check("progress says which instance it is about", (window.pushed("modManager.onProgress") or [{}])[-1].get("key") == "1.21.1|fabric")
         check("busy released after update", api._busy is False)
 
         modmanager.update_all = slow_update
@@ -506,6 +506,7 @@ def test_packs(tmp: Path) -> None:
     check("drop forwarded", dropped and dropped[-1]["path"] == str(good) and dropped[-1]["extra"] == 1)
     api.packs_files_dropped({"dataTransfer": {"files": []}})
     check("empty drop explained", ".mrpack" in window.pushed("packImport.onError")[-1]["message"])
+    check("and marked as one, so it can't end a running install", window.pushed("packImport.onError")[-1].get("drop") is True)
 
     # Mods of an installed pack instance resolve to its own folder.
     folder = game / installer.INSTANCES_DIRNAME / "pack-test-pack"

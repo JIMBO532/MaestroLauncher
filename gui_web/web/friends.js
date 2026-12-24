@@ -165,11 +165,15 @@
     run("friends_take_mods", [who.id]).then(function (r) { if (look && r && r.ok) ui.showModList(r.code, called(who)); });
   }
   function sendMods() {
+    if (working) return;
     var selection = window.Maestro.selection() || {};
     var to = called(chosen);
     var waiting = run("friends_send_mods", [chosen.id, selection.version || "", selection.variant || ""]);
-    say(t("Looking up your mods…"));
-    waiting.then(function (r) { if (r && r.ok) say(t("Sent to {name}: {what}.", {name: to, what: r.message}), "ok"); });
+    if (working) say(t("Looking up your mods…"));
+    waiting.then(function (r) {
+      if (r && r.ok) say(t("Sent to {name}: {what}.", {name: to, what: r.message}), "ok");
+      else if (r && r.cancelled) say("");
+    });
   }
   function leave(action) {
     run(action, [chosen.id, chosen.name]).then(function (r) { if (r && r.ok) show("friends"); });
@@ -234,7 +238,7 @@
   function friendRow(friend) {
     var meta = STATUS_LABELS[friend.status] + (friend.activity ? " · " + friend.activity : "");
     if (friend.nickname) meta = friend.name + " · " + meta;
-    if (friend.muted) meta += " · Muted";
+    if (friend.muted) meta += " · " + t("Muted");
     return person({ id: friend.id, name: called(friend), favourite: friend.favourite }, meta, friend.status, [
       friend.joinable ? h("button", {
         type: "button", class: "x-button x-button--primary x-button--small", text: t("Join"),

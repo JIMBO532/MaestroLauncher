@@ -36,7 +36,7 @@
     });
   }
   function duration(seconds) {
-    if (seconds < 60) return seconds ? t("< 1 min") : "0 min";
+    if (seconds < 60) return seconds ? t("< 1 min") : t("{minutes} min", {minutes: 0});
     var hours = Math.floor(seconds / 3600);
     return hours ? t("{hours} h {minutes} min", {hours: hours, minutes: Math.floor(seconds / 60 % 60)}) : t("{minutes} min", {minutes: Math.floor(seconds / 60 % 60)});
   }
@@ -235,7 +235,7 @@
     var label = {create: t("New instance"), duplicate: t("Duplicate instance"),
                  rename: t("Rename instance"), export: t("Private .mrpack export")}[action];
     var input = h("input", { id: "instance-name", class: "x-input", type: "text",
-      placeholder: "e.g. Weekend survival", maxlength: "48", required: true, autocomplete: "off" });
+      placeholder: t("e.g. Weekend survival"), maxlength: "48", required: true, autocomplete: "off" });
     if (action === "rename") input.value = snapshot.name;
     if (action === "duplicate") input.value = t("{name} copy", {name: snapshot.name.slice(0, 43)});
     var releases = m.instanceChoices().releases.slice();
@@ -322,9 +322,14 @@
       row([button("instance-cancel", t("Cancel"), function () { show("manage"); }), confirm])
     ]));
     document.getElementById("instance-cancel").focus();
+    function failed(error) {
+      if (snapshot !== shown || view !== "delete") return;
+      what.textContent = "";
+      fail(error);
+    }
     ui.api().instance_contents(snapshot.version, snapshot.variant).then(function (found) {
       if (snapshot !== shown || view !== "delete") return;
-      if (!found || !found.ok) return fail(found && found.error);
+      if (!found || !found.ok) return failed(found && found.error);
       var worlds = found.worlds;
       var parts = [];
       if (worlds.length) {
@@ -335,7 +340,7 @@
       what.textContent = t("This deletes {what}. {size} MB in total.", {what: parts.join(", "), size: (found.size / 1048576).toFixed(1)});
       what.classList.toggle("i-warning", worlds.length > 0);
       confirm.disabled = false;
-    });
+    }, function () { failed(); });
   }
 
   function renderPackUpdate() {
@@ -426,12 +431,13 @@
     },
     onPackVersions: function (result) {
       var picker = document.getElementById("instance-pack-version");
-      if (!picker || pending || !snapshot || result.variant !== snapshot.variant) return;
+      if (!picker || !snapshot || result.variant !== snapshot.variant) return;
       var choices = result.versions.map(function (item) { return h("option", { value: item.id, text: item.label }); });
       if (!choices.length) {
         choices = [h("option", { value: "", text: result.error ? t("Could not look for updates") : t("This is the newest version") })];
       }
       picker.replaceChildren.apply(picker, choices);
+      if (pending) return; // An update from a file runs; it unlocks these when it ends.
       packReady();
       if (result.error) fail(result.error);
     },
@@ -456,7 +462,8 @@
     }
   };
 
-  async function change(control, operation, status) {
+  // ``typed`` is for what someone wrote: a refused one stays there to be corrected.
+  async function change(control, operation, status, typed) {
     if (control.disabled || pending) return;
     var token = serial;
     control.disabled = true;
@@ -464,7 +471,7 @@
       var result = await operation();
       if (token !== serial || panel.hidden) return;
       if (result && result.ok) return load(status);
-      render();
+      if (!typed) render();
       if (!result || !result.cancelled) fail(result && result.error);
     } catch (e) {
       if (token === serial) fail();
@@ -505,11 +512,11 @@
       return h("input", { id: id, class: "x-input", type: "text", inputmode: "numeric", maxlength: "4", "aria-label": label, placeholder: label });
     }
     var wide = side("instance-window-width", t("Width")), high = side("instance-window-height", t("Height"));
-    function saveWindow(control, value) {
-      change(control, function () { return bridge.set_instance_window(snapshot.version, snapshot.variant, value); }, t("Window saved for this selection."));
+    function saveWindow(control, value, typed) {
+      change(control, function () { return bridge.set_instance_window(snapshot.version, snapshot.variant, value); }, t("Window saved for this selection."), typed);
     }
     var custom = row([wide, high, button("instance-window-save", t("Save"), function (event) {
-      saveWindow(event.currentTarget, wide.value.trim() + "x" + high.value.trim());
+      saveWindow(event.currentTarget, wide.value.trim() + "x" + high.value.trim(), true);
     })]);
     custom.hidden = true;
     size.addEventListener("change", function () {
@@ -523,7 +530,7 @@
       message(t("Trying these with Java…"));
       change(saveFlags, function () {
         return bridge.set_instance_java_options(snapshot.version, snapshot.variant, flags.value, m.memoryMb());
-      }, t("Java options saved for this selection."));
+      }, t("Java options saved for this selection."), true);
     });
     body.append(
       field(t("Memory"), ram), field(t("Game window"), size), custom,

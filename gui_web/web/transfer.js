@@ -37,10 +37,11 @@
   function sources(target) {
     var known = m.instanceChoices();
     var rows = known.private.map(function (item) { return { version: item.version, variant: item.variant, label: item.name + " · " + item.version }; });
-    known.installed.forEach(function (item) {
-      rows.push({ version: item.version, variant: item.variant, label: t("Built-in {version}", {version: item.version}) });
+    known.folders.forEach(function (item) {
+      rows.push({ version: item.version, variant: item.variant, label: t("Built-in {version}", {version: item.version}) + " · " + item.name });
     });
-    return rows.filter(function (item) { return !target.variant || item.variant !== target.variant || item.version !== target.version; });
+    function folder(variant) { return variant === "vanilla" ? "fabric" : variant; }
+    return rows.filter(function (item) { return !target.variant || folder(item.variant) !== folder(target.variant) || item.version !== target.version; });
   }
 
   // Which instance to copy from and what. ``target`` says where it goes; a new instance has no variant yet.
@@ -71,8 +72,9 @@
       }
       ui.api().settings_look(source.version, source.variant, to.version, to.variant || "").then(function (result) {
         if (number !== asked) return;
-        waiting = false;
+        // Still waiting after an error: going on would leave out the settings that were asked for.
         if (!result || !result.ok) return failed(result && result.error);
+        waiting = false;
         boxes.forEach(function (box, at) {
           var there = result.items.indexOf(KINDS[at][0]) >= 0;
           box.input.disabled = !there;
@@ -84,7 +86,7 @@
           : result.fits === "newer" ? t("These settings are from a newer Minecraft. {version} may reset some of them.", {version: to.version})
           : result.fits === "unknown" ? t("The launcher can't tell which Minecraft is newer. Some settings may be reset.") : "", "warn");
         changed();
-      }, function () { if (number === asked) { waiting = false; failed(); } });
+      }, function () { if (number === asked) failed(); });
     }
     from.addEventListener("change", function () { look(false); });
     return {
@@ -278,17 +280,20 @@
 
   function openLaunchers(tab) {
     var before = list;
-    list = { tab: tab, found: before && before.working ? before.found : null, working: !!(before && before.working) };
+    list = { tab: tab, found: before && before.working ? before.found : null, working: !!(before && before.working), picked: before && before.picked };
     list.results = h("div", { class: "i-form", id: "launchers-results" });
-    list.pick = button("launchers-pick", t("Choose folder…"), function () {
-      ui.api().launchers_pick().then(function (result) { if (result && !result.ok && !result.cancelled) found(result); });
-    });
+    list.pick = button("launchers-pick", t("Choose folder…"), ui.once(function () {
+      return ui.api().launchers_pick().then(function (result) { if (result && !result.ok && !result.cancelled) found(result); });
+    }));
     tab.body.append(h("div", { class: "i-form" }, [
       h("div", { class: "i-heading", text: t("Import from another launcher") }),
       hint(t("Prism Launcher, MultiMC and CurseForge. Mods, worlds, packs and settings are copied. The other launcher keeps everything, and its logins are never touched.")),
       row([list.pick])
     ]), list.results);
-    if (list.found) return drawFound();
+    if (list.found) {
+      drawFound();
+      return tab.message(t("Copying. This can take a while with big worlds."));
+    }
     ui.api().launchers_find().then(function (result) { if (result && !result.ok) found(result); });
   }
 
@@ -317,14 +322,15 @@
     var page = list;
     var rows = page.found.instances;
     page.boxes = rows.map(function (item, at) {
-      return h("input", { type: "checkbox", class: "x-check", value: String(at), checked: false, disabled: !!item.problem, "aria-label": item.name });
+      return h("input", { type: "checkbox", class: "x-check", value: String(at), checked: page.working && page.picked.indexOf(at) >= 0, disabled: !!item.problem, "aria-label": item.name });
     });
     page.go = button("launchers-import", "", function () {
       if (page.working || m.isBusy()) return page.tab.fail(t("Wait for the current job to finish first."));
+      page.picked = chosen();
       page.working = true;
       lockFound();
       page.tab.message(t("Copying. This can take a while with big worlds."));
-      ui.api().launchers_import(page.found.id, chosen()).then(function (reply) {
+      ui.api().launchers_import(page.found.id, page.picked).then(function (reply) {
         if (reply && !reply.ok) imported(reply);
       }, function () { imported({ ok: false }); });
     }, true);
@@ -361,6 +367,7 @@
     var busy = list.working || m.isBusy();
     list.pick.disabled = busy;
     if (!list.found || !list.boxes) return;
+    list.boxes.forEach(function (box, at) { box.disabled = list.working || !!list.found.instances[at].problem; });
     var picked = chosen().length;
     if (!list.working) list.go.textContent = picked === 1 ? t("Import 1 instance") : t("Import {count} instances", {count: picked});
     list.go.disabled = busy || !picked;

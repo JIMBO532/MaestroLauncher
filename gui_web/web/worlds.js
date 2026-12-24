@@ -46,13 +46,19 @@
     ui.api().world_action(action, place.selection.version, place.selection.variant, world.root || "", world.folder,
                           backup || "", !!copy).then(function (result) {
       if (result && result.ok) return;
-      lock(false);
+      unlock();
       place.fail(result && result.error);
     });
   }
 
   function lock(locked) {
     Array.prototype.forEach.call(list.querySelectorAll("button"), function (node) { node.disabled = locked; });
+  }
+
+  // Drawn again: some of the buttons were off before.
+  function unlock() {
+    if (data) render();
+    else lock(false);
   }
 
   // A row that turns into a question. Never a second click in the same place.
@@ -156,7 +162,7 @@
       if (!current(result)) return;
       if (result.ok) target.message(result.message, "ok");
       else {
-        lock(false);
+        unlock();
         target.fail(result.error);
       }
       load();

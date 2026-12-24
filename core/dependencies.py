@@ -380,8 +380,11 @@ def _wrong_version(jar: Jar, needed: Jar) -> bool:
     return _matches(jar.ranges.get(needed.mod_id, ""), needed.version) is False
 
 
-def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, loader: Optional[str]) -> None:
-    """Refuse a downloaded jar the loader would refuse, before it is in the mods folder."""
+def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, loader: Optional[str], there: Sequence[Jar] = ()) -> None:
+    """Refuse a downloaded jar the loader would refuse, before it is in the mods folder.
+
+    ``there`` are the mods it will run with, the ones about to be switched on included.
+    """
     meta = mods.read_fabric_metadata(path, loader)
     if not jar or not meta:
         return
@@ -390,6 +393,10 @@ def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, load
     for current in mods._enabled_mods(folder.parent, loader):
         if current.mod_id != meta.mod_id and (current.breaks.get(meta.mod_id) == "*" or meta.breaks.get(current.mod_id) == "*"):
             raise ModError(f"{jar.name} can't run together with {current.mod_id}. Turn one of them off in Mods first.")
+    for other in there:
+        if _wrong_version(jar, other):
+            raise ModError(f"{jar.name} needs another version of {other.name} than the one in Mods ({other.version}). "
+                           "Update that one first, then try again.")
 
 
 class _Changes:
@@ -455,7 +462,11 @@ def install(
             arrived: list[Path] = []
             here = _jars(folder, loader=loader)
             present = {name for jar in here for name in jar.provides}
-            for file in (*(need.file for need in plan.needs), plan.wanted):
+            waking = [jar for name in plan.enable if (jar := read_jar(folder / name, loader))]
+            for need in plan.needs:
+                if need.file.project_type != "mod":  # A resource pack some mod asks for.
+                    mods.download_file(need.file, root, on_progress=on_progress)
+            for file in (*(need.file for need in plan.needs if need.file.project_type == "mod"), plan.wanted):
                 path = _fetch(file, stage, folder, on_progress)
                 if path is None:
                     continue
@@ -465,7 +476,7 @@ def install(
                 twin = next((other for other in here if jar and jar.mod_id and other.mod_id == jar.mod_id), None)
                 if twin:
                     raise ModError(f"{twin.name} is already in Mods ({twin.path.name}). Use Check for updates there to get a newer one.")
-                _check(jar, path, folder, game_version, loader)
+                _check(jar, path, folder, game_version, loader, [*here, *waking])
                 arrived.append(path)
             for name in plan.enable:
                 if (folder / name).exists():

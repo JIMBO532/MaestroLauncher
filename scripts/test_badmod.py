@@ -89,6 +89,15 @@ class BadMod(unittest.TestCase):
                 state, _ = self.check(lambda on: bad in on, requires)
                 self.assertEqual((state.stage, state.suspects), (badmod.FOUND, (f"{bad}.jar",)))
 
+    def test_two_mods_that_bring_the_same_thing(self) -> None:
+        """Both off took the one that needs it along: everything was off, and every answer asked the same again."""
+        for name in ("one", "two"):
+            (self.folder / f"{name}.jar").write_bytes(jar(name, provides=["shared"]))
+        self.put("user", "shared")
+        for culprit in ("one", "two", "user"):
+            state, _ = self.check(lambda on, culprit=culprit: culprit in on)
+            self.assertIn(f"{culprit}.jar", state.suspects)
+
     def test_two_that_only_crash_together(self) -> None:
         for number in range(12):
             self.put(f"m{number}")

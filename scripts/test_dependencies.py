@@ -107,6 +107,24 @@ class InstallWithNeeds(Helpers):
         dependencies.install(plan, self.root, "1.21.1")
         self.assertEqual(set(declared(self.folder)), {"lamp", "fabric-api"})
 
+    def test_a_version_that_does_not_fit_is_not_switched_on(self) -> None:
+        """The loader refuses the pair, so the game would not start any more."""
+        self.add("rope")
+        self.service.add("lamp", "LAMP", jar("lamp", depends={"rope": ">=2.0"}), requires=["ROPE"])
+        self.install("rope")
+        for on in (False, True):
+            modmanager.set_enabled(self.root, "rope-1.0.0.jar" + ("" if not on else ".disabled"), on)
+            before = self.files()
+            with self.assertRaisesRegex(mods.ModError, "needs another version of Rope"):
+                self.install("lamp")
+            self.assertEqual(self.files(), before)
+
+    def test_a_resource_pack_a_mod_needs(self) -> None:
+        self.service.add("stones", "STONES", b"zip", project_type="resourcepack", loaders=["minecraft"], filename="stones.zip")
+        self.add("lamp", ["stones"])
+        self.install("lamp")
+        self.assertEqual({name.replace("\\", "/") for name in self.files()}, {"mods/lamp-1.0.0.jar", "resourcepacks/stones.zip"})
+
     def test_a_circle_back_to_a_switched_off_copy(self) -> None:
         """Found in review: installing it by its page name switched the old copy on and added a second one."""
         self.add("alpha", ["beta"], ["beta"])

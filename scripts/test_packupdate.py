@@ -144,6 +144,20 @@ class PackUpdates(Base):
         self.assertNotIn("mods/same-1.jar", self.fetched, "a file that is there is not downloaded again")
         self.assertFalse((self.folder / packupdate.WORK).exists())
 
+    def test_a_name_in_other_letters_is_the_same_file(self) -> None:
+        """Windows has one file for both names; the mod was put in and taken out again as the old one."""
+        for content in (jar("sodium", "1"), jar("sodium", "3")):
+            path = self.pack("3.0", {"mods/Sodium-1.jar": content}, {})
+            self.assertEqual(self.update(path).replaced, [])
+            self.assertEqual({name.lower() for name in self.mods() if "odium" in name}, {"sodium-1.jar"})
+            self.assertEqual((self.folder / "mods" / "sodium-1.jar").read_bytes(), content)
+            shutil.rmtree(self.folder)
+            self.installed = mrpack.install_pack(self.one, self.game, slug="example")
+
+    def test_your_own_jar_under_the_packs_name_is_mentioned(self) -> None:
+        self.write("mods/sodium-1.jar", jar("sodium", "1-mine"))
+        self.assertEqual(self.update().replaced, ["sodium-1.jar"])
+
     def test_there_and_back_again(self) -> None:
         self.play()
         self.update()

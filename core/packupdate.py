@@ -116,18 +116,21 @@ def _plan(root: Path, old: dict[str, dict], new: dict[str, dict]) -> _Plan:
             if jar and jar.mod_id:
                 on_disk.setdefault(jar.mod_id, f"mods/{path.name}")
     old_mods = {entry["mod"] for entry in old.values() if entry.get("mod")}
+    # Windows sees Demo.jar and demo.jar as one file, so they are one here too.
+    brought = {relative.lower(): entry for relative, entry in old.items()}
+    staying = {relative.lower() for relative in new}
 
     taken: set[str] = set()
 
     def take(relative: str) -> None:
-        if relative not in taken:
-            taken.add(relative)
+        if relative.lower() not in taken:
+            taken.add(relative.lower())
             plan.take.append(relative)
 
     for relative, entry in new.items():
         if relative.lower().startswith("saves/"):
             continue
-        before = old.get(relative)
+        before = brought.get(relative.lower())
         here = _present(root, relative)
         same_file = here and _sha1(root / here) == entry["sha1"]
         if same_file:
@@ -140,7 +143,8 @@ def _plan(root: Path, old: dict[str, dict], new: dict[str, dict]) -> _Plan:
                     continue
                 plan.put[relative] = relative
                 continue
-            if here.removesuffix(OFF) not in old:
+            installed = brought.get(here.removesuffix(OFF).lower())
+            if not installed or _sha1(root / here) != installed["sha1"]:
                 plan.replaced.append(Path(here).name)
             take(here)
             plan.put[relative] = relative + (OFF if here.endswith(OFF) else "")
@@ -154,10 +158,10 @@ def _plan(root: Path, old: dict[str, dict], new: dict[str, dict]) -> _Plan:
             plan.kept.append(relative)
 
     for relative, entry in old.items():
-        if relative in new or relative.lower().startswith("saves/"):
+        if relative.lower() in staying or relative.lower().startswith("saves/"):
             continue
         here = _present(root, relative)
-        if here and here not in taken and _sha1(root / here) == entry["sha1"]:
+        if here and here.lower() not in taken and _sha1(root / here) == entry["sha1"]:
             take(here)
     return plan
 

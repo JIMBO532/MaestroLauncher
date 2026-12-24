@@ -275,6 +275,11 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             check("a corrupt zip raises ImportFileError", False, f"leaked {type(exc).__name__}")
 
+        cut = source_dir / "cut.jar"
+        cut.write_bytes(jar.read_bytes()[:-30])
+        check("a jar cut short is refused, not added", import_file(cut, game_dir).error is not None
+              and not (game_dir / "mods" / "cut.jar").exists())
+
         try:
             identify(source_dir / "nope.jar")
             check("a missing file raises", False, "nothing raised")

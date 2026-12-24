@@ -101,11 +101,12 @@ def _split(jars: dict[str, Jar], crowd: set[str], suspects: list[str]) -> set[st
                     key=lambda item: (len(item[0].intersection(suspects)), item[1].lower()))
     off: set[str] = set()
     for group, _ in groups:
-        together = off | group
+        # Not just both groups: with two mods that bring the same thing off, whoever needs it goes too.
+        together = _with_dependents(jars, crowd, off | group)
         count = len(together.intersection(suspects))
         if count <= math.ceil(len(suspects) / 2) or (not off and count < len(suspects)):
             off = together
-    return _with_dependents(jars, crowd, off) if off else off
+    return off
 
 
 def _next(data: dict, jars: dict[str, Jar]) -> dict:

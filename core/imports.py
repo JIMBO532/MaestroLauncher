@@ -144,6 +144,7 @@ def identify(path: Path | str) -> FileKind:
 
     suffix = source.suffix.lower()
     if suffix == ".jar":
+        _open_zip(source).close()
         return FileKind.MOD
     if suffix != ".zip":
         return FileKind.UNKNOWN

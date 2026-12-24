@@ -46,6 +46,7 @@ class Manifest:
     hard_breaks: tuple[str, ...] = ()  # those that can never run beside it
     packed: tuple[str, ...] = ()  # jars inside this one
     client: bool = True
+    ranges: dict[str, str] = field(default_factory=dict)  # which versions of what it needs (Fabric and Quilt)
 
 
 def read(archive: zipfile.ZipFile, loader: Optional[str] = None) -> Manifest:
@@ -107,6 +108,7 @@ def _fabric(data: dict) -> Manifest:
         data.get("icon"), _text(_table(data.get("depends")).get("minecraft")),
         tuple(_names(data.get("provides"))), _wanted(_names(data.get("depends"))), breaks, tuple(hard),
         tuple(_text(entry.get("file")) for entry in _tables(data.get("jars"))), data.get("environment") != "server",
+        {str(name): str(versions) for name, versions in _table(data.get("depends")).items()},
     )
 
 
@@ -132,6 +134,7 @@ def _quilt(data: dict) -> Manifest:
         meta.get("icon"), "" if minecraft == "?" else minecraft, tuple(name for name, _ in entries("provides")),
         _wanted(list(needs)), breaks, tuple(name for name, versions in breaks.items() if versions == "*"),
         tuple(_names(loader.get("jars"))), _table(data.get("minecraft")).get("environment") != "dedicated_server",
+        needs,
     )
 
 

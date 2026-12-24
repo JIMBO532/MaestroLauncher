@@ -129,17 +129,39 @@ class Bundles(unittest.TestCase):
         self.assertEqual([m.title for m in report.skipped], ["Bad", "Chain", "Missing", "Direct"])
         self.assertEqual(set(self.files()), {"good-1.0.0.jar"})
 
+    def test_a_wrapper_around_packed_mods(self) -> None:
+        """Kotlin for Forge names itself only in the jars inside it."""
+        inner = archive({"META-INF/neoforge.mods.toml": '[[mods]]\nmodId="kotlinforforge"\nversion="5"'})
+        self.add("lamp", archive({"META-INF/neoforge.mods.toml": '[[mods]]\nmodId="lamp"\nversion="1"\n[[dependencies.lamp]]\n'
+                                  'modId="kotlinforforge"\ntype="required"\nversionRange="[5,)"'}), loaders=["neoforge"], requires=["KFF"])
+        self.api.add("kff", "KFF", archive({"META-INF/jarjar/metadata.json": {"jars": [{"path": "META-INF/jarjar/inner.jar"}]},
+                                            "META-INF/jarjar/inner.jar": inner}), loaders=["neoforge"])
+        self.add("odd", archive({"readme.txt": "nothing"}), loaders=["neoforge"])
+        report = self.install("LAMP", "ODD", loader="neoforge")
+        self.assertEqual((report.installed, report.needed), (("Lamp",), ("Kff",)))
+        self.assertEqual([item.title for item in report.skipped], ["Odd"])
+        self.assertFalse(dependencies.missing_mods(self.root, "neoforge"))
+
+    def test_a_pinned_dependency_there_in_another_version_that_fits(self) -> None:
+        old = self.add("sodium", jar("sodium", "0.8.14"), version="0.8.14")
+        self.add("sodium", jar("sodium", "0.8.15"), version="0.8.15")
+        self.add("iris", jar("iris", depends={"sodium": ["0.8.x"]}), dependencies=[
+            {"project_id": "SODIUM", "dependency_type": "required", "version_id": old["id"]}])
+        report = self.install("SODIUM", "IRIS")
+        self.assertEqual((report.installed, report.skipped), (("Sodium", "Iris"), ()))
+        self.assertEqual(set(self.files()), {"sodium-0.8.15.jar", "iris-1.0.0.jar"})
+
     def test_pinned_dependency_cannot_replace_the_players_build(self) -> None:
         old = self.add("sodium")
         self.add("sodium", jar("sodium", "2"), version="2")
-        self.add("iris", dependencies=[
+        self.add("iris", jar("iris", depends={"sodium": "1.x"}), dependencies=[
             {"project_id": "SODIUM", "dependency_type": "required", "version_id": old["id"]}])
         for suffix in (".disabled", ""):
             path = "mine.jar" + suffix
             self.put(path, self.api.files["sodium-2.jar"])
             before = self.files()
             result = self.install("IRIS")
-            self.assertEqual([item.title for item in result.skipped], ["Iris"])
+            self.assertEqual([item.reason for item in result.skipped], ["Iris needs another version of Sodium."])
             self.assertEqual(self.files(), before)
             (self.folder / path).unlink()
 

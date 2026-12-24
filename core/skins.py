@@ -305,6 +305,16 @@ def load_cached_skin(cache_dir: Path | str, uuid: str) -> Optional[bytes]:
     return data
 
 
+def forget_cached_skin(cache_dir: Path | str, uuid: str) -> None:
+    """Remove a cached picture that is not worn any more, so that it does not come back offline."""
+    stem = _cache_stem(cache_dir, uuid)
+    for suffix in (".png", ".json"):
+        try:
+            stem.with_suffix(suffix).unlink(missing_ok=True)
+        except OSError:
+            pass  # Only a convenience, see _texture.
+
+
 def _cached_url(stem: Path) -> Optional[str]:
     try:
         meta = json.loads(stem.with_suffix(".json").read_text("utf-8"))

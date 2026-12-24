@@ -143,20 +143,16 @@ class _Batch:
             mrpack._check_relative_path(file.filename)
             path = mods.download_file(file, self.stage / str(len(self.downloads)), on_progress=self.progress)
             jar = dependencies.read_jar(path, self.loader)
-            if not jar or not jar.mod_id:
-                raise ModError(f"Could not read {file.filename}. Download the mods again.")
+            if not jar or not jar.provides:
+                raise _Skip("This file is not a mod for this loader.")
             self.downloads[file] = jar
         return self.downloads[file]
 
     def present(self, project: str, exact: str) -> bool:
+        """Whether it goes in or is there. In another version than ``exact`` is fine unless a jar says no, see include."""
         self.check_cancel()
-        active = next((f for path, f in self.local.items()
-                       if f.project_id == project and modmanager._is_enabled_name(path.name)), None)
-        planned = next((item for item in self.accepted.values() if item.project == project), None)
-        file = active or (planned.build if planned else self.off.get(project))
-        if exact and file and file.version_id != exact:
-            raise _Skip("A required mod is already installed in a different version.")
-        return bool(active or planned)
+        return (any(file.project_id == project and modmanager._is_enabled_name(path.name) for path, file in self.local.items())
+                or any(item.project == project for item in self.accepted.values()))
 
     def include(self, jar: Jar, project: str, file: Optional[ModFile]) -> Optional[ModFile]:
         if not jar.client:
@@ -170,6 +166,9 @@ class _Batch:
                 return None
             if dependencies._conflict(jar, other):
                 raise _Skip(f"{jar.name} can't run together with {other.name}.")
+            for one, needed in ((jar, other), (other, jar)):
+                if dependencies._wrong_version(one, needed):
+                    raise _Skip(f"{one.name} needs another version of {needed.name}.")
         if len(self.accepted) >= dependencies.MAX_MODS:
             raise ModError("This mod asks for too many other mods, so it was not installed.")
         self.accepted[jar.path] = _Ready(jar, project, file)

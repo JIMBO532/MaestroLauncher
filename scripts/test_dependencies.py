@@ -231,6 +231,25 @@ class Breaks(Base):
                 self.assertEqual(dependencies._conflict(a, b), expected)
                 self.assertEqual(dependencies._conflict(b, a), expected)
 
+    def test_a_wrong_version_is_only_one_that_surely_is(self) -> None:
+        for constraint, version, wrong in (
+            ("0.8.x", "0.8.15+mc1.21.1", False), ("0.8.x", "0.7.3", True), (["0.5.x", "0.6.x"], "0.6.1", False), ("0.8.*", "0.8", False),
+            ("1.x", "10.2", True), ("*", "odd", False), ("0.8.x", "0.8.0-beta.1", False), (">=2", "1.9", True), ("^2", "1.9", False),
+            (">=2 || ~1.8", "1.9", False), ([], "1", False),
+        ):
+            with self.subTest(constraint=constraint, version=version):
+                iris, sodium = self.root / "iris.jar", self.root / "sodium.jar"
+                iris.write_bytes(jar("iris", depends={"sodium": constraint}))
+                sodium.write_bytes(jar("sodium", version))
+                dependencies._cache.clear()
+                self.assertEqual(dependencies._wrong_version(dependencies.read_jar(iris), dependencies.read_jar(sodium)), wrong)
+
+    def test_two_renderers_never_go_together(self) -> None:
+        one, two = self.root / "a.jar", self.root / "b.jar"
+        one.write_bytes(jar("vulkanmod", "0.5.2"))
+        two.write_bytes(jar("sodium", "0.5.13+mc1.20.1"))
+        self.assertTrue(dependencies._conflict(dependencies.read_jar(one), dependencies.read_jar(two)))
+
 
 class Missing(Helpers):
     """What the check before Play sees, from the jars alone."""

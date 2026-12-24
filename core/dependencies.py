@@ -53,6 +53,7 @@ class Jar:
     version: str = ""
     minecraft: str = ""
     breaks: dict[str, str] = field(default_factory=dict, hash=False)
+    ranges: dict[str, str] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)
@@ -119,10 +120,16 @@ def read_jar(path: Path, loader: Optional[str] = None) -> Optional[Jar]:
                 _cache.move_to_end(key)
                 return _cache[key]
         with zipfile.ZipFile(path) as archive:
-            data = modfile.read(archive, loader)
+            try:
+                data = modfile.read(archive, loader)
+            except KeyError:  # Kotlin for Forge is only a shell around the mods packed inside it.
+                packed = modfile._packed(archive) if loader in ("forge", "neoforge", None) else ()
+                if not packed:
+                    raise
+                data = modfile.Manifest("", packed=packed)
             jar: Optional[Jar] = Jar(path, data.mod_id, data.name or data.mod_id or path.name,
                                      frozenset(_provided(archive, data, loader)), data.needs, data.client,
-                                     data.version, data.minecraft, data.breaks)
+                                     data.version, data.minecraft, data.breaks, data.ranges)
     except modfile.BAD_JAR:
         return None
     with _cache_lock:
@@ -279,18 +286,18 @@ _COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": ope
 _NUMBER = r"[0-9]{1,10}(?:\.[0-9]{1,10})*(?:\+[A-Za-z0-9.-]+)?"
 
 
-def _matches(constraint: str, version: str) -> bool:
-    """Only definite matches. Fabric lists and || are alternatives, spaces mean AND."""
+def _matches(constraint: str, version: str) -> Optional[bool]:
+    """None when it can't be told for sure. Fabric lists and || are alternatives, spaces mean AND."""
     if not constraint or len(constraint) > 1024:
-        return False
+        return None
     ranges = [constraint]
     if constraint.startswith("["):
         try:
             ranges = ast.literal_eval(constraint)  # modfile stores Fabric lists as their string representation.
         except (ValueError, SyntaxError, RecursionError):
-            return False
+            return None
         if not isinstance(ranges, list) or not all(isinstance(item, str) for item in ranges):
-            return False
+            return None
 
     def parts(value: str) -> tuple[int, ...]:
         numbers = [int(n) for n in value.partition("+")[0].split(".")]
@@ -298,22 +305,38 @@ def _matches(constraint: str, version: str) -> bool:
             numbers.pop()
         return tuple(numbers)
 
-    def matches(term: str) -> bool:
+    def matches(term: str) -> Optional[bool]:
         if term == "*":
             return True
+        if not re.fullmatch(_NUMBER, version):
+            return None
+        family = re.fullmatch(r"([0-9]{1,10}(?:\.[0-9]{1,10})*)\.[xX*]", term)
+        if family:
+            wanted = [int(n) for n in family[1].split(".")]
+            have = [int(n) for n in version.partition("+")[0].split(".")]
+            return (have + [0] * len(wanted))[:len(wanted)] == wanted
         match = re.fullmatch(rf"(<=|>=|=|<|>)?({_NUMBER})", term)
-        if not match or not re.fullmatch(_NUMBER, version):
-            return False
-        return _COMPARISONS[match[1] or "="](parts(version), parts(match[2]))
+        return _COMPARISONS[match[1] or "="](parts(version), parts(match[2])) if match else None
 
-    return any(group.strip() and all(matches(term) for term in group.split())
-               for item in ranges for group in item.split("||"))
+    def every(group: str) -> Optional[bool]:
+        answers = [matches(term) for term in group.split()] or [None]
+        return False if False in answers else None if None in answers else True
+
+    groups = [every(group) for item in ranges for group in item.split("||")]
+    return True if True in groups else None if None in groups or not groups else False
 
 
 def _conflict(left: Jar, right: Jar) -> bool:
-    return left.mod_id != right.mod_id and (
-        _matches(left.breaks.get(right.mod_id, ""), right.version)
-        or _matches(right.breaks.get(left.mod_id, ""), left.version))
+    if {left.mod_id, right.mod_id} == {"sodium", "vulkanmod"}:
+        return True  # Two renderers. Builds for older Minecraft don't say so.
+    return left.mod_id != right.mod_id and True in (
+        _matches(left.breaks.get(right.mod_id, ""), right.version),
+        _matches(right.breaks.get(left.mod_id, ""), left.version))
+
+
+def _wrong_version(jar: Jar, needed: Jar) -> bool:
+    """``jar`` needs that mod, but surely not in this version."""
+    return _matches(jar.ranges.get(needed.mod_id, ""), needed.version) is False
 
 
 def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, loader: Optional[str]) -> None:

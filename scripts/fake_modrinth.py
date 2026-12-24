@@ -26,7 +26,8 @@ def jar(mod_id: str, version: str = "1.0.0", depends: Optional[dict] = None, **e
             "depends": depends or {}, **extra}
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr("fabric.mod.json", json.dumps(data))
+        # Always the same date: with the time of day, two of the same jar made 2 seconds apart have different hashes.
+        archive.writestr(zipfile.ZipInfo("fabric.mod.json"), json.dumps(data))
     return stream.getvalue()
 
 

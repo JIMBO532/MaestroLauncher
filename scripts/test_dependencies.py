@@ -214,6 +214,24 @@ class InstallWithNeeds(Helpers):
             dependencies.plan_install("LAMP", "1.21.1", self.root)
 
 
+class Breaks(Base):
+    def test_only_certain_ranges_block_a_pair_in_either_order(self) -> None:
+        for index, (constraint, version, expected) in enumerate((
+            ("*", "unknown", True), ("<=1.12.0", "1.12.0+mc1.21.1", True), ("<=1.12", "1.12.1", False),
+            (">1.2 <1.10", "1.9", True), ("<1.2 || >=1.10", "1.9", False), ("<1.2 || >=1.10", "1.11", True),
+            (["=1.2", ">1.3 <=2"], "2.0.0", True), (["=1.2", ">=2.1"], "2", False),
+            ("<=1.12", "1.11-beta", False), ("<3 nonsense", "2", False), ("~1.2", "1.2.3", False),
+            ("not a version", "2", False), ("[0,2)", "1", False),
+        )):
+            with self.subTest(constraint=constraint, version=version):
+                left, right = self.root / f"s{index}.jar", self.root / f"i{index}.jar"
+                left.write_bytes(jar("sodium", breaks={"iris": constraint}))
+                right.write_bytes(jar("iris", version))
+                a, b = dependencies.read_jar(left), dependencies.read_jar(right)
+                self.assertEqual(dependencies._conflict(a, b), expected)
+                self.assertEqual(dependencies._conflict(b, a), expected)
+
+
 class Missing(Helpers):
     """What the check before Play sees, from the jars alone."""
 

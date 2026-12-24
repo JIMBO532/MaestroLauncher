@@ -9,7 +9,9 @@ mods folder first, checked, and then moved in together or not at all.
 
 from __future__ import annotations
 
+import ast
 import io
+import operator
 import re
 import tempfile
 import threading
@@ -48,6 +50,9 @@ class Jar:
     provides: frozenset[str]  # its own ID, the aliases it declares, and everything packed inside it
     needs: tuple[str, ...]
     client: bool = True
+    version: str = ""
+    minecraft: str = ""
+    breaks: dict[str, str] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)
@@ -116,7 +121,8 @@ def read_jar(path: Path, loader: Optional[str] = None) -> Optional[Jar]:
         with zipfile.ZipFile(path) as archive:
             data = modfile.read(archive, loader)
             jar: Optional[Jar] = Jar(path, data.mod_id, data.name or data.mod_id or path.name,
-                                     frozenset(_provided(archive, data, loader)), data.needs, data.client)
+                                     frozenset(_provided(archive, data, loader)), data.needs, data.client,
+                                     data.version, data.minecraft, data.breaks)
     except modfile.BAD_JAR:
         return None
     with _cache_lock:
@@ -135,8 +141,8 @@ def _jars(folder: Path, disabled: bool = False, loader: Optional[str] = mods.MOD
     return [jar for path in paths if (jar := read_jar(path, loader))]
 
 
-def _missing(jars: Sequence[Jar]) -> list[MissingMod]:
-    present = {name for jar in jars if jar.client for name in jar.provides}
+def _missing(jars: Sequence[Jar], existing: Sequence[Jar] = ()) -> list[MissingMod]:
+    present = {name for jar in (*existing, *jars) if jar.client for name in jar.provides}
     wanted: dict[str, list[str]] = {}
     for jar in jars:
         if jar.client:
@@ -174,6 +180,41 @@ def _best(project: str, game_version: str, loader: Optional[str], exact: str = "
         return mods.resolve_version(project, game_version, loader=loader, project_type=kind, allow_unstable=True)
 
 
+class _NoBuild(ModError):
+    def __init__(self, project: str, needed_by: str) -> None:
+        super().__init__(project)
+        self.project = project
+        self.needed_by = needed_by
+
+
+def _requirements(
+    wanted: ModFile, game_version: str, loader: Optional[str],
+    present: Callable[[str, str], bool], add: Callable[[ModFile, str], Optional[ModFile]],
+    local: Optional[dict[str, ModFile]] = None,
+) -> None:
+    """Walk required projects once. Only follow the files the caller actually accepts."""
+    queue = [(entry, wanted.project_id) for entry in wanted.requires]
+    seen = {wanted.project_id}
+    while queue:
+        (needed, exact), by = queue.pop(0)
+        if needed and (present(needed, exact) or needed in seen):
+            continue
+        try:
+            file = (local or {}).get(needed) or _best(needed, game_version, loader, exact)
+        except mods.ModUnavailable:
+            raise
+        except ModError as exc:
+            raise _NoBuild(needed, by) from exc
+        if (file.project_id != needed and present(file.project_id, exact)) or file.project_id in seen:
+            continue
+        seen.add(file.project_id)
+        if len(seen) > MAX_MODS + 1:
+            raise ModError("This mod asks for too many other mods, so it was not installed.")
+        accepted = add(file, by)
+        if accepted:
+            queue.extend((entry, accepted.project_id) for entry in accepted.requires)
+
+
 def plan_install(
     project: str, game_version: str, instance: Path | str, loader: Optional[str] = mods.MOD_LOADER_DEFAULT,
     project_type: Optional[str] = None,
@@ -193,35 +234,31 @@ def plan_install(
     on = {mod.project_id for mod in listed if mod.enabled and mod.project_id}
     off = {mod.project_id: mod.file_name for mod in listed if not mod.enabled and mod.project_id}
 
-    seen = {wanted.project_id, project}
     found: list[tuple[ModFile, str]] = []
     enable: list[str] = []
-    queue = [(entry, wanted.project_id) for entry in wanted.requires]
-    while queue:
-        (needed, exact), by = queue.pop(0)
-        if needed and (needed in seen or needed in on):
-            continue
+
+    def present(needed: str, exact: str) -> bool:
+        if needed == project or needed in on:
+            return True
         if needed in off:
-            seen.add(needed)
+            on.add(needed)
             enable.append(off[needed])
-            continue
-        try:
-            file = _best(needed, game_version, loader, exact)
-        except mods.ModUnavailable:
-            raise
-        except ModError as exc:
-            titles = _titles([needed, by])
-            raise ModError(
-                f"{titles.get(by, 'This mod')} needs {titles.get(needed, 'another mod')}, which has no version for "
-                f"Minecraft {game_version}. Minecraft would not start with it."
-            ) from exc
-        if file.project_id in seen or file.project_id in on:
-            continue
-        seen.update({needed, file.project_id})
+            return True
+        return False
+
+    def add(file: ModFile, by: str) -> ModFile:
         found.append((file, by))
-        if len(found) > MAX_MODS:
-            raise ModError("This mod asks for too many other mods, so it was not installed.")
-        queue.extend((entry, file.project_id) for entry in file.requires)
+        return file
+
+    try:
+        _requirements(wanted, game_version, loader, present, add)
+    except _NoBuild as exc:
+        needed, by = exc.project, exc.needed_by
+        titles = _titles([needed, by])
+        raise ModError(
+            f"{titles.get(by, 'This mod')} needs {titles.get(needed, 'another mod')}, which has no version for "
+            f"Minecraft {game_version}. Minecraft would not start with it."
+        ) from exc
 
     titles = _titles([wanted.project_id, *(file.project_id for file, _ in found), *(by for _, by in found)])
     needs = tuple(Need(file, titles.get(file.project_id, file.filename), titles.get(by, by)) for file, by in found)
@@ -236,6 +273,47 @@ def _titles(ids: Iterable[str]) -> dict[str, str]:
 
 
 # --- installing -----------------------------------------------------------------
+
+
+_COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge, "=": operator.eq}
+_NUMBER = r"[0-9]{1,10}(?:\.[0-9]{1,10})*(?:\+[A-Za-z0-9.-]+)?"
+
+
+def _matches(constraint: str, version: str) -> bool:
+    """Only definite matches. Fabric lists and || are alternatives, spaces mean AND."""
+    if not constraint or len(constraint) > 1024:
+        return False
+    ranges = [constraint]
+    if constraint.startswith("["):
+        try:
+            ranges = ast.literal_eval(constraint)  # modfile stores Fabric lists as their string representation.
+        except (ValueError, SyntaxError, RecursionError):
+            return False
+        if not isinstance(ranges, list) or not all(isinstance(item, str) for item in ranges):
+            return False
+
+    def parts(value: str) -> tuple[int, ...]:
+        numbers = [int(n) for n in value.partition("+")[0].split(".")]
+        while numbers and not numbers[-1]:
+            numbers.pop()
+        return tuple(numbers)
+
+    def matches(term: str) -> bool:
+        if term == "*":
+            return True
+        match = re.fullmatch(rf"(<=|>=|=|<|>)?({_NUMBER})", term)
+        if not match or not re.fullmatch(_NUMBER, version):
+            return False
+        return _COMPARISONS[match[1] or "="](parts(version), parts(match[2]))
+
+    return any(group.strip() and all(matches(term) for term in group.split())
+               for item in ranges for group in item.split("||"))
+
+
+def _conflict(left: Jar, right: Jar) -> bool:
+    return left.mod_id != right.mod_id and (
+        _matches(left.breaks.get(right.mod_id, ""), right.version)
+        or _matches(right.breaks.get(left.mod_id, ""), left.version))
 
 
 def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, loader: Optional[str]) -> None:
@@ -328,7 +406,7 @@ def install(
     return target
 
 
-def _candidates(missing: MissingMod, folder: Path, game_version: str, loader: Optional[str]) -> Iterable[ModFile]:
+def _candidates(missing: MissingMod, folder: Optional[Path], game_version: str, loader: Optional[str]) -> Iterable[ModFile]:
     """Builds that may be the missing mod, the likeliest first. Only its jar can tell."""
     tried: set[str] = set()
 
@@ -348,6 +426,8 @@ def _candidates(missing: MissingMod, folder: Path, game_version: str, loader: Op
         for project in dict.fromkeys(filter(None, (PAGES.get(missing.mod_id), slug, missing.mod_id))):
             if file := build(project):
                 yield file
+    if folder is None:
+        return  # The caller already followed the parent projects on Modrinth.
     # Its page has another name: ask what the mods that need it say on Modrinth.
     needing = [jar.path for jar in _jars(folder, loader=loader) if missing.mod_id in jar.needs]
     if needing:

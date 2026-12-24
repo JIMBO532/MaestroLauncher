@@ -33,6 +33,7 @@ def jar(mod_id: str, version: str = "1.0.0", depends: Optional[dict] = None, **e
 class FakeModrinth:
     def __init__(self) -> None:
         self.projects: dict[str, dict] = {}
+        self.collection: list[str] = []
         self.versions: list[dict] = []  # newest last
         self.files: dict[str, bytes] = {}
         self.requests: list[str] = []
@@ -82,6 +83,8 @@ class FakeModrinth:
         """The JSON for one request, or None for 404."""
         listed = {key: json.loads(query[key][0]) for key in ("game_versions", "loaders", "ids") if key in query}
         parts = path.strip("/").split("/")
+        if parts == ["collection", mods.OPTIMIZATION_COLLECTION]:
+            return {"id": parts[1], "projects": self.collection}
         if parts == ["search"]:
             self.searches.append({key: value[0] for key, value in query.items()})
             offset, limit = int(query.get("offset", ["0"])[0]), int(query.get("limit", ["10"])[0])
@@ -148,14 +151,14 @@ class FakeModrinth:
         self._server.daemon_threads = True
         self.root = f"http://127.0.0.1:{self._server.server_port}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
-        self._saved = mods.API_ROOT, mods._api_get.__defaults__, mods._api_post.__defaults__
+        self._saved = mods.API_ROOT, mods.API_ROOT_V3, mods._api_get.__defaults__, mods._api_post.__defaults__
         # The address is a default argument, read once when core.mods loads.
-        mods.API_ROOT = self.root
+        mods.API_ROOT = mods.API_ROOT_V3 = self.root
         mods._api_get.__defaults__ = (None, self.root)
         mods._api_post.__defaults__ = (self.root,)
         return self
 
     def __exit__(self, *_: Any) -> None:
-        mods.API_ROOT, mods._api_get.__defaults__, mods._api_post.__defaults__ = self._saved
+        mods.API_ROOT, mods.API_ROOT_V3, mods._api_get.__defaults__, mods._api_post.__defaults__ = self._saved
         self._server.shutdown()
         self._server.server_close()

@@ -1,0 +1,309 @@
+"""Suggested mods for one instance. Check each choice with its requirements before publishing any changes."""
+
+from __future__ import annotations
+
+import tempfile
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Sequence
+
+from core import dependencies, disk, installer, loaders, modmanager, mods, mrpack
+from core.dependencies import Jar
+from core.installer import Progress, ProgressCallback
+from core.instances import InstanceError, checked_path
+from core.mods import ModError, ModFile
+
+FPS, PRETTY, QOL = "fps", "pretty", "qol"
+BUNDLES: tuple[str, ...] = (FPS, PRETTY, QOL)
+_LISTS = {
+    PRETTY: (
+        ("iris", "YL57xq9U"), ("lambdynamiclights", "yBW8D80W"), ("fallingleaves", "WhbRG4iK"),
+        ("3dskinlayers", "zV5r3pPn"), ("subtle-effects", "4q8UOK1d"), ("not-enough-animations", "MPCX6s5C"),
+        ("sound-physics-remastered", "qyVF9oeo"),
+    ),
+    QOL: (
+        ("appleskin", "EsAfCjCV"), ("jade", "nvQzSEkH"), ("mouse-tweaks", "aC3cM3Vq"),
+        ("ok-zoomer", "aXf2OSFU"), ("shulkerboxtooltip", "2M01OLQq"), ("controlling", "xv94TkTM"),
+        ("chat-heads", "Wb5oqrBJ"), ("status-effect-bars", "x02cBj9Y"),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class BundleMod:
+    project_id: str
+    slug: str
+    title: str
+    description: str
+
+
+@dataclass(frozen=True)
+class Skipped:
+    project_id: str
+    title: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class BundleReport:
+    installed: tuple[str, ...]
+    needed: tuple[str, ...]
+    enabled: tuple[str, ...]
+    already: tuple[str, ...]
+    skipped: tuple[Skipped, ...]
+
+
+class BundleCancelled(ModError):
+    """The player stopped the install."""
+
+
+def contents(bundle: str) -> list[BundleMod]:
+    if bundle == FPS:
+        collection = mods.fetch_collection(mods.OPTIMIZATION_COLLECTION)
+        keys = list(dict.fromkeys((installer.SODIUM_PROJECT, *collection.project_ids)))
+    elif bundle in _LISTS:
+        keys = [project for _, project in _LISTS[bundle]]
+    else:
+        raise ModError("Pick a mod bundle from the list.")
+
+    projects = modmanager._lookup_projects(keys)
+    # Sodium is named by slug. It may also be in the collection under its ID.
+    by_slug = {p.get("slug"): p for p in projects.values()}
+    found = {}
+    for key in keys:
+        project = projects.get(key) or by_slug.get(key)
+        if project:
+            identifier = str(project["id"])
+            slug = str(project.get("slug") or identifier)
+            found[identifier] = BundleMod(identifier, slug, str(project.get("title") or slug),
+                                          str(project.get("description") or ""))
+    return list(found.values())
+
+
+class _Skip(Exception):
+    """One choice cannot go in. Other choices can still use the staged downloads."""
+
+
+@dataclass(frozen=True)
+class _Ready:
+    jar: Jar
+    project: str
+    build: Optional[ModFile]  # None for a local jar Modrinth does not know
+
+
+class _Batch:
+    def __init__(
+        self, root: Path, stage: Path, version: str, loader: Optional[str],
+        on_progress: Optional[ProgressCallback], cancel_event: Optional[threading.Event],
+    ) -> None:
+        self.folder = checked_path(root, modmanager.mods_directory(root))
+        self.stage, self.version, self.loader = stage, version, loader
+        self.on_progress, self.cancel_event = on_progress, cancel_event
+        self.downloads: dict[ModFile, Jar] = {}
+        self.enabled: list[Jar] = []
+        self.disabled: list[Jar] = []
+        self.local: dict[Path, ModFile] = {}
+        self.off: dict[str, ModFile] = {}
+        self.accepted: dict[Path, _Ready] = {}
+        self.skipped: list[Skipped] = []
+        self.already: list[str] = []
+        paths = [checked_path(root, path) for path in modmanager._scan(root)]
+        if paths:
+            hashes = {}
+            for path in paths:
+                self.check_cancel()
+                hashes[path] = modmanager._hashes(path)
+            versions, algorithm = modmanager._lookup_versions([h[1] for h in hashes.values()], [h[0] for h in hashes.values()])
+            for path, pair in hashes.items():
+                record = versions.get(pair[1 if algorithm == "sha512" else 0])
+                if record and record.get("project_id"):
+                    self.local[path] = mods.mod_file(record, "mod", record["project_id"])
+                    if not modmanager._is_enabled_name(path.name):
+                        self.off[record["project_id"]] = self.local[path]
+                jar = dependencies.read_jar(path, loader)
+                if jar:
+                    (self.enabled if modmanager._is_enabled_name(path.name) else self.disabled).append(jar)
+
+    def check_cancel(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise BundleCancelled("Mod installation cancelled.")
+
+    def progress(self, tick: Progress) -> None:
+        # A download into the temporary folder is not an installation yet.
+        if self.on_progress and not tick.status.startswith("Installed "):
+            self.on_progress(tick)
+        self.check_cancel()
+
+    def download(self, file: ModFile) -> Jar:
+        self.check_cancel()
+        if file not in self.downloads:
+            if file.project_type != "mod" or not file.filename.lower().endswith(".jar"):
+                raise _Skip("This file is not a mod for this loader.")
+            mrpack._check_relative_path(file.filename)
+            path = mods.download_file(file, self.stage / str(len(self.downloads)), on_progress=self.progress)
+            jar = dependencies.read_jar(path, self.loader)
+            if not jar or not jar.mod_id:
+                raise ModError(f"Could not read {file.filename}. Download the mods again.")
+            self.downloads[file] = jar
+        return self.downloads[file]
+
+    def present(self, project: str, exact: str) -> bool:
+        self.check_cancel()
+        active = next((f for path, f in self.local.items()
+                       if f.project_id == project and modmanager._is_enabled_name(path.name)), None)
+        planned = next((item for item in self.accepted.values() if item.project == project), None)
+        file = active or (planned.build if planned else self.off.get(project))
+        if exact and file and file.version_id != exact:
+            raise _Skip("A required mod is already installed in a different version.")
+        return bool(active or planned)
+
+    def include(self, jar: Jar, project: str, file: Optional[ModFile]) -> Optional[ModFile]:
+        if not jar.client:
+            raise _Skip("This mod is for servers only.")
+        if file and (self.version not in file.game_versions or self.loader and not loaders.fits(self.loader, file.loaders)):
+            raise _Skip(f"{jar.name} has no compatible build in Mods. Check for updates there.")
+        if mods._wrong_game_version(jar.minecraft, self.version):
+            raise _Skip(f"{jar.name} is built for Minecraft {jar.minecraft}.")
+        for other in [*self.enabled, *(item.jar for item in self.accepted.values())]:
+            if jar.mod_id in other.provides:
+                return None
+            if dependencies._conflict(jar, other):
+                raise _Skip(f"{jar.name} can't run together with {other.name}.")
+        if len(self.accepted) >= dependencies.MAX_MODS:
+            raise ModError("This mod asks for too many other mods, so it was not installed.")
+        self.accepted[jar.path] = _Ready(jar, project, file)
+        return file
+
+    def add(self, file: ModFile, by: str = "") -> Optional[ModFile]:
+        project = file.project_id
+        if project in self.off:
+            local = self.off[project]
+            for jar in self.disabled:
+                if self.local.get(jar.path) == local:
+                    return self.include(jar, project, local)
+            raise _Skip("This file is not a mod for this loader.")
+        jar = self.download(file)
+        if any(jar.mod_id in current.provides for current in self.enabled):
+            return None
+        for other in self.disabled:
+            if jar.mod_id in other.provides:
+                return self.include(other, project, self.local.get(other.path))
+        return self.include(jar, project, file)
+
+    def follow(self, file: Optional[ModFile]) -> None:
+        if file:
+            try:
+                dependencies._requirements(file, self.version, self.loader, self.present, self.add, self.off)
+            except dependencies._NoBuild as exc:
+                raise _Skip("A required mod has no compatible version yet.") from exc
+
+    def complete(self) -> None:
+        """Check requirements that only the jars mention, leaving unrelated old mods alone."""
+        while missing := dependencies._missing([item.jar for item in self.accepted.values()], self.enabled):
+            self.check_cancel()
+            need = missing[0]
+            disabled = next((jar for jar in self.disabled if need.mod_id in jar.provides), None)
+            if disabled:
+                local = self.local.get(disabled.path)
+                self.follow(self.include(disabled, local.project_id if local else "", local))
+            else:
+                for file in dependencies._candidates(need, None, self.version, self.loader):
+                    jar = self.download(file)
+                    if need.mod_id in jar.provides:
+                        self.follow(self.add(file))
+                        break
+            if not any(need.mod_id in item.jar.provides for item in self.accepted.values()):
+                raise _Skip(f"Requires {need.mod_id}, which has no compatible version yet.")
+
+    def choose(self, mod: BundleMod) -> None:
+        if self.present(mod.project_id, ""):
+            if not any(item.project == mod.project_id for item in self.accepted.values()):
+                self.already.append(mod.title)
+            return
+        before = self.accepted.copy()
+        try:
+            file = self.off.get(mod.project_id)
+            if not file:
+                try:
+                    file = mods.resolve_version(mod.project_id, self.version, loader=self.loader,
+                                                project_type="mod", allow_unstable=True)
+                except mods.ModUnavailable:
+                    raise
+                except ModError as exc:
+                    label = loaders.label(self.loader) if self.loader else "this loader"
+                    raise _Skip(f"No version for Minecraft {self.version} with {label} yet.") from exc
+            self.follow(self.add(file))
+            if len(self.accepted) == len(before):
+                self.already.append(mod.title)
+                return
+            self.complete()
+        except _Skip as exc:
+            self.accepted = before
+            self.skipped.append(Skipped(mod.project_id, mod.title, str(exc)))
+
+    def publish(self, titles: dict[str, str], changes: dependencies._Changes) -> BundleReport:
+        installed, needed, enabled = [], [], []
+        extras = [item.project for item in self.accepted.values() if item.project and item.project not in titles]
+        names = mods.project_titles(extras)
+        for item in self.accepted.values():
+            self.check_cancel()
+            path = item.jar.path
+            turning_on = path.parent == self.folder
+            name = path.name[:-len(dependencies.DISABLED)] if turning_on else path.name
+            target = self.folder / name
+            if target.exists() or (not turning_on and (self.folder / (name + dependencies.DISABLED)).exists()):
+                raise ModError(f"There is already a different file called {name} in Mods. Delete it first, then try again.")
+            self.folder.mkdir(exist_ok=True)
+            if turning_on:
+                changes.rename(path, target)
+                enabled.append(item.jar.name)
+            else:
+                changes.add(path, target)
+                if item.project in titles:
+                    installed.append(titles[item.project])
+                else:
+                    needed.append(names.get(item.project, item.jar.name))
+        self.check_cancel()
+        return BundleReport(tuple(installed), tuple(needed), tuple(enabled), tuple(self.already), tuple(self.skipped))
+
+
+def install_bundle(
+    bundle: str, chosen: Sequence[str], game_version: str, instance: Path | str,
+    loader: Optional[str] = mods.MOD_LOADER_DEFAULT, on_progress: Optional[ProgressCallback] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> BundleReport:
+    if cancel_event is not None and cancel_event.is_set():
+        raise BundleCancelled("Mod installation cancelled.")
+    if not chosen:
+        raise ModError("Pick at least one mod to install.")
+    selected = [item for item in contents(bundle) if item.project_id in chosen]
+    titles = {item.project_id: item.title for item in selected}
+    if any(key not in titles for key in chosen):
+        raise ModError("Pick mods from this bundle only. Refresh the list and try again.")
+
+    root = mods._prepare_directory(Path(instance).expanduser())
+    folder = modmanager.mods_directory(root)
+    existed = folder.exists()
+    changes = dependencies._Changes()
+    try:
+        with tempfile.TemporaryDirectory(prefix=mods.CANDIDATE_PREFIX, dir=root) as work:
+            batch = _Batch(root, Path(work), game_version, loader, on_progress, cancel_event)
+            for number, item in enumerate(selected):
+                batch.progress(Progress(f"Checking {item.title}", number, len(selected)))
+                batch.choose(item)
+            return batch.publish(titles, changes)
+    except BaseException as exc:
+        changes.undo()
+        if not existed:
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+        if isinstance(exc, OSError):
+            raise ModError(f"Could not add the mods. {disk.explain(exc)}") from exc
+        if isinstance(exc, (InstanceError, modmanager.ModManagerError)):
+            raise ModError(str(exc)) from exc
+        if isinstance(exc, mrpack.PackError):
+            raise ModError("Modrinth sent an invalid file name. Refresh the list and try again.") from exc
+        raise

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 import minecraft_launcher_lib as mll
+from minecraft_launcher_lib._helper import parse_rule_list
 
 from core import dependencies, installer, launch, loaders, mods
 
@@ -580,11 +581,19 @@ def _zip_problem(path: Path, expected_size: Optional[int] = None) -> Optional[st
     return None
 
 
+def _applies(library: dict) -> bool:
+    """Whether its rules let minecraft-launcher-lib download it here. One we can't read is not missed."""
+    try:
+        return parse_rule_list(library.get("rules") or [], {})
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def _library_paths(data: dict) -> list[Path]:
-    """Library files the version needs on every OS (rule-free entries only)."""
+    """Library files the version needs on this PC."""
     paths: list[Path] = []
     for library in data.get("libraries") or []:
-        if not isinstance(library, dict) or library.get("rules"):
+        if not isinstance(library, dict) or not _applies(library):
             continue
         artifact = (library.get("downloads") or {}).get("artifact")
         if isinstance(artifact, dict) and artifact.get("path"):
@@ -626,9 +635,7 @@ def find_profile_id(
             return None
         matches = [name for name in names if loaders.of_profile(name) == variant
                    and _is_for(name, variant, minecraft_version, game_directory)]
-        if variant in ("forge", "neoforge"):
-            matches.sort(key=loaders.order)
-        return matches[-1] if matches else None
+        return max(matches, key=loaders.order) if matches else None
     return candidate if (versions / candidate).is_dir() else None
 
 

@@ -328,6 +328,16 @@ def fetch_minecraft(version_id: str, path: Path | str, callback: Optional[dict] 
 
     It stops at the first such file. Whatever is already right is not fetched again.
     """
+    version_file = Path(path) / "versions" / version_id / f"{version_id}.json"
+    try:
+        readable = isinstance(json.loads(version_file.read_text(encoding="utf-8")), dict)
+    except ValueError:
+        readable = False
+    except OSError:
+        readable = True  # Missing or in use: the library deals with that.
+    if not readable:
+        # The library never fetches one again that is there, so nothing would ever repair it.
+        os.replace(version_file, version_file.with_name(version_file.name + ".damaged"))
     for left in reversed(range(DAMAGED_ATTEMPTS)):
         try:
             mll.install.install_minecraft_version(version_id, str(path), callback=callback)
@@ -373,6 +383,12 @@ def install_version(
     except Exception as exc:  # noqa: BLE001 -- the GUI must never see a library traceback
         raise InstallError(f"Installing Minecraft {version_id} failed unexpectedly: {exc}") from exc
 
+    # The library goes on when a server refuses a file, so look whether everything is there.
+    from core import preflight  # imports this module
+
+    problems = preflight.integrity_problems(version_id, path)
+    if problems:
+        raise InstallError(f"Minecraft {version_id} did not download completely: {'; '.join(problems)}. {net.explain(None)}")
     return path
 
 
@@ -804,6 +820,35 @@ def _links_supported(folder: Path, target: Path) -> bool:
     return True
 
 
+def _hard_links_supported(folder: Path, shared: Path, notes: list[str]) -> bool:
+    """Whether a file can be shared at all. If not, each version keeps its own settings.
+
+    Found out before anything is moved: exFAT and FAT32 have no such links, and the
+    settings would be set aside on every launch.
+    """
+    source, probe = shared / ".maestro-link-source", folder / ".maestro-link-probe"
+    try:
+        probe.unlink(missing_ok=True)
+        source.touch()
+        os.link(source, probe)
+        return True
+    except OSError as exc:
+        notes.append(f"Could not share {', '.join(SHARED_FILES)}. {disk.explain(exc)}")
+        for name in SHARED_FILES:  # An older launcher may have moved the only copy to the shared folder.
+            try:
+                if not (folder / name).exists() and (shared / name).is_file() and (shared / name).stat().st_size:
+                    shutil.copyfile(shared / name, folder / name)
+            except OSError:
+                pass
+        return False
+    finally:
+        for path in (probe, source):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _acquire_link_lock(shared: Path):
     """Exclusive lock scoped to one shared-data directory's linking.
 
@@ -1133,8 +1178,9 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
         # this .minecraft ever had a shared-data directory at all. Otherwise
         # a new instance's junction points at an empty shared folder while
         # someone's real resource packs and worlds sit at the root, never
-        # seen by the game again.
-        notes.extend(_migrate_root_content(Path(directory).expanduser(), shared))
+        # seen by the game again. Without links nothing in there would be seen.
+        if _links_supported(instance_path, shared):
+            notes.extend(_migrate_root_content(Path(directory).expanduser(), shared))
 
         for name in SHARED_DIRECTORIES:
             target = shared / name
@@ -1228,7 +1274,7 @@ def link_shared_data(instance: Path | str, directory: Path | str) -> list[str]:
         for name in SHARED_DIRECTORIES:
             _ensure_usable_directory(instance_path / name, notes)
 
-        for name in SHARED_FILES:
+        for name in SHARED_FILES if _hard_links_supported(instance_path, shared, notes) else ():
             target = shared / name
             link = instance_path / name
 

@@ -117,7 +117,21 @@ class Causes(unittest.TestCase):
         self.assertEqual(self.why(crash=report("java.lang.OutOfMemoryError: Java heap space")), ("memory", "memory"))
         self.assertEqual(self.why("java.lang.OutOfMemoryError: unable to create native thread"), ("windows-memory", ""))
         self.assertEqual(self.why(java_error="# There is insufficient memory for the Java Runtime Environment to continue."), ("windows-memory", ""))
+        self.assertEqual(self.why("Error occurred during initialization of VM\nCould not reserve enough space for 8388608KB object heap\n"
+                                  "Error: Could not create the Java Virtual Machine.\n"), ("windows-memory", ""))
         self.assertEqual(self.why(crash=report("java.lang.NullPointerException: x")), ("", ""), "a flag called OnOutOfMemoryError means nothing")
+
+    def test_names_with_an_apostrophe_and_paths_with_a_drive(self) -> None:
+        self.assertEqual(self.why(FABRIC + MISSING.replace("Lamp Mod", "Farmer's Delight")), ("missing", "missing"))
+        self.assertIn("Farmer's Delight", self.text)
+        self.assertEqual(self.why("Error reading mod file C:\\Users\\A B\\mods\\my lamp.jar\njava.util.zip.ZipException: x"), ("damaged", "mods"))
+        self.assertIn("my lamp.jar", self.text)
+
+    def test_a_forge_that_is_too_new(self) -> None:
+        for wanted, there, words in (("[47.1,)", "46.0", "needs Forge 47.1 or newer"), ("(,47.1)", "47.2", "needs another version of Forge"),
+                                     ("[46,47)", "47.2", "needs another version of Forge")):
+            self.why(f"Mod ID: 'forge', Requested by: 'lamp', Expected range: '{wanted}', Actual version: '{there}'")
+            self.assertIn(words, self.text)
 
     def test_java(self) -> None:
         wrong = "Unrecognized VM option 'UseMagic'\nError: Could not create the Java Virtual Machine.\n"

@@ -809,6 +809,10 @@ def _apply_update(
         undo.put_back()
         raise ModManagerError(f"couldn't put the new file in place. {disk.explain(exc)}") from exc
     undo.arrived()
+    if new_name.lower() == old_path.name.lower():
+        from core import repair  # imports this module's neighbours
+
+        repair.forget(folder.parent, old_path.name)
     return new_name
 
 

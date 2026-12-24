@@ -116,6 +116,11 @@ def is_java_encodable(text: str) -> bool:
     return True
 
 
+def _usable(path: str) -> bool:
+    """Encodable, and without the semicolon at which Java splits its list of jars."""
+    return ";" not in path and is_java_encodable(path)
+
+
 def link_roots() -> list[Path]:
     """Folders the junctions may live in, in order of preference.
 
@@ -127,7 +132,7 @@ def link_roots() -> list[Path]:
         roots.append(Path(program_data) / "MaestroLauncher" / "paths")
     system_drive = os.environ.get("SystemDrive", "C:").strip() or "C:"
     roots.append(Path(system_drive + "\\") / "MaestroLauncher-paths")
-    return [root for root in roots if is_java_encodable(str(root))]
+    return [root for root in roots if _usable(str(root))]
 
 
 def _strip_prefix(text: str) -> str:
@@ -184,7 +189,7 @@ def _split_at_last_unencodable(path: Path) -> tuple[Path, list[str]]:
     """``(folder, rest)``: the prefix ending in the last component Java cannot
     read, and the readable components after it."""
     parts = list(path.parts)
-    last = max(i for i, part in enumerate(parts) if not is_java_encodable(part))
+    last = max(i for i, part in enumerate(parts) if not _usable(part))
     return Path(*parts[: last + 1]), parts[last + 1:]
 
 
@@ -200,7 +205,7 @@ def java_safe_path(path: Path | str, advice: str = DEFAULT_ADVICE) -> str:
     Raises :class:`JavaPathError` if no junction could be set up.
     """
     text = os.fspath(path)
-    if sys.platform != "win32" or is_java_encodable(text):
+    if sys.platform != "win32" or _usable(text):
         return text
 
     folder, rest = _split_at_last_unencodable(Path(text))
@@ -209,7 +214,7 @@ def java_safe_path(path: Path | str, advice: str = DEFAULT_ADVICE) -> str:
             link = _junction_in(root, folder)
             if link is not None:
                 candidate = os.path.join(str(link), *rest)
-                if is_java_encodable(candidate):
+                if _usable(candidate):
                     return candidate
     raise JavaPathError(text, folder.name or str(folder), LINKS_BLOCKED if redirection_guarded() else advice)
 

@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from gui_web import app  # noqa: E402
 from core import dependencies, installer, instances, loaders, logbundle, modmanager, mods, modshare, mrpack, preflight, repair
 
 NEO = '''modLoader = "javafml"
@@ -175,7 +176,7 @@ class LoaderTests(unittest.TestCase):
 
     def test_profiles_are_found_by_loader_and_version(self) -> None:
         installed = {
-            "1.21.1": ("fabric-loader-0.20.1-1.21.1", "quilt-loader-0.30.2-1.21.1", "neoforge-21.1.99", "neoforge-21.1.268",
+            "1.21.1": ("fabric-loader-0.20.1-1.21.1", "fabric-loader-0.9.1-1.21.1", "quilt-loader-0.30.2-1.21.1", "quilt-loader-0.4.1-1.21.1", "neoforge-21.1.99", "neoforge-21.1.268",
                        "1.21.1-forge-52.1.2", "1.21.1-forge-52.1.22"),
             "1.21.10": ("neoforge-21.10.5", "1.21.10-forge-60.1.18"), "1.7.10": ("1.7.10-forge-10.13.4.1614-1.7.10",)}
         for parent, names in installed.items():
@@ -189,6 +190,7 @@ class LoaderTests(unittest.TestCase):
             self.assertEqual(preflight.find_profile_id(version, kind, self.root), profile)
             self.assertEqual(preflight.loader_version(profile, self.root), number)
             self.assertEqual(loaders.of_profile(profile), kind)
+        self.assertEqual(app._installed_fabric_profile("1.21.1", self.root), "fabric-loader-0.20.1-1.21.1")
         self.assertIsNone(preflight.find_profile_id("1.20.1", "forge", self.root))
         for name in ("1.21.1", "1.21.1-optimized", "OptiFine 1.21"):
             self.assertIsNone(loaders.of_profile(name))

@@ -8,6 +8,7 @@ Everything runs against servers on 127.0.0.1. Exits 0 on success, 1 on failure.
 from __future__ import annotations
 
 import hashlib
+import _winapi
 import io
 import json
 import sys
@@ -26,6 +27,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 import minecraft_launcher_lib as mll  # noqa: E402
 import requests  # noqa: E402
 
+from fake_modrinth import FakeModrinth, jar  # noqa: E402
 from core import auth, installer, modmanager, mods, mrpack, net, preflight, repair, skins, update  # noqa: E402
 
 PAGE = b"<!DOCTYPE html><title>Hotel Wi-Fi</title><form>Room number</form>"
@@ -198,6 +200,7 @@ class DamagedOnTheWay(unittest.TestCase):
                 install = Mock(side_effect=[damaged] * times + [None])
                 with (self.subTest(name, times=times), tempfile.TemporaryDirectory() as folder,
                       patch.object(mll.install, "install_minecraft_version", install), patch.object(installer, "RETRY_AFTER_S", 0),
+                      patch.object(preflight, "integrity_problems", return_value=[]),
                       self.assertLogs("maestro.installer", "WARNING") as log):
                     if works:
                         run(folder)
@@ -206,6 +209,88 @@ class DamagedOnTheWay(unittest.TestCase):
                             run(folder)
                     self.assertEqual(install.call_count, 3)
                     self.assertIn("https://example.org/some.jar", log.output[0])
+
+
+class Refused(unittest.TestCase):
+    """The library behind us goes on when a server says no, and never looks at a version file again."""
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.version = self.folder / "versions" / "1.21.1" / "1.21.1.json"
+        self.version.parent.mkdir(parents=True)
+        windows = [{"action": "allow", "os": {"name": "windows"}}]
+        library = {"path": "org/lwjgl/lwjgl/3/lwjgl-3-natives-windows.jar", "sha1": SHA1, "url": "https://x/lwjgl.jar"}
+        self.good = json.dumps({"id": "1.21.1", "libraries": [
+            {"name": "org.lwjgl:lwjgl:3:natives-windows", "rules": windows, "downloads": {"artifact": library}},
+            {"name": "org.lwjgl:lwjgl:3:natives-macos", "rules": [{"action": "allow", "os": {"name": "osx"}}],
+             "downloads": {"artifact": {**library, "path": "org/lwjgl/mac.jar"}}}],
+            "downloads": {"client": {"url": "https://x/client.jar", "sha1": SHA1, "size": len(GOOD)}}})
+        self.refuse = {"client.jar", "lwjgl.jar"}
+
+        def get(_session: object, url: str, **_kwargs: object) -> SimpleNamespace:
+            name = url.rsplit("/", 1)[-1]
+            if name == "version_manifest_v2.json":
+                return SimpleNamespace(json=lambda: {"versions": [{"id": "1.21.1", "url": "https://x/1.21.1.json",
+                                                                   "sha1": hashlib.sha1(self.good.encode()).hexdigest()}]})
+            body = self.good.encode() if name.endswith(".json") else GOOD
+            ok = name not in self.refuse and (name.endswith(".json") or name in ("client.jar", "lwjgl.jar"))
+            return SimpleNamespace(status_code=200 if ok else 503, raw=io.BytesIO(body))
+
+        self.enterContext(patch.object(requests.Session, "get", get))
+        self.enterContext(patch.object(requests, "get", lambda url, **kwargs: get(None, url, **kwargs)))
+
+    def test_a_refused_file_is_not_an_installed_game(self) -> None:
+        self.version.write_text(self.good)
+        for missing in ({"client.jar"}, {"lwjgl.jar"}):
+            self.refuse = missing
+            with self.subTest(missing), self.assertRaisesRegex(installer.InstallError, "did not download completely"):
+                installer.install_version("1.21.1", self.folder)
+            with self.subTest(missing), self.assertRaisesRegex(repair.RepairError, "could not be downloaded"):
+                repair.repair_instance(self.folder, "1.21.1", "vanilla", self.folder / "instance")
+            for path in self.folder.rglob("*.jar"):
+                path.unlink()
+        self.refuse = set()
+        installer.install_version("1.21.1", self.folder)
+        self.assertTrue(repair.repair_instance(self.folder, "1.21.1", "vanilla", self.folder / "instance").ready)
+
+    def test_a_damaged_version_file_is_fetched_again(self) -> None:
+        self.refuse = set()
+        for run in (lambda: installer.install_version("1.21.1", self.folder),
+                    lambda: repair.repair_instance(self.folder, "1.21.1", "vanilla", self.folder / "instance")):
+            self.version.write_text(self.good[:50])
+            run()
+            self.assertEqual(self.version.read_text(), self.good)
+
+
+class RepairedMods(unittest.TestCase):
+    def test_a_mod_in_use_is_not_a_damaged_one(self) -> None:
+        """Its own build was replaced by whatever Modrinth has under that file name."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mods" / "mine.jar"
+            path.parent.mkdir()
+            path.write_bytes(GOOD)
+            handle = _winapi.CreateFile(str(path), 0x80000000, 0, 0, 3, 128, 0)  # nobody else may read it
+            try:
+                self.assertFalse(repair.jar_is_damaged(path))
+                with patch.object(repair, "_lookup_by_name", side_effect=AssertionError("asked for a replacement")):
+                    result = repair.repair_mods(folder, "1.21.1")
+            finally:
+                _winapi.CloseHandle(handle)
+            self.assertEqual((result.repaired, result.unrepairable), ([], []))
+            self.assertIn("mine.jar could not be read", result.notes[0])
+
+    def test_an_update_under_the_same_name_is_not_taken_back(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, FakeModrinth() as service:
+            root = Path(folder)
+            service.add("lamp", "LAMP", jar("lamp", "1.0.0"), filename="lamp.jar")
+            mods.download_file(mods.resolve_version("LAMP", "1.21.1"), root)
+            repair.repair_mods(root, "1.21.1")
+            newest = jar("lamp", "2.0.0")
+            service.add("lamp", "LAMP", newest, version="2.0.0", filename="lamp.jar")
+            self.assertEqual(len(modmanager.update_all(root, "1.21.1").updated), 1)
+            (root / "mods" / "lamp.jar").write_bytes(b"cut off")
+            repair.repair_mods(root, "1.21.1")
+            self.assertEqual((root / "mods" / "lamp.jar").read_bytes(), newest)
 
 
 class Reasons(unittest.TestCase):

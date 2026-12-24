@@ -17,10 +17,11 @@ _SIZE = re.compile(r"([1-9]\d{2,3})x([1-9]\d{2,3})")
 _ALLOWED = re.compile(r"-(X|D|ea$|esa$|server$|-add-(opens|exports|modules|reads)=|-enable-native-access=|-enable-preview$)[!-~]*")
 # Set by the launcher itself, so a second one would only fight with it.
 _OURS = re.compile(r"-Xmx|-XX:(Max|Min|Initial)(Heap|RAM)|-Djava\.(library|class)\.path|-Djna\.tmpdir|-Dorg\.lwjgl\.\w*path", re.IGNORECASE)
-# These start other programs, load other code or send the login elsewhere. Nobody needs them to play, and
+# These start other programs, load other code or send the login elsewhere (-XshowSettings: into the game's log). Nobody needs them to play, and
 # "copy these flags for more FPS" is how they would get here.
 _RUNS_CODE = re.compile(r"""-XX:(OnError|OnOutOfMemoryError|Flags|VMOptionsFile)|-Xrun|-Xdebug|-Xbootclasspath|-Xshare:dump|-Dlog4j
-                        |-Dminecraft\.api|-Dcom\.sun\.management|-Djavax\.net\.ssl|-Djava\.security""", re.IGNORECASE | re.VERBOSE)
+                        |-Dminecraft\.api|-Dcom\.sun\.management|-Djavax\.net\.ssl|-Djava\.security
+                        |-XshowSettings""", re.IGNORECASE | re.VERBOSE)
 
 
 def window(value: object) -> str:

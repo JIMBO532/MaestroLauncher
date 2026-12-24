@@ -361,10 +361,15 @@ def _real_name(path: Path) -> str:
 
 
 def jar_is_damaged(path: Path) -> bool:
-    """True when a mod file does not open as a zip (or its contents fail CRC)."""
+    """True when a mod file does not open as a zip (or its contents fail CRC).
+
+    False for one that can't be read right now: in use is not damaged.
+    """
     try:
-        with zipfile.ZipFile(path) as archive:
+        with path.open("rb") as handle, zipfile.ZipFile(handle) as archive:
             return archive.testzip() is not None
+    except (PermissionError, FileNotFoundError):
+        return False
     except (zipfile.BadZipFile, zlib.error, OSError, ValueError, EOFError, RuntimeError):
         return True
 
@@ -384,6 +389,16 @@ def _save_index(instance: Path, index: dict) -> None:
     temp = target.with_name(target.name + ".tmp")
     temp.write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
     disk.replace(temp, target)
+
+
+def forget(instance: Path | str, name: str) -> None:
+    """A mod changed under the same file name: what is on record would bring the old one back."""
+    index = _load_index(Path(instance))
+    if index.pop(name.removesuffix(".disabled"), None) is not None:
+        try:
+            _save_index(Path(instance), index)
+        except OSError:
+            pass
 
 
 def _primary_file(version: dict, filename: Optional[str] = None) -> Optional[dict]:

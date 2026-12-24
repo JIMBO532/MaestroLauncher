@@ -692,14 +692,11 @@ def _installed_fabric_profile(version: str, directory: Path) -> Optional[str]:
 
     Fabric's installer names its own profile and offers no way to predict the
     loader number in it, so the only honest way to find one already installed
-    is to look at what inherits from this version.
+    is to look at what inherits from this version. The newest loader wins.
     """
-    for version_id in installer.installed_versions(directory):
-        if not version_id.startswith(FABRIC_PROFILE_PREFIX):
-            continue
-        if installer.base_game_version(version_id, directory) == version:
-            return version_id
-    return None
+    found = [version_id for version_id in installer.installed_versions(directory)
+             if version_id.startswith(FABRIC_PROFILE_PREFIX) and installer.base_game_version(version_id, directory) == version]
+    return max(found, key=loaders.order) if found else None
 
 
 class _Throttle:

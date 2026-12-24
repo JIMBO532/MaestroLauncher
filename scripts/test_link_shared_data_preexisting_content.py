@@ -27,6 +27,7 @@ import _winapi
 import shutil
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -216,6 +217,32 @@ def test_a_file_in_use_does_not_split_a_world() -> list[str]:
     return problems
 
 
+def test_a_drive_without_links_keeps_everything_in_place() -> list[str]:
+    """exFAT: moved worlds could not be reached, and the settings were set aside on every start."""
+    problems: list[str] = []
+    directory = TARGET / "case6"
+    (directory / "saves" / "Home").mkdir(parents=True)
+    (directory / "saves" / "Home" / "level.dat").write_bytes(b"level")
+    instance = installer.variant_instance("26.2", "vanilla", directory)
+    instance.mkdir(parents=True)
+    (instance / "options.txt").write_text("fov:90")
+    refused = OSError(None, "Incorrect function", None, 1)
+    with patch.object(installer, "_make_directory_link", side_effect=refused), patch.object(os, "link", side_effect=refused):
+        for _ in range(2):
+            installer.link_shared_data(instance, directory)
+        if not (directory / "saves" / "Home" / "level.dat").is_file():
+            problems.append("case6: a world was moved to where the game can't see it")
+        if not (instance / "options.txt").is_file() or (instance / "options.txt").read_text() != "fov:90":
+            problems.append("case6: the settings are gone")
+        if list(instance.glob("options.txt.*")) or list(instance.glob(".maestro*")):
+            problems.append("case6: something was left behind")
+        (instance / "options.txt").replace(directory / "maestro-shared" / "options.txt")
+        installer.link_shared_data(instance, directory)
+        if not (instance / "options.txt").is_file():
+            problems.append("case6: settings an older launcher moved away did not come back")
+    return problems
+
+
 def main() -> int:
     if TARGET.exists():
         shutil.rmtree(TARGET)
@@ -228,6 +255,7 @@ def main() -> int:
         ("root .minecraft already populated", test_root_already_populated),
         ("genuine collision is preserved, not lost", test_genuine_collision_is_preserved_not_lost),
         ("a file in use does not split a world", test_a_file_in_use_does_not_split_a_world),
+        ("a drive without links", test_a_drive_without_links_keeps_everything_in_place),
         ("root Sodium is ours, not a user mod", test_root_sodium_is_not_a_user_mod),
     ]
 

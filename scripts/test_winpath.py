@@ -274,6 +274,12 @@ def unit_tests(root: Path) -> None:
         )
         check("and no junction root was even created", not links.exists())
 
+    split = root / "a;b"
+    (split / "sub").mkdir(parents=True)
+    with Patch((winpath, "link_roots", roots_in(root / "semicolon"))):
+        safe = java_safe_path(split / "sub")
+    check("a semicolon would split Java's list of jars", ";" not in safe and Path(safe).samefile(split / "sub"), safe)
+
     with Patch((winpath, "sys", types.SimpleNamespace(platform="linux"))):
         off = java_safe_path(root / GREEK)
     check("off Windows it is a no-op", off == str(root / GREEK))

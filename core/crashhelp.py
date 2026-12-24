@@ -13,7 +13,7 @@ import re
 import zipfile
 from typing import Optional
 
-from core import disk
+from core import disk, loaders
 
 # What a button can do. The page knows how; "" means there is nothing to click.
 MEMORY, MISSING, MODS, REPAIR, JAVA, JAVA_OPTIONS, CONFIG = "memory", "missing", "mods", "repair", "java", "javaOptions", "config"
@@ -48,9 +48,9 @@ def _names(items: list[str], most: int = 3) -> str:
 
 
 # "'Lamp Mod' (lamp) 1.0", as Fabric writes it.
-_NEEDS = re.compile(r"- Mod '([^'\n]*)' \(([\w.-]+)\) \S+ requires (.+?), (which is missing|but only the wrong version is present)")
-_CLASH = re.compile(r"- Mod '([^'\n]*)' \(([\w.-]+)\) \S+ is incompatible with .*?(?:mod '([^'\n]*)'|$)", re.MULTILINE)
-_WANTED = re.compile(r"(?:of (?:mod )?)?(?:'([^'\n]*)' \()?([\w.-]+)\)?$")
+_NEEDS = re.compile(r"- Mod '([^\n]*?)' \(([\w.-]+)\) \S+ requires (.+?), (which is missing|but only the wrong version is present)")
+_CLASH = re.compile(r"- Mod '([^\n]*?)' \(([\w.-]+)\) \S+ is incompatible with .*?(?:mod '([^\n]*?)' \(|$)", re.MULTILINE)
+_WANTED = re.compile(r"(?:of (?:mod )?)?(?:'([^\n]*?)' \()?([\w.-]+)\)?$")
 _NOT_MODS = {"java", "minecraft", "fabricloader"}
 
 
@@ -97,7 +97,9 @@ def _other_loaders(text: str) -> Optional[Diagnosis]:
     wrong: list[str] = []
     for name, by, wanted, there in _FORGE_NEEDS.findall(text):
         if name in ("forge", "neoforge", "fml"):
-            wrong.append(f"{by} needs {'NeoForge' if name == 'neoforge' else 'Forge'} {wanted.strip('[]()').split(',')[0]} or newer")
+            label, lowest = "NeoForge" if name == "neoforge" else "Forge", wanted.strip("[]()").split(",")[0]
+            too_old = lowest and loaders.order(there) < loaders.order(lowest)
+            wrong.append(f"{by} needs {label} {lowest} or newer" if too_old else f"{by} needs another version of {label}")
         elif name == "minecraft":
             wrong.append(f"{by} is for another Minecraft version")
         elif there == "[MISSING]":
@@ -124,7 +126,7 @@ def _broken_mod(instance: Path) -> str:
         return ""
 
 
-_BAD_JAR = re.compile(r"Error analyzing \[([^\]\n]+)\]|Error (?:opening|reading) (?:mod )?(?:file|jar) \[?([^\]\n:]*\.jar)", re.IGNORECASE)
+_BAD_JAR = re.compile(r"Error analyzing \[([^\]\n]+)\]|Error (?:opening|reading) (?:mod )?(?:file|jar) \[?((?:[a-z]:)?[^\]\n:]*\.jar)", re.IGNORECASE)
 _BLAMED = (
     re.compile(r"entrypoint stage '[^']*' due to errors, provided by '([\w.-]+)'"),
     re.compile(r"Mixin config \S+ for mod ([\w.-]+)"),
@@ -161,6 +163,9 @@ def explain(
     text = f"{report}\n{log}\n{java_error}"
     # Mods write plenty of errors they get over. Only the last ones can be why it stopped.
     last = report or log[-20_000:]
+    if re.search(r"Could not reserve enough space for[^\n]*heap", text):  # Java's next line is the one below.
+        return Diagnosis("windows-memory", "Windows had no memory left for Minecraft. Close other programs, such as browsers, then play again. "
+                         "Giving Minecraft less RAM can help too.")
     if "Could not create the Java Virtual Machine" in text or "Unrecognized VM option" in text:
         said = re.search(r"^(?:Unrecognized|Error:|Invalid|Conflicting|Initial|Improperly)[^\n]*", text, re.MULTILINE)
         detail = f" It said: {said[0][:150].rstrip('.')}." if said else ""

@@ -1471,8 +1471,11 @@ def bundles_scenario(api: Fixture, js, expect) -> None:
     js("btn('content-bundles', 'Install 16').click()")
     expect("what happened is said in full", f"['Added: Sodium, <i>Lithium</i>.', 'Fabric API', 'Already there: Krypton.', 'VulkanMod: It can\\'t run beside Sodium.']"
            f".every(s => {card('fps')}.querySelector('.bundle__report').innerText.includes(s)) && !{card('fps')}.querySelector('i') && !el('content-panel').hidden")
+    api._bundle_answer = {"ok": True, "installed": [], "needed": ["Fabric API"], "enabled": ["Sodium"], "already": [], "skipped": []}
+    js("btn('content-bundles', 'Install 16').click()")
+    expect("a mod switched back on is not nothing", f"(s => s.includes('Switched back on: Sodium.') && !s.includes('Nothing new'))({card('fps')}.querySelector('.bundle__report').innerText)")
     install = ("install", "fps", 16, False, "1.21.1")
-    if [call[:5] for call in api._bundle_calls if call[0] == "install"] != [install] * 4:
+    if [call[:5] for call in api._bundle_calls if call[0] == "install"] != [install] * 5:
         raise AssertionError(f"Wrong bundle calls: {api._bundle_calls}")
     js(f"{card('pretty')}.querySelector('.bundle__head').click()")
     expect("one open at a time, and a failure is said", f"{card('pretty')}.innerText.includes('Modrinth is away') && !{card('fps')}.querySelector('.bundle__body').offsetHeight")

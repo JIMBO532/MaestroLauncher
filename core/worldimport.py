@@ -22,6 +22,7 @@ from core.instances import InstanceError, Source, checked_path
 MAX_ENTRIES = 100_000
 MAX_BYTES = 8 * 1024**3
 _UNSAFE = "This ZIP contains unsafe or conflicting file names. Choose another world ZIP."
+_LOCKED = "This ZIP has a password. Extract it, then make a new ZIP without one."
 _DAMAGED = "This world ZIP is damaged or unsupported. Try another copy."
 _CHANGED = "The ZIP changed since you picked it. Choose it again."
 _BAD_LEVEL = "Could not read level.dat. Try another copy of the world."
@@ -61,8 +62,10 @@ def _entries(saved: zipfile.ZipFile) -> tuple[str, dict[str, zipfile.ZipInfo]]:
         path = info.orig_filename.removesuffix("/")
         if (not path or len(path) > 4096 or path.startswith("/") or "\\" in path or "\0" in path
                 or re.search(r"(^|/)([a-zA-Z]:|\.\.(/|$))", path)
-                or mrpack._is_symlink_entry(info) or info.flag_bits & 0x41):
+                or mrpack._is_symlink_entry(info)):
             raise InstanceError(_UNSAFE)
+        if info.flag_bits & 0x41:
+            raise InstanceError(_LOCKED)
         key = path.casefold()
         if key in seen or (not info.is_dir() and key in directories):
             raise InstanceError(_UNSAFE)
@@ -109,7 +112,7 @@ def _entries(saved: zipfile.ZipFile) -> tuple[str, dict[str, zipfile.ZipInfo]]:
             raise InstanceError(_DAMAGED)
         if name.casefold() == "level.dat":
             if info.file_size > worldfiles.LEVEL_LIMIT:
-                raise InstanceError(_BAD_LEVEL)
+                raise InstanceError("This level.dat is too large to read. Try another copy of the world.")
             relative = relative[:-len(name)] + "level.dat"
         selected[relative] = info
     return prefix.rstrip("/").rsplit("/", 1)[-1], selected

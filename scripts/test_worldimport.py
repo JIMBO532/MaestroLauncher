@@ -78,7 +78,7 @@ class Worlds(Base):
             start = data.rindex(b"PK\x01\x02")
             struct.pack_into("<H" if offset == 8 else "<I", data, start + offset, value)
             path.write_bytes(data)
-            with self.assertRaises(InstanceError):
+            with self.assertRaisesRegex(InstanceError, "password" if offset == 8 else ""):
                 worldimport.inspect(path)
 
     def test_limits_and_damaged_level(self) -> None:
@@ -91,6 +91,8 @@ class Worlds(Base):
             for bad in (bomb, bytes(513), level()[:-2], gzip.compress(b"\x0a\0\0")):
                 with self.assertRaises(InstanceError):
                     worldimport.inspect(self.make({"level.dat": bad}))
+            with self.assertRaisesRegex(InstanceError, "too large"):
+                worldimport.inspect(self.make({"level.dat": bytes(513)}))
         for data in (gzip.compress(b"\x0a\0\0" * 3000 + bytes(3000)), level()[:-2]):
             with self.assertRaises(worlds.WorldError):
                 worlds.read_level_dat(put(self.root / "bad", data))

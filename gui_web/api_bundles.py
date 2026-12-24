@@ -81,7 +81,7 @@ class BundlesApi:
                 "enabled": list(done.enabled), "already": list(done.already),
                 "skipped": [{"name": mod.title, "why": mod.reason} for mod in done.skipped],
             })
-            self._result("Bundle finished." if done.installed or done.enabled else "Nothing new to install from this bundle.")
+            self._result("Bundle finished." if done.installed or done.needed or done.enabled else "Nothing new to install from this bundle.")
             return
         self._push("bundles", "onComplete", {"bundle": bundle, "ok": False, "error": error})
         self._failed(error)

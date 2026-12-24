@@ -9,7 +9,7 @@
   var running = null; // the card that is installing
 
   var cards = [
-    ["fps", t("Best FPS"), t("The performance mods of Optimized, for any instance.")],
+    ["fps", t("Best FPS"), t("The performance mods of Optimized, for an instance with a mod loader.")],
     ["pretty", t("Looks pretty"), t("Shader support, moving lights, falling leaves and richer sound.")],
     ["qol", t("Quality of life"), t("Food values, block names, zoom and other small helpers.")]
   ].map(function (entry) { return card(entry[0], entry[1], entry[2]); });
@@ -121,8 +121,10 @@
     stopped();
     if (result.cancelled) return ui.setMessage(self.note, t("Cancelled. Your mods are as they were."));
     if (!result.ok) return ui.setMessage(self.note, result.error, "error");
+    var changed = result.installed.length + result.needed.length + result.enabled.length;
     var lines = [
-      result.installed.length ? t("Added: {names}.", {names: result.installed.join(", ")}) : t("Nothing new was added."),
+      changed ? "" : t("Nothing new was added."),
+      result.installed.length ? t("Added: {names}.", {names: result.installed.join(", ")}) : "",
       result.needed.length ? t("They need these, so they were added too: {names}.", {names: result.needed.join(", ")}) : "",
       result.enabled.length ? t("Switched back on: {names}.", {names: result.enabled.join(", ")}) : "",
       result.already.length ? t("Already there: {names}.", {names: result.already.join(", ")}) : ""

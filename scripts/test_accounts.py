@@ -15,6 +15,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -358,6 +359,7 @@ def test_auth_fixes(root: Path) -> None:
     import minecraft_launcher_lib as mll
 
     original = mll.microsoft_account.complete_refresh
+    original_ask = mll.microsoft_account.refresh_authorization_token
     try:
         for exc_type in (requests.ConnectionError, requests.Timeout):
             def boom(*a, _e=exc_type, **k):
@@ -384,8 +386,16 @@ def test_auth_fixes(root: Path) -> None:
         def invalid(*a, **k):
             raise mll.exceptions.InvalidRefreshToken()
         mll.microsoft_account.complete_refresh = invalid
+        mll.microsoft_account.refresh_authorization_token = lambda *a: {"error": "invalid_grant"}
         check("an invalid refresh token is still LoginRequired",
               _raises(lambda: auth.refresh("cid", "fake"), LoginRequired))
+        for name in ("temporarily_unavailable", "server_error"):
+            mll.microsoft_account.refresh_authorization_token = lambda *a, _n=name: {"error": _n}
+            try:
+                auth.refresh("cid", "fake")
+                check(f"{name} raises", False)
+            except AuthError as exc:
+                check(f"{name} at Microsoft does not end the login", not isinstance(exc, LoginRequired), repr(exc))
 
         # login_or_refresh keeps the saved login when offline.
         d = root / "legacy"
@@ -397,6 +407,7 @@ def test_auth_fixes(root: Path) -> None:
         check("save_account leaves no temp files", not list(d.glob(".*.tmp")))
     finally:
         mll.microsoft_account.complete_refresh = original
+        mll.microsoft_account.refresh_authorization_token = original_ask
 
     # prompt=select_account in the URL login() builds.
     opened: list[str] = []
@@ -434,6 +445,82 @@ def test_auth_fixes(root: Path) -> None:
         auth.webbrowser.open, auth._wait_for_redirect = orig_open, orig_wait
 
 
+def test_forgotten_logins(root: Path) -> None:
+    print("Removed and renewed logins")
+    d = root / "archived"
+    d.mkdir()
+    write_old(d, acct(1))
+    accounts.migrate(d)
+    accounts.add_or_update(d, acct(2))
+    other = write_old(d, acct(2)).replace(d / "maestro_account.json.migrated2")
+    accounts.remove(d, acct(1).uuid)
+    check("removing an account also deletes the old file with its login",
+          not (d / "maestro_account.json.migrated").exists() and other.exists(), repr(list(d.iterdir())))
+
+    d = root / "renewed"
+    accounts.add_or_update(d, acct(1))
+    original = auth.refresh
+
+    def refused(_client: str, _token: str) -> Account:
+        accounts.add_or_update(d, acct(1, token="fake-refresh-1-second"))  # Signed in again meanwhile.
+        raise LoginRequired("refused")
+
+    try:
+        auth.refresh = refused
+        _raises(lambda: accounts.ensure_fresh("cid", d, acct(1).uuid), AuthError)
+    finally:
+        auth.refresh = original
+    check("an old login being refused does not flag the new one", not accounts.list_accounts(d)[0].needs_sign_in)
+
+    write = os.write
+
+    def full(_fd: int, _data: bytes) -> int:
+        raise OSError(28, "No space left on device")
+
+    d = root / "lock"
+    d.mkdir()
+    try:
+        os.write = full
+        try:
+            with accounts._store_lock(d):
+                held = True
+        except Exception:  # noqa: BLE001
+            held = False
+    finally:
+        os.write = write
+    check("the lock works on a full drive", held)
+    with accounts._store_lock(d):
+        check("and is let go of again", True)
+
+
+def test_redirect_page() -> None:
+    print("The page the browser ends on")
+    import socket
+    import urllib.error
+    import urllib.request
+
+    for sent, words in (("right", "Signed in"), ("wrong", "Login failed")):
+        with socket.socket() as probe:
+            probe.bind(("localhost", 0))
+            port = probe.getsockname()[1]
+        address = f"http://localhost:{port}/callback"
+        got: list[str] = []
+        waiter = threading.Thread(target=lambda: got.append(auth._wait_for_redirect(address, 10, state="right")))
+        waiter.start()
+        page = ""
+        for _ in range(50):
+            try:
+                page = urllib.request.urlopen(f"{address}?code=x&state={sent}", timeout=5).read().decode()
+            except urllib.error.HTTPError as exc:
+                page = exc.read().decode()
+            except OSError:
+                time.sleep(0.05)
+                continue
+            break
+        waiter.join(10)
+        check(f"a {sent} state says {words}", words in page and bool(got), page[:200])
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="maestro-accounts-", dir=SCRATCH))
     print(f"Temp folder: {root}")
@@ -444,6 +531,8 @@ def main() -> int:
     test_refresh(root)
     test_concurrency(root)
     test_auth_fixes(root)
+    test_forgotten_logins(root)
+    test_redirect_page()
     print(f"\n{_passed} passed, {_failed} failed")
     return 0 if _failed == 0 else 1
 

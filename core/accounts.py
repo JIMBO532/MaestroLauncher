@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
-from core import auth
+from core import auth, disk
 from core.auth import Account, AuthError, LoginRequired
 
 STORE_FILENAME = "maestro_accounts.json"
@@ -228,6 +228,8 @@ def _store_lock(directory: Path | str) -> Iterator[None]:
                 ) from exc
             try:
                 os.write(fd, str(os.getpid()).encode("ascii"))
+            except OSError:
+                pass  # A full drive. That the file is there is the lock; what is in it is only for people.
             finally:
                 os.close(fd)
             break
@@ -482,7 +484,26 @@ def remove(directory: Path | str, uuid: str) -> Optional[StoredAccount]:
             data["active"] = remaining[0]["uuid"] if remaining else None
         active = data.get("active")
         entry = _find(data, active) if active else None
-        return _to_stored(entry, active) if entry else None
+        remaining_account = _to_stored(entry, active) if entry else None
+    _forget_archived(directory, uuid)
+    return remaining_account
+
+
+def _forget_archived(directory: Path | str, uuid: str) -> None:
+    """Delete the copies of the old single-account file that hold this account's login."""
+    old_path = auth.account_path(directory)
+    for path in old_path.parent.glob(old_path.name + "*"):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and payload.get("uuid") == uuid:
+                path.unlink()
+        except ValueError:
+            continue
+        except OSError as exc:
+            raise AccountStoreError(
+                f"The account was removed, but an old copy of its login could not be deleted. {disk.explain(exc)} "
+                f"Delete {path} yourself."
+            ) from exc
 
 
 def load_token(directory: Path | str, uuid: str) -> str:
@@ -529,11 +550,19 @@ def save_rotated_token(directory: Path | str, uuid: str, refresh_token: str) -> 
         entry["last_used"] = _now()
 
 
-def _set_needs_sign_in(directory: Path | str, uuid: str) -> None:
+def _set_needs_sign_in(directory: Path | str, uuid: str, refused: str) -> bool:
+    """Flag the account, unless a newer login than the ``refused`` one was saved meanwhile."""
     with _transaction(directory) as data:
         entry = _find(data, uuid)
-        if entry is not None:
+        if entry is None:
+            return True
+        try:
+            current = unprotect_token(entry.get("refresh_token_protected", ""), str(entry.get("protection", "plain")))
+        except (ValueError, OSError):
+            current = refused
+        if current == refused:
             entry["needs_sign_in"] = True
+        return current == refused
 
 
 def ensure_fresh(client_id: str, directory: Path | str, uuid: str) -> Account:
@@ -552,7 +581,8 @@ def ensure_fresh(client_id: str, directory: Path | str, uuid: str) -> Account:
         try:
             account = auth.refresh(client_id, token)
         except LoginRequired as exc:
-            _set_needs_sign_in(directory, uuid)
+            if not _set_needs_sign_in(directory, uuid, token):
+                raise AuthError("This account was just signed in again. Try once more.") from exc
             raise AccountNeedsSignIn(
                 f"The saved login for {username or 'this account'} has expired. Sign in again.",
                 uuid,

@@ -139,6 +139,7 @@ def _wait_for_redirect(
     redirect_uri: str,
     timeout: float,
     on_status: Optional[StatusCallback] = None,
+    state: Optional[str] = None,
 ) -> str:
     """Serve the redirect URI until the browser comes back, and return the URL hit.
 
@@ -188,6 +189,9 @@ def _wait_for_redirect(
                 return
 
             captured["url"] = f"{redirect_uri.split('?')[0]}?{urllib.parse.urlparse(self.path).query}"
+            if state is not None and query.get("state") != [state]:  # login() refuses it.
+                self._reply(400, "Login failed", "This page belongs to an earlier sign in. Start the login again.")
+                return
             self._reply(200, "Signed in", "MaestroLauncher has what it needs.")
 
     try:
@@ -266,7 +270,7 @@ def login(
     if open_browser and not webbrowser.open(login_url):
         raise AuthError(f"Could not open a browser. Open this URL by hand:\n{login_url}")
 
-    redirect_url = _wait_for_redirect(redirect_uri, timeout, on_status=on_status)
+    redirect_url = _wait_for_redirect(redirect_uri, timeout, on_status=on_status, state=state)
 
     try:
         auth_code = mll.microsoft_account.parse_auth_code_url(redirect_url, state)
@@ -350,6 +354,16 @@ def _exchange_code(
     return _to_account(data)
 
 
+def _only_for_now(client_id: str, refresh_token: str) -> bool:
+    """Whether Microsoft refused because of trouble of its own. The library drops the reason, so ask once more."""
+    try:
+        answer = mll.microsoft_account.refresh_authorization_token(client_id, None, None, refresh_token)
+    except (requests.RequestException, ValueError):
+        return True
+    reason = answer.get("error") if isinstance(answer, dict) else None
+    return reason in (None, "temporarily_unavailable", "server_error")
+
+
 def refresh(client_id: str, refresh_token: str) -> Account:
     """Trade a saved refresh token for a fresh session, without a browser.
 
@@ -365,6 +379,8 @@ def refresh(client_id: str, refresh_token: str) -> Account:
     try:
         data = mll.microsoft_account.complete_refresh(client_id, None, None, refresh_token)
     except mll.exceptions.InvalidRefreshToken as exc:
+        if _only_for_now(client_id, refresh_token):
+            raise AuthError(_SERVICE_HICCUP_MESSAGE) from exc
         # Microsoft does not say why it refused, so a wrong client ID looks the
         # same as a genuinely expired token. Either way the fix is a fresh login,
         # which then reports the real problem.

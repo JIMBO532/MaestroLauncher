@@ -10,6 +10,7 @@ exception message or a log.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import struct
@@ -25,6 +26,7 @@ from core.auth import AuthError, AuthOffline, atomic_write_bytes
 
 PROFILE_URL = "https://api.minecraftservices.com/minecraft/profile"
 SKINS_URL = "https://api.minecraftservices.com/minecraft/profile/skins"
+CAPES_URL = PROFILE_URL + "/capes/active"
 
 # Mojang's own skins are tiny; anything this big is not a skin.
 MAX_SKIN_BYTES = 256 * 1024
@@ -60,6 +62,10 @@ class InvalidSkin(SkinError):
     """The file is not a skin Minecraft will accept."""
 
 
+class CapeError(SkinError):
+    """The cape could not be changed for this account."""
+
+
 @dataclass(frozen=True)
 class Skin:
     id: str
@@ -91,12 +97,18 @@ def _headers(access_token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
 
 
-def _raise_for_status(response: requests.Response, doing: str) -> None:
+def _raise_for_status(response: requests.Response, doing: str, *, cape: bool = False) -> None:
     code = response.status_code
-    if code < 400:
+    if 200 <= code < 300:
         return
     if code == 401:
         raise SkinAuthExpired("Your Minecraft login has expired. Sign in again.")
+    if cape:
+        if code == 429:
+            raise SkinRateLimited("Too many cape requests. Wait a minute and try again.")
+        if code in (400, 403, 404):
+            raise CapeError("That cape can't be used with this account. Pick another cape or sign in again.")
+        raise SkinError(f"Minecraft couldn't finish {doing} (error {code}). Try again in a few minutes.")
     if code == 404:
         raise SkinError(
             "This Microsoft account has no Minecraft: Java Edition profile. "
@@ -121,16 +133,19 @@ def _request(method: str, url: str, doing: str, **kwargs: object) -> requests.Re
     try:
         return requests.request(method, url, timeout=_TIMEOUT, **kwargs)  # type: ignore[arg-type]
     except (requests.ConnectionError, requests.Timeout) as exc:
-        raise SkinOffline(_OFFLINE + net.explain(exc)) from exc
-    except requests.RequestException as exc:
-        raise SkinError(
+        error = SkinOffline(_OFFLINE + net.explain(exc))
+    except (requests.RequestException, ValueError) as exc:
+        error = SkinError(
             f"Could not talk to Minecraft's servers while {doing} ({type(exc).__name__})."
-        ) from exc
+        )
+    # A requests exception can carry the original Authorization header.
+    raise error
 
 
 def parse_profile(data: dict) -> Profile:
     """Turn the profile JSON into a Profile. Raises SkinError on a bad shape."""
-    if not isinstance(data, dict) or not data.get("id"):
+    if (not isinstance(data, dict) or not data.get("id")
+            or any(not isinstance(data.get(key) or [], list) for key in ("skins", "capes"))):
         raise SkinError("Minecraft sent back a profile that could not be read. Try again.")
     skins = tuple(
         Skin(
@@ -175,11 +190,46 @@ def _json(response: requests.Response) -> dict:
     return data
 
 
-def get_profile(access_token: str) -> Profile:
+def get_profile(access_token: str, *, cape: bool = False) -> Profile:
     """The signed-in account's name, uuid, skins and capes."""
     response = _request("GET", PROFILE_URL, "loading your profile", headers=_headers(access_token))
-    _raise_for_status(response, "loading your profile")
+    _raise_for_status(response, "loading your profile", cape=cape)
     return parse_profile(_json(response))
+
+
+def set_cape(access_token: str, uuid: str, cape_id: Optional[str]) -> Optional[Profile]:
+    """Change only the selected account's cape, after checking ownership."""
+    def matches(profile: Profile) -> bool:
+        return profile.uuid.replace("-", "").lower() == uuid.replace("-", "").lower()
+
+    profile = get_profile(access_token, cape=True)
+    if not matches(profile):
+        raise CapeError("This is a different Minecraft account. Sign in to the selected account and try again.")
+    if cape_id is not None and not any(c.id == cape_id and c.id for c in profile.capes):
+        raise CapeError("That cape can't be used with this account. Pick another cape or sign in again.")
+    if next((c.id for c in profile.capes if c.state == "ACTIVE"), None) == cape_id:
+        return profile
+
+    doing = "changing your cape"
+    options = {} if cape_id is None else {"json": {"capeId": cape_id}}
+    response = _request("DELETE" if cape_id is None else "PUT", CAPES_URL, doing,
+                        headers=_headers(access_token), allow_redirects=False, **options)
+    _raise_for_status(response, doing, cape=True)
+    try:
+        updated = parse_profile(_json(response))
+    except SkinError:
+        return None  # The change worked, but Minecraft did not echo the profile.
+    return updated if matches(updated) else None
+
+
+def set_cape_with_refresh(
+    get_token: Callable[[], str], refresh_token_fn: Callable[[], str], uuid: str, cape_id: Optional[str],
+) -> Optional[Profile]:
+    try:
+        return set_cape(get_token(), uuid, cape_id)
+    except SkinAuthExpired:
+        pass
+    return set_cape(refresh_token_fn(), uuid, cape_id)
 
 
 # -- validation ---------------------------------------------------------------
@@ -255,20 +305,25 @@ def load_cached_skin(cache_dir: Path | str, uuid: str) -> Optional[bytes]:
     return data
 
 
-def _cached_url(cache_dir: Path | str, uuid: str) -> Optional[str]:
+def _cached_url(stem: Path) -> Optional[str]:
     try:
-        meta = json.loads(_cache_stem(cache_dir, uuid).with_suffix(".json").read_text("utf-8"))
+        meta = json.loads(stem.with_suffix(".json").read_text("utf-8"))
     except (OSError, ValueError):
         return None
     return meta.get("url") if isinstance(meta, dict) else None
 
 
-def _check_texture_url(url: str) -> str:
-    parts = urllib.parse.urlsplit(url)
-    host = (parts.hostname or "").lower()
+def _check_texture_url(url: str, *, cape: bool = False) -> str:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower() if "@" not in parts.netloc and "\\" not in url else ""
+    except ValueError:
+        raise SkinError("That texture address is invalid. Reload your profile and try again.") from None
     if parts.scheme not in {"http", "https"} or not any(
         host == h or host.endswith("." + h) for h in _TEXTURE_HOSTS
     ):
+        if cape:
+            raise SkinError("That cape address is not a Minecraft texture address. Reload your profile and try again.")
         raise SkinError("That skin address is not a Minecraft texture address.")
     # Mojang hands out http:// texture URLs; the same path works over https.
     return urllib.parse.urlunsplit(parts._replace(scheme="https"))
@@ -282,22 +337,51 @@ def fetch_skin_png(url: str, cache_dir: Path | str, uuid: str, offline_copy: boo
     is returned instead; with no cache, SkinOffline is raised. Without
     ``offline_copy`` only the picture at ``url`` itself will do.
     """
-    safe_url = _check_texture_url(url)
-    cached = load_cached_skin(cache_dir, uuid)
-    if cached is not None and _cached_url(cache_dir, uuid) == url:
+    return _texture(url, _cache_stem(cache_dir, uuid), load_cached_skin(cache_dir, uuid), offline_copy, cape=False)
+
+
+def _cape_stem(cache_dir: Path | str, cape_id: str) -> Path:
+    # Unlike account UUIDs, distinct cape IDs need not differ in their hex digits.
+    return Path(cache_dir).expanduser() / ("cape-" + hashlib.sha256(cape_id.encode()).hexdigest())
+
+
+def load_cached_cape(cache_dir: Path | str, cape_id: str) -> Optional[bytes]:
+    try:
+        data = _cape_stem(cache_dir, cape_id).with_suffix(".png").read_bytes()
+        return data if validate_skin_png(data) == (64, 32) else None
+    except (OSError, InvalidSkin):
+        return None
+
+
+def fetch_cape_png(cape: Cape, cache_dir: Path | str) -> bytes:
+    return _texture(cape.url, _cape_stem(cache_dir, cape.id), load_cached_cape(cache_dir, cape.id), True, cape=True)
+
+
+def _texture(url: str, stem: Path, cached: Optional[bytes], offline_copy: bool, *, cape: bool) -> bytes:
+    safe_url = _check_texture_url(url, cape=cape)
+    if cached is not None and _cached_url(stem) == url:
         return cached
 
+    doing = "downloading the cape" if cape else "downloading the skin"
     try:
-        response = _request("GET", safe_url, "downloading the skin")
+        response = _request("GET", safe_url, doing, allow_redirects=False)
     except SkinOffline:
         if cached is not None and offline_copy:
             return cached
         raise
-    _raise_for_status(response, "downloading the skin")
+    if 300 <= response.status_code < 400:
+        raise SkinError("Minecraft redirected the texture download. Reload your profile and try again.")
+    _raise_for_status(response, doing, cape=cape)
     data = response.content
-    validate_skin_png(data)
+    try:
+        size = validate_skin_png(data)
+    except InvalidSkin:
+        if not cape:
+            raise
+        size = None
+    if cape and size != (64, 32):
+        raise SkinError("Minecraft capes must be 64x32 PNG images. Reload your profile and try again.")
 
-    stem = _cache_stem(cache_dir, uuid)
     try:
         stem.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(stem.with_suffix(".png"), data)

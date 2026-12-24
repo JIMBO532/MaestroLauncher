@@ -21,6 +21,7 @@ from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -324,6 +325,81 @@ def test_cache(root: Path) -> None:
         requests.request = orig_request
 
 
+def test_capes(root: Path) -> None:
+    print("Capes")
+    uuid = "069A79F4-44E9-4726-A5BE-FCA90E38AAF5"
+    token = "fake-cape-login"
+    url = "https://textures.minecraft.net/texture/second"
+    cape = skins.Cape("second", url, "Second", "INACTIVE")
+    profile = {**PROFILE_JSON, "capes": [*PROFILE_JSON["capes"], vars(cape)]}
+    loaded = FakeResponse(200, json.dumps(profile).encode())
+    empty = FakeResponse(204, b"")
+    other = FakeResponse(200, b'{"id":"other"}')
+
+    def safe(error):
+        return error is not None and token not in str(error) and token not in repr(error)
+
+    with patch.object(requests, "request", side_effect=[loaded, loaded]) as send:
+        result = skins.set_cape(token, uuid, cape.id)
+        call = send.call_args
+        check("PUT to the active cape endpoint", call.args == (
+            "PUT", "https://api.minecraftservices.com/minecraft/profile/capes/active"))
+        check("cape JSON and bearer header", call.kwargs["json"] == {"capeId": cape.id}
+              and call.kwargs["headers"]["Authorization"] == "Bearer " + token)
+        check("full profile returned", result == skins.parse_profile(profile))
+    with patch.object(requests, "request", side_effect=[loaded, empty]) as send:
+        check("204 means no profile", skins.set_cape(token, uuid, None) is None)
+        call = send.call_args
+        check("DELETE without a body", call.args == ("DELETE", skins.CAPES_URL)
+              and "json" not in call.kwargs and "data" not in call.kwargs)
+    with patch.object(requests, "request", side_effect=[loaded, other]):
+        check("different profile in response discarded", skins.set_cape(token, uuid, None) is None)
+    for who, desired in (("other", None), (uuid, "unowned")):
+        with patch.object(requests, "request", return_value=loaded) as send:
+            error = raises(lambda: skins.set_cape(token, who, desired), skins.CapeError)
+            check("wrong account or unowned cape sends no change", safe(error) and send.call_count == 1)
+    with patch.object(requests, "request", return_value=loaded) as send:
+        check("already active", skins.set_cape(token, uuid, "c1") is not None and send.call_count == 1)
+    stale = FakeResponse(401, b"")
+    for second in (loaded, stale):
+        refreshed = []
+        with patch.object(requests, "request", side_effect=[loaded, stale, loaded, second]) as send:
+            def change():
+                return skins.set_cape_with_refresh(lambda: token, lambda: refreshed.append(1) or "new", uuid, cape.id)
+            success = change() is not None if second is loaded else safe(raises(change, SkinAuthExpired))
+            check("401 refreshes once and checks the account again", success and refreshed == [1]
+                  and send.call_count == 4 and send.call_args.kwargs["headers"]["Authorization"] == "Bearer new")
+    with patch.object(requests, "request", side_effect=[stale, other]) as send:
+        error = raises(lambda: skins.set_cape_with_refresh(lambda: token, lambda: "new", uuid, None), skins.CapeError)
+        check("profile refresh cannot change another account", safe(error) and send.call_count == 2)
+    for code, kind in ((400, skins.CapeError), (403, skins.CapeError), (404, skins.CapeError),
+                       (429, SkinRateLimited), (500, SkinError)):
+        for replies in ([loaded, FakeResponse(code, token.encode())], [FakeResponse(code, token.encode())]):
+            with patch.object(requests, "request", side_effect=replies):
+                error = raises(lambda: skins.set_cape(token, uuid, cape.id), kind)
+                check(f"{code} gives a cape message", safe(error) and type(error) is kind and "skin" not in str(error))
+    with patch.object(requests, "request", side_effect=requests.ConnectionError(token)):
+        error = raises(lambda: skins.set_cape(token, uuid, None), SkinOffline)
+        check("offline without disclosing login", safe(error) and error.__context__ is None)
+
+    png = make_png(64, 32)
+    cache = root / "capes"
+    for fetch in (lambda: skins.fetch_cape_png(cape, cache), lambda: skins.fetch_skin_png(url, cache, uuid)):
+        with patch.object(requests, "request", return_value=FakeResponse(302, png)) as send:
+            check("texture redirects refused", raises(fetch, SkinError) is not None
+                  and send.call_args.kwargs["allow_redirects"] is False)
+    with patch.object(requests, "request", return_value=FakeResponse(200, make_png(64, 64))):
+        check("a square skin is not a cape", raises(lambda: skins.fetch_cape_png(cape, cache), SkinError) is not None
+              and skins.load_cached_cape(cache, cape.id) is None)
+    with patch.object(requests, "request", return_value=FakeResponse(200, png)) as send:
+        check("64x32 cape cached by ID", skins.fetch_cape_png(cape, cache) == png
+              and skins.load_cached_cape(cache, cape.id) == png and skins.load_cached_cape(cache, "else") is None)
+        check("same URL uses cache", skins.fetch_cape_png(cape, cache) == png and send.call_count == 1)
+    with patch.object(requests, "request", side_effect=requests.Timeout()):
+        changed = skins.Cape(cape.id, url + "changed", cape.alias, cape.state)
+        check("offline uses the previous copy", skins.fetch_cape_png(changed, cache) == png)
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="maestro-skins-", dir=SCRATCH))
     print(f"Temp folder: {root}")
@@ -331,6 +407,7 @@ def main() -> int:
     test_profile()
     test_upload()
     test_cache(root)
+    test_capes(root)
     print(f"\n{_passed} passed, {_failed} failed")
     return 0 if _failed == 0 else 1
 

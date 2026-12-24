@@ -18,6 +18,7 @@ matter. This is not a general NBT library and should not become one.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import struct
 import zipfile
@@ -25,6 +26,8 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
+
+LEVEL_LIMIT = 16 * 1024 * 1024  # a real level.dat is a few KB
 
 # NBT tag ids, per https://minecraft.wiki/w/NBT_format
 _END = 0
@@ -112,18 +115,31 @@ def _read_payload(stream: BinaryIO, tag: int) -> Any:
     raise WorldError(f"Unknown NBT tag {tag}.")
 
 
+def _parse_level(compressed: bytes, limit: int) -> dict:
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as source:
+            data = source.read(limit + 1)
+        if len(data) > limit:
+            raise WorldError("This level.dat is too large to read. Try another copy of the world.")
+        stream = io.BytesIO(data)
+        (tag,) = struct.unpack(">b", _read(stream, 1))
+        if tag != _COMPOUND:
+            raise WorldError("level.dat does not start with a compound tag.")
+        _read_string(stream)  # the root tag's name, always empty in practice
+        return _read_payload(stream, _COMPOUND)
+    except (OSError, struct.error, EOFError, zlib.error, RecursionError, OverflowError) as exc:
+        raise WorldError("Could not read level.dat. Try another copy of the world.") from exc
+
+
 def read_level_dat(path: Path | str) -> dict:
     """Parse a level.dat into nested dicts. Raises WorldError if it cannot."""
     try:
-        with gzip.open(Path(path), "rb") as stream:
-            (tag,) = struct.unpack(">b", _read(stream, 1))
-            if tag != _COMPOUND:
-                raise WorldError("level.dat does not start with a compound tag.")
-            _read_string(stream)  # the root tag's name, always empty in practice
-            return _read_payload(stream, _COMPOUND)
-    except WorldError:
-        raise
-    except (OSError, struct.error, EOFError, gzip.BadGzipFile, zlib.error, RecursionError) as exc:
+        with Path(path).open("rb") as source:
+            data = source.read(LEVEL_LIMIT + 1)
+        if len(data) > LEVEL_LIMIT:
+            raise WorldError("This level.dat is too large to read. Try another copy of the world.")
+        return _parse_level(data, LEVEL_LIMIT)
+    except OSError as exc:
         raise WorldError(f"Could not read {path}: {exc}") from exc
 
 
@@ -192,7 +208,7 @@ def client_world_version(version_id: str, directory: Path | str) -> Optional[int
     except (OSError, KeyError, ValueError, zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
         return None
 
-    value = payload.get("world_version")
+    value = payload.get("world_version") if isinstance(payload, dict) else None
     return value if isinstance(value, int) else None
 
 

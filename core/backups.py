@@ -59,6 +59,12 @@ class _File:
     modified: int
 
 
+def _private_file(name: str) -> bool:
+    lower = name.casefold()
+    return lower.startswith((".env", "maestro_account", "launcher_account")) or lower.endswith(
+        (".key", ".pem", ".pfx", ".dpapi"))
+
+
 def _scan(game: Path, saves: Path, names: list[str]) -> list[_File]:
     checked_path(game, saves)
     if saves.name != "saves" or not names:
@@ -78,11 +84,9 @@ def _scan(game: Path, saves: Path, names: list[str]) -> list[_File]:
                 if item.is_dir():
                     stack.append(item)
                     continue
-                lower = item.name.casefold()
-                if lower == "session.lock":
+                if item.name.casefold() == "session.lock":
                     continue
-                if (not item.is_file() or lower.startswith((".env", "maestro_account", "launcher_account"))
-                        or lower.endswith((".key", ".pem", ".pfx", ".dpapi"))):
+                if not item.is_file() or _private_file(item.name):
                     raise InstanceError("A world contains an unexpected private file. Check your saves folder.")
                 info = item.stat()
                 if info.st_nlink > 1:

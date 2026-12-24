@@ -24,7 +24,7 @@ from core import backups, disk, installer, mods, mrpack, worlds
 from core.instances import InstanceError, Source, checked_path
 
 ARCHIVE = re.compile(r"Worlds-(\d{8}-\d{6})-[0-9a-f]{8}-[0-9a-f]{20}\.zip")
-LEVEL_LIMIT = 16 * 1024 * 1024  # a real level.dat is a few KB
+LEVEL_LIMIT = worlds.LEVEL_LIMIT
 SPARE_BYTES = 256 * 1024 * 1024  # left free on the drive after unpacking
 
 

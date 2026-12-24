@@ -105,10 +105,11 @@ class Instance:
         if not self.pinned:
             return preflight.find_profile_id(self.version, self.loader, game)
         # Match an installed profile, never synthesize its launch ID.
+        wanted = loaders.for_pack(self.loader, self.version, self.pinned)
         for profile in installer.installed_versions(game):
             if (loaders.of_profile(profile) == self.loader
                     and installer.base_game_version(profile, game) == self.version
-                    and preflight.loader_version(profile, game) == self.pinned):
+                    and loaders.for_pack(self.loader, self.version, preflight.loader_version(profile, game) or "") == wanted):
                 return profile
         return None
 

@@ -301,6 +301,15 @@ class LoaderTests(unittest.TestCase):
         copy = instances.create(self.root, "Copy", "1.21.1", "neoforge", source)
         self.assertEqual((copy.pinned, copy.profile_id(self.root)), ("21.1.268", "neoforge-21.1.268"))
 
+    def test_an_imported_old_forge_is_found_again(self) -> None:
+        """Prism and CurseForge leave out the Minecraft version that Forge's own number ends with."""
+        self.profile("1.7.10-forge-10.13.4.1614-1.7.10", "1.7.10")
+        for number in ("10.13.4.1614", "10.13.4.1614-1.7.10"):
+            item = instances.create(self.root, f"Old {number}", "1.7.10", "forge", pinned=number)
+            self.assertEqual(item.profile_id(self.root), "1.7.10-forge-10.13.4.1614-1.7.10")
+        other = instances.create(self.root, "Other", "1.7.10", "forge", pinned="10.13.4.1558")
+        self.assertIsNone(other.profile_id(self.root))
+
     def test_a_shared_list_names_its_loader(self) -> None:
         text = modshare.write(modshare.ModList("1.7.10", "forge", "10.13.4.1614", ("AAAAAAAA",)))
         self.assertEqual(modshare.read(text).loader, "forge")

@@ -16,6 +16,8 @@ from core.instances import InstanceError
 
 _CHUNK = 1024 * 1024
 _RELEASE = re.compile(r"\d+(?:\.\d+)+")
+# Account switcher mods keep logins in config.
+_LOGIN = re.compile(r".*account.*|ias(x|_.*)?(\.json)?", re.IGNORECASE)
 _LINKS = (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
 
 
@@ -52,6 +54,11 @@ def long(path: Path) -> Path:
     if os.name != "nt" or text.startswith("\\\\?\\"):
         return Path(text)
     return Path("\\\\?\\UNC" + text[1:] if text.startswith("\\\\") else "\\\\?\\" + text)
+
+
+def holds_login(path: Path) -> bool:
+    """Whether ``path``, relative to an instance, is an account switcher's. Those stay where they are."""
+    return path.parts[0].casefold() == "config" and any(_LOGIN.fullmatch(part) for part in path.parts[1:])
 
 
 def is_link(path: Path) -> bool:

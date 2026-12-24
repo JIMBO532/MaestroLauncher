@@ -8,6 +8,7 @@ halfway still leaves something Undo can use.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -34,7 +35,8 @@ def _place(source: Source, item: str) -> Path:
 
 
 def _config(source: Source) -> list[transfer.File]:
-    return transfer.scan(source.folder, [FILES[CONFIG]], lambda path: backups._private_file(path.name))[0]
+    return transfer.scan(source.folder, [FILES[CONFIG]],
+                         lambda path: backups._private_file(path.name) or transfer.holds_login(path))[0]
 
 
 def available(source: Source, target: Optional[Source] = None) -> list[str]:
@@ -51,21 +53,19 @@ def available(source: Source, target: Optional[Source] = None) -> list[str]:
 
 def compare(source: Source, version: str) -> str:
     """How the settings' Minecraft relates to ``version``: "newer", "older", "same" or "unknown"."""
-    if source.version == version:
-        return "same"
     order = transfer.compare(source.version, version)
-    if order is None:
-        # Snapshots have no order in their names, but the settings and the game both carry a number.
+    if order is None or source.shared:
+        # Snapshots have no order in their names, and shared options come from whichever version ran last.
+        # The settings and the game both carry a number.
         try:
             text = _place(source, OPTIONS).read_text(encoding="utf-8", errors="replace")
             made = int(next(line for line in text.splitlines() if line.startswith("version:"))[8:])
+            there = worlds.client_world_version(version, source.game)
         except (OSError, ValueError, StopIteration):
-            return "unknown"
-        there = worlds.client_world_version(version, source.game)
-        if there is None:
-            return "unknown"
-        order = (made > there) - (made < there)
-    return {1: "newer", 0: "same", -1: "older"}[order]
+            there = None
+        if there is not None:
+            order = (made > there) - (made < there)
+    return {1: "newer", 0: "same", -1: "older", None: "unknown"}[order]
 
 
 def _checked(source: Source, items: Sequence[str], target: Optional[Source] = None) -> list[str]:
@@ -90,16 +90,15 @@ def gather(source: Source, items: Sequence[str], folder: Path) -> None:
         raise InstanceError(f"Could not copy the settings. {disk.explain(exc)}") from exc
 
 
-def _write(source: Source, item: str, data: Optional[bytes]) -> None:
-    """Into the same file, not over it: a new options.txt would end the link between built-in versions."""
-    place = _place(source, item)
-    if data is not None and place.is_file() and place.read_bytes() == data:
+def _write(target: Source, item: str, new: Path) -> None:
+    """Move ``new`` into place. Shared options go into the same file: another one would end the link between versions."""
+    place = _place(target, item)
+    if item != OPTIONS or not target.shared:
+        disk.replace(new, place)
         return
-    if data is None:
-        if not source.shared:
-            place.unlink(missing_ok=True)
-            return
-        data = b""
+    data = new.read_bytes()
+    if place.is_file() and place.read_bytes() == data:
+        return
     place.parent.mkdir(parents=True, exist_ok=True)
     with open(place, "r+b" if place.exists() else "xb") as handle:
         handle.write(data)
@@ -112,6 +111,8 @@ def copy(source: Source, target: Source, items: Sequence[str]) -> None:
         raise InstanceError("Choose another instance to copy from.")
     wanted = _checked(source, items, target)
     kept = checked_path(target.game, target.folder / UNDO)
+    if (halfway := _record(kept)) and not halfway[1]:
+        undo(target)  # The launcher was closed in the middle of the last copy.
     try:
         target.folder.mkdir(parents=True, exist_ok=True)
         mods.clear_abandoned(target.folder, _STAGE)
@@ -132,7 +133,7 @@ def copy(source: Source, target: Source, items: Sequence[str]) -> None:
                 existed[item] = place.exists()
                 if item != CONFIG and existed[item]:
                     shutil.copyfile(place, before / FILES[item])
-            disk.write_json(before / RECORD, {"items": existed})
+            disk.write_json(before / RECORD, {"items": existed, "done": False})
 
             for item in wanted:  # A read-only file is better noticed before anything has changed.
                 if item != CONFIG and existed[item]:
@@ -150,10 +151,11 @@ def copy(source: Source, target: Source, items: Sequence[str]) -> None:
                     disk.rename(fresh / FILES[CONFIG], place)
                 for item in wanted:
                     if item != CONFIG:
-                        _write(target, item, (fresh / FILES[item]).read_bytes())
+                        _write(target, item, fresh / FILES[item])
+                disk.write_json(kept / RECORD, {"items": existed, "done": True})
             except BaseException:
                 if kept.exists():
-                    _put_back(target, kept)
+                    _put_back(target, kept, dict(existed))
                     disk.rename(kept, Path(work) / "failed")
                 if previous.exists():
                     disk.rename(previous, kept)
@@ -162,60 +164,81 @@ def copy(source: Source, target: Source, items: Sequence[str]) -> None:
         raise InstanceError(f"Could not copy the settings. {disk.explain(exc)}") from exc
 
 
-def _record(kept: Path) -> dict[str, bool]:
+def _record(kept: Path) -> Optional[tuple[dict[str, bool], bool]]:
+    """What the last copy replaced, each with whether it was there before, and whether that copy got to its end."""
     try:
-        items = json.loads((kept / RECORD).read_text(encoding="utf-8"))["items"]
-        return {item: items[item] for item in FILES if type(items.get(item)) is bool}
+        note = json.loads((kept / RECORD).read_text(encoding="utf-8"))
+        items = {item: note["items"][item] for item in FILES if type(note["items"].get(item)) is bool}
+        return (items, note.get("done") is not False) if items else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
+        return None
 
 
 def can_undo(target: Source) -> bool:
-    return bool(_record(checked_path(target.game, target.folder / UNDO)))
+    return _record(checked_path(target.game, target.folder / UNDO)) is not None
 
 
-def _put_back(target: Source, kept: Path) -> None:
-    """Can be done again after it broke off halfway. One file that is in use does not keep the others from coming back."""
+def _put_back(target: Source, kept: Path, items: dict[str, bool], aside: Optional[Path] = None) -> None:
+    """Takes each item that is back out of ``items``. One file that is in use does not keep the others from coming back.
+
+    What was there goes to ``aside``, if that is given.
+    """
     failure = None
-    for item, existed in _record(kept).items():
+    for item, existed in list(items.items()):
         try:
-            _put_one_back(target, kept, item, existed)
+            _put_one_back(target, kept, item, existed, aside)
+            del items[item]
         except OSError as exc:
             failure = exc
     if failure:
         raise failure
 
 
-def _put_one_back(target: Source, kept: Path, item: str, existed: bool) -> None:
-    old, place = kept / FILES[item], _place(target, item)
-    if item != CONFIG:
-        if not existed or old.is_file():
-            _write(target, item, old.read_bytes() if existed else None)
-        return
+def _put_one_back(target: Source, kept: Path, item: str, existed: bool, aside: Optional[Path]) -> None:
+    old, place = checked_path(target.game, kept / FILES[item]), _place(target, item)
     if existed and not old.exists():
-        return  # It was never moved away, or is back already.
-    if place.exists():
-        number = 1
-        while (aside := kept / f"replaced-{number}").exists():
-            number += 1
-        disk.rename(place, aside)
+        return  # It was never moved away, or is lost. ``undo`` tells the two apart.
+    if item == CONFIG:
+        away = (aside or kept) / "replaced"
+        moved = place.exists()
+        if moved:
+            disk.rename(place, away)
+        if existed:
+            try:
+                disk.rename(old, place)
+            except OSError:
+                if moved:
+                    disk.rename(away, place)
+                raise
+        return
+    if aside and place.is_file():
+        shutil.copyfile(place, aside / FILES[item])
     if existed:
-        disk.rename(old, place)
+        _write(target, item, old)
+    elif target.shared and item == OPTIONS:
+        if place.exists():
+            os.truncate(place, 0)  # The other versions are linked to it.
+    else:
+        place.unlink(missing_ok=True)
 
 
 def undo(target: Source) -> None:
     """Put back what the last copy replaced. What is there now goes to the Recycle Bin."""
     kept = checked_path(target.game, target.folder / UNDO)
-    if not _record(kept):
+    if (record := _record(kept)) is None:
         raise InstanceError("There are no copied settings to undo.")
+    items, done = record
+    lost = [item for item, existed in items.items() if existed and not (kept / FILES[item]).exists()]
     try:
-        for item in _record(kept):
-            place = _place(target, item)
-            if item != CONFIG and place.is_file():
-                shutil.copyfile(place, kept / f"replaced-{FILES[item]}")
-        _put_back(target, kept)
+        aside = Path(tempfile.mkdtemp(dir=kept, prefix="replaced-"))
+        try:
+            _put_back(target, kept, items, aside)
+        finally:
+            if items:  # The next try leaves alone what is back already.
+                disk.write_json(kept / RECORD, {"items": items, "done": done})
         (kept / RECORD).unlink()
     except OSError as exc:
         raise InstanceError(f"Could not undo it completely. {disk.explain(exc)}") from exc
-    if not disk.recycle(kept):
-        shutil.rmtree(kept, ignore_errors=True)
+    disk.recycle(kept)  # Without a Recycle Bin it stays there until the next copy.
+    if lost and done:
+        raise InstanceError("Some of the earlier settings were not there any more. The others are back.")

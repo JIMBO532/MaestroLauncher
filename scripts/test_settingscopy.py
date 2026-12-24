@@ -165,6 +165,122 @@ class Settings(unittest.TestCase):
         put(self.old.folder / "options.txt", "")
         self.assertEqual(settingscopy.available(self.old), ["servers", "config"])
 
+    def test_a_hard_link_to_something_else_is_not_written_through(self) -> None:
+        self.fill_new()
+        for item, name in (("servers", "servers.dat"), ("options", "options.txt")):
+            other = put(self.game / f"other-{name}", "precious")
+            (self.new.folder / name).unlink()
+            os.link(other, self.new.folder / name)
+            settingscopy.copy(self.old, self.new, [item])
+            self.assertEqual(other.read_text(), "precious")
+            settingscopy.undo(self.new)
+            self.assertEqual((self.new.folder / name).read_text(), "precious")
+
+    def test_a_failure_takes_back_everything_without_the_note(self) -> None:
+        before = self.fill_new()
+        with patch.object(settingscopy, "_write", side_effect=OSError(28, "full")), \
+                patch.object(settingscopy, "_record", return_value={}), self.assertRaises(InstanceError):
+            settingscopy.copy(self.old, self.new, ALL)
+        self.assertEqual(tree(self.new.folder), before)
+
+    def test_a_copy_killed_halfway_is_taken_back_by_the_next_one(self) -> None:
+        for step in range(8):
+            before = self.fill_new()
+            count, real = [0], os.rename
+
+            class Killed(BaseException):
+                pass
+
+            def dying(source, target):
+                count[0] += 1
+                if count[0] > step:
+                    raise Killed
+                return real(source, target)
+
+            # A kill runs none of the cleaning up.
+            with patch.object(os, "rename", dying), patch.object(settingscopy, "_put_back", side_effect=Killed), \
+                    patch.object(tempfile.TemporaryDirectory, "cleanup", lambda _: None):
+                try:
+                    settingscopy.copy(self.old, self.new, ALL)
+                    done = True
+                except Killed:
+                    done = False
+            with self.subTest(step=step):
+                settingscopy.copy(self.old, self.new, ["config"])
+                settingscopy.undo(self.new)
+                if not done:
+                    self.assertEqual(tree(self.new.folder)["config/mine.json"], before["config/mine.json"])
+                    self.assertEqual(tree(self.new.folder)["config/sodium.json"], before["config/sodium.json"])
+            if done:
+                return
+            shutil.rmtree(self.new.folder / "config")
+        self.fail("never got through")
+
+    def test_logins_of_account_switchers_stay_where_they_are(self) -> None:
+        put(self.old.folder / "config" / "ias.json", "login of old")
+        put(self.new.folder / "config" / "ias.json", "login of new")
+        settingscopy.copy(self.old, self.new, ["config"])
+        self.assertEqual((self.new.folder / "config" / "ias.json").read_text(), "login of new")
+        folder = self.game.parent / "made"
+        folder.mkdir()
+        settingscopy.gather(self.old, ["config"], folder)
+        self.assertEqual(sorted(tree(folder)), ["config/deep/a.toml", "config/sodium.json"])
+
+    def test_a_broken_off_undo_keeps_what_the_player_changed(self) -> None:
+        before = self.fill_new()
+        settingscopy.copy(self.old, self.new, ALL)
+        put(self.new.folder / "options.txt", "changed later")
+        real = disk.rename
+
+        def stuck(source, target, **_):
+            if Path(source).parent.name == settingscopy.UNDO:
+                raise PermissionError(13, "in use")
+            real(source, target)
+
+        with patch.object(disk, "rename", side_effect=stuck), self.assertRaises(InstanceError):
+            settingscopy.undo(self.new)
+        self.assertTrue((self.new.folder / "config").is_dir())
+        kept: list[str] = []
+        with patch.object(disk, "recycle", side_effect=lambda path, **_: kept.extend(p.read_text() for p in path.rglob("*options.txt")) or True):
+            settingscopy.undo(self.new)
+        self.assertEqual(tree(self.new.folder), before)
+        self.assertEqual(kept, ["changed later"])
+
+    def test_undo_says_when_a_saved_file_is_gone(self) -> None:
+        for name in ("options.txt", "config"):
+            before = self.fill_new()
+            settingscopy.copy(self.old, self.new, ALL)
+            gone = self.new.folder / settingscopy.UNDO / name
+            shutil.rmtree(gone) if gone.is_dir() else gone.unlink()
+            with self.subTest(name), self.assertRaises(InstanceError):
+                settingscopy.undo(self.new)
+            self.assertEqual((self.new.folder / "servers.dat").read_text(), before["servers.dat"])
+            self.assertFalse(settingscopy.can_undo(self.new))
+
+    def test_without_a_recycle_bin_nothing_is_erased(self) -> None:
+        self.fill_new()
+        settingscopy.copy(self.old, self.new, ALL)
+        put(self.new.folder / "options.txt", "changed later")
+        with patch.object(disk, "recycle", return_value=False):
+            settingscopy.undo(self.new)
+        self.assertFalse(settingscopy.can_undo(self.new))
+        self.assertIn("changed later", [p.read_text() for p in (self.new.folder / settingscopy.UNDO).rglob("*options.txt")])
+
+    def test_a_built_in_version_without_servers_gets_no_empty_list(self) -> None:
+        one = self.built_in("1.21.1")
+        settingscopy.copy(self.old, one, ["servers"])
+        settingscopy.undo(one)
+        self.assertFalse((one.folder / "servers.dat").exists())
+
+    def test_shared_options_are_as_new_as_the_game_that_wrote_them(self) -> None:
+        one = self.built_in("1.20.1")
+        put(installer.shared_data_directory(self.game) / "options.txt", "version:4189\n")
+        with patch.object(settingscopy.worlds, "client_world_version", return_value=3955):
+            self.assertEqual(settingscopy.compare(one, "1.21.1"), "newer")
+            self.assertEqual(settingscopy.compare(one, "1.20.1"), "newer")
+        with patch.object(settingscopy.worlds, "client_world_version", return_value=None):
+            self.assertEqual(settingscopy.compare(one, "1.21.1"), "older")
+
     def test_refusals(self) -> None:
         for items in ((), ("saves",), ("options", "saves")):
             with self.assertRaises(InstanceError):

@@ -33,8 +33,6 @@ FOLDERS = (
     "defaultconfigs", "kubejs", "scripts", "datapacks", "global_packs", "openloader",
 )
 FILES = ("options.txt", "optionsof.txt", "optionsshaders.txt", "servers.dat")
-# Account switcher mods keep logins in config. Those stay where they are.
-_LOGIN = re.compile(r".*account.*|ias(x|_.*)?(\.json)?", re.IGNORECASE)
 _BROKEN = "Its files could not be read. Open it once in {launcher}, then look again."
 
 
@@ -182,8 +180,7 @@ def _with(found: Found, **values: Any) -> Found:
 
 def _skipped(path: Path) -> bool:
     """Of the folders that are copied: logins, private files and notes other launchers keep beside the mods."""
-    inside = path.parts[1:]
-    return (path.parts[0] == "config" and any(_LOGIN.fullmatch(part) for part in inside)
+    return (transfer.holds_login(path)
             or backups._private_file(path.name) or path.name.casefold() == "session.lock"
             or path.parts[0] == "mods" and len(path.parts) > 1 and path.parts[1].startswith("."))
 

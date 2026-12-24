@@ -255,3 +255,11 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 
 - [x] Forge, NeoForge and Quilt, as far as `minecraft-launcher-lib` supports them
 - [x] Greek and other languages, with English as the fallback
+
+## M18 — Import a world, capes, starter bundles (v1.10.0)
+
+- [x] Import a world from a .zip in the Worlds tab: drop or choose, look inside first, pick the instance, never overwrite
+- [x] Warn when the world is newer than the instance's Minecraft
+- [x] Capes in the Skin panel: see an owned cape on the back, wear it or take it off
+- [ ] Change a cape by hand with an account that owns one (only tested with stand-ins)
+- [x] Starter bundles in Content: Best FPS, Looks pretty, Quality of life, with what fits the version and loader

@@ -105,6 +105,12 @@ class Messages(unittest.TestCase):
             ("Mr. Lamp is ready.", "Έτοιμο: Mr. Lamp."),
         ):
             self.assertEqual(self.greek.text(english), greek)
+        # A message inside another one can be several sentences long. No part of it stays English.
+        for english in (
+            "Sign in failed: The login redirect carried the wrong state value and was rejected. Start the login again. Click Sign in to try again.",
+            "Could not check your Minecraft login: The saved login could not be renewed. Sign in again. Click Sign in, then press Play again.",
+        ):
+            self.assertNotRegex(self.greek.text(english).replace("Minecraft", ""), "[A-Za-z]{3,}")
 
     def test_a_reason_inside_a_message_is_translated_too(self) -> None:
         said = self.greek.text("Could not install 1.21.1: The drive is full. Free up some space, then try again.")

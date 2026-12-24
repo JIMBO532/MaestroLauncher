@@ -119,6 +119,10 @@ class Causes(unittest.TestCase):
         self.assertEqual(self.why(java_error="# There is insufficient memory for the Java Runtime Environment to continue."), ("windows-memory", ""))
         self.assertEqual(self.why("Error occurred during initialization of VM\nCould not reserve enough space for 8388608KB object heap\n"
                                   "Error: Could not create the Java Virtual Machine.\n"), ("windows-memory", ""))
+        for said in ("os::commit_memory(0x0, 1024, 0) failed; error='The paging file is too small for this operation to complete'",
+                     "Could not reserve enough space for code cache"):
+            for options in (False, True):
+                self.assertEqual(self.why(f"Error occurred during initialization of VM\n{said}\n", java_options=options), ("windows-memory", ""))
         self.assertEqual(self.why(crash=report("java.lang.NullPointerException: x")), ("", ""), "a flag called OnOutOfMemoryError means nothing")
 
     def test_names_with_an_apostrophe_and_paths_with_a_drive(self) -> None:

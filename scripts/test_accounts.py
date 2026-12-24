@@ -397,6 +397,30 @@ def test_auth_fixes(root: Path) -> None:
             except AuthError as exc:
                 check(f"{name} at Microsoft does not end the login", not isinstance(exc, LoginRequired), repr(exc))
 
+        def dropped(*_a: object) -> dict:
+            raise requests.ConnectionError()
+        mll.microsoft_account.refresh_authorization_token = dropped
+        check("the connection going away in between is offline", _raises(lambda: auth.refresh("cid", "fake"), AuthOffline))
+        used = []
+
+        def second_time(_client: str, _secret: object, _uri: object, token: str) -> dict:
+            used.append(token)
+            if token == "old":
+                raise mll.exceptions.InvalidRefreshToken()
+            return {"name": "A", "id": "1", "access_token": "x", "refresh_token": "newest"}
+        mll.microsoft_account.complete_refresh = second_time
+        mll.microsoft_account.refresh_authorization_token = lambda *_a: {"access_token": "y", "refresh_token": "new"}
+        try:
+            renewed = auth.refresh("cid", "old").refresh_token
+        except AuthError as exc:
+            renewed = repr(exc)
+        check("a login that works on the second try is used, not thrown away", renewed == "newest" and used == ["old", "new"], renewed)
+        mll.microsoft_account.complete_refresh = invalid
+        try:
+            auth.refresh("cid", "old")
+        except AuthError as exc:
+            check("and it is not asked for ever", not isinstance(exc, LoginRequired), repr(exc))
+
         # login_or_refresh keeps the saved login when offline.
         d = root / "legacy"
         auth.save_account(acct(1), d)
@@ -457,6 +481,23 @@ def test_forgotten_logins(root: Path) -> None:
     accounts.remove(d, acct(1).uuid)
     check("removing an account also deletes the old file with its login",
           not (d / "maestro_account.json.migrated").exists() and other.exists(), repr(list(d.iterdir())))
+
+    accounts.add_or_update(d, acct(2))
+    unlink = Path.unlink
+
+    def held(path: Path, *args: object, **kwargs: object) -> None:
+        if path.name == other.name:
+            raise PermissionError(13, "held")
+        unlink(path, *args, **kwargs)
+
+    Path.unlink = held
+    try:
+        check("an old file that can't be deleted is said", _raises(lambda: accounts.remove(d, acct(2).uuid), AuthError))
+    finally:
+        Path.unlink = unlink
+    check("and the account is still there to be removed again", [a.uuid for a in accounts.list_accounts(d)] == [acct(2).uuid])
+    accounts.remove(d, acct(2).uuid)
+    check("which then works", not accounts.list_accounts(d) and not other.exists())
 
     d = root / "renewed"
     accounts.add_or_update(d, acct(1))

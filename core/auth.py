@@ -370,17 +370,29 @@ def _exchange_code(
     return _to_account(data)
 
 
-def _only_for_now(client_id: str, refresh_token: str) -> bool:
-    """Whether Microsoft refused because of trouble of its own. The library drops the reason, so ask once more."""
+def _asked_again(client_id: str, refresh_token: str) -> Optional[str]:
+    """Why Microsoft refused a login: the library drops the reason, so ask once more.
+
+    Returns the new token when it works this time, None when the login is dead.
+    Trouble of Microsoft's own, or on the way there, is raised.
+    """
     try:
         answer = mll.microsoft_account.refresh_authorization_token(client_id, None, None, refresh_token)
-    except (requests.RequestException, ValueError):
-        return True
-    reason = answer.get("error") if isinstance(answer, dict) else None
-    return reason in (None, "temporarily_unavailable", "server_error")
+    except requests.RequestException as exc:
+        raise _network_error(exc, "renewing the saved login") from exc
+    except ValueError as exc:
+        raise AuthError(_SERVICE_HICCUP_MESSAGE) from exc
+    answer = answer if isinstance(answer, dict) else {}
+    if answer.get("error") in ("temporarily_unavailable", "server_error"):
+        raise AuthError(_SERVICE_HICCUP_MESSAGE)
+    if "error" in answer:
+        return None
+    if not answer.get("refresh_token"):
+        raise AuthError(_SERVICE_HICCUP_MESSAGE)
+    return answer["refresh_token"]
 
 
-def refresh(client_id: str, refresh_token: str) -> Account:
+def refresh(client_id: str, refresh_token: str, *, again: bool = True) -> Account:
     """Trade a saved refresh token for a fresh session, without a browser.
 
     Raises ``LoginRequired`` when the token has expired or been revoked, which is
@@ -395,8 +407,10 @@ def refresh(client_id: str, refresh_token: str) -> Account:
     try:
         data = mll.microsoft_account.complete_refresh(client_id, None, None, refresh_token)
     except mll.exceptions.InvalidRefreshToken as exc:
-        if _only_for_now(client_id, refresh_token):
+        if not again:
             raise AuthError(_SERVICE_HICCUP_MESSAGE) from exc
+        if renewed := _asked_again(client_id, refresh_token):
+            return refresh(client_id, renewed, again=False)
         # Microsoft does not say why it refused, so a wrong client ID looks the
         # same as a genuinely expired token. Either way the fix is a fresh login,
         # which then reports the real problem.

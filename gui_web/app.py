@@ -714,7 +714,7 @@ def _installed_fabric_profile(version: str, directory: Path) -> Optional[str]:
     """
     found = [version_id for version_id in installer.installed_versions(directory)
              if version_id.startswith(FABRIC_PROFILE_PREFIX) and installer.base_game_version(version_id, directory) == version]
-    return max(found, key=loaders.order) if found else None
+    return max(found, key=lambda name: loaders.profile_order(name, version)) if found else None
 
 
 class _Throttle:
@@ -1010,7 +1010,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         ``needed`` is for what can't be taken back: without an answer it is no.
         """
         if self._window is None:
-            return True
+            return not needed
         try:
             return dialogs.confirm(self._window, LANGUAGE.text(title), LANGUAGE.text(message))
         except Exception:  # noqa: BLE001 -- a dialog failing is not a reason to refuse a job

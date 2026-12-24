@@ -32,6 +32,7 @@ _SAID = {"activity", "detail", "error", "heading", "label", "message", "note", "
          "text", "usedBy", "warning", "why", "problem"}
 _SAID_LISTS = {"errors", "failed", "items", "notes", "warnings"}
 
+_SPOKEN = {"exc", "reason", "error", "why"}  # Holes for whole messages, which are translated in place.
 _NUMBERS = {"count", "checked", "repaired", "online", "total"}
 _HOLE = re.compile(r"\{(\w+)\}")
 _BREAK = re.compile(r"(\n+|(?<=[.!?…])\s+|; |, | \(|\)|: |\.\Z)")
@@ -75,9 +76,9 @@ class _Template:
         self._last = seen and _HOLE.split(text)[-2] if not fixed[-1] else ""
 
     def values(self, message: str, strict: bool = True) -> Optional[dict[str, str]]:
-        """What is in the holes. ``strict``: only one at the very end can hold more than a part of a sentence."""
+        """What is in the holes. ``strict``: only one at the very end, or one for a message, can hold more than a part of a sentence."""
         found = self._pattern.fullmatch(message) if self.anchor in message else None
-        if not found or strict and any(name != self._last and _NEXT_SENTENCE.search(value)
+        if not found or strict and any(name != self._last and name not in _SPOKEN and _NEXT_SENTENCE.search(value)
                                        for name, value in found.groupdict().items()):
             return None
         return found.groupdict()

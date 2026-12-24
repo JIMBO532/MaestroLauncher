@@ -166,6 +166,14 @@ class Storage(Base):
             storage.clean(empty, ["logs"])
 
 
+def damage(path: Path) -> None:
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo("A/data")
+    raw = bytearray(path.read_bytes())
+    raw[info.header_offset + 30 + len("A/data") + 6] ^= 0xFF
+    path.write_bytes(raw)
+
+
 class FromTheLauncher(Base):
     def setUp(self) -> None:
         super().setUp()
@@ -193,6 +201,13 @@ class FromTheLauncher(Base):
             self.assertFalse(self.api.storage_clean(bad)["ok"])
         self.check_precious()
 
+    def test_backups_kept_for_a_damaged_one_are_told(self) -> None:
+        for name in [self.backup("A"), self.backup("A")][1:]:
+            damage(self.game / backups.FOLDER / name)
+        self.assertTrue(self.api.storage_clean(["backups"], 1, "")["ok"])
+        self.assertIn("a newer one is damaged", self.pushed("onCleaned")["message"])
+        self.assertEqual(len(list((self.game / backups.FOLDER).glob("Worlds-*"))), 2)
+
     def test_refused_while_a_game_runs(self) -> None:
         self.api._game = Mock()
         self.api._game.is_running.return_value = True
@@ -203,17 +218,9 @@ class FromTheLauncher(Base):
 
 
 class Hunted(Base):
-    def damage(self, name: str) -> None:
-        path = self.game / backups.FOLDER / name
-        with zipfile.ZipFile(path) as archive:
-            info = archive.getinfo("A/data")
-        raw = bytearray(path.read_bytes())
-        raw[info.header_offset + 30 + len("A/data") + 6] ^= 0xFF
-        path.write_bytes(raw)
-
     def test_a_damaged_backup_does_not_stand_in_for_a_good_one(self) -> None:
         oldest, good, newest = (self.backup("A") for _ in range(3))
-        self.damage(newest)
+        damage(self.game / backups.FOLDER / newest)
         storage.clean(self.game, ["backups"], 1)
         self.assertEqual({p.name for p in (self.game / backups.FOLDER).glob("Worlds-*")}, {good, newest})
 

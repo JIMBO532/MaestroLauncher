@@ -474,6 +474,7 @@ def remove(directory: Path | str, uuid: str) -> Optional[StoredAccount]:
     If the removed one was active, the most recently used remaining account
     becomes active (or none). Removing an unknown uuid changes nothing.
     """
+    _forget_archived(directory, uuid)  # First: when that fails nothing has changed, and it can be tried again.
     with _transaction(directory) as data:
         data["accounts"] = [e for e in data["accounts"] if e["uuid"] != uuid]
         active = data.get("active")
@@ -484,9 +485,7 @@ def remove(directory: Path | str, uuid: str) -> Optional[StoredAccount]:
             data["active"] = remaining[0]["uuid"] if remaining else None
         active = data.get("active")
         entry = _find(data, active) if active else None
-        remaining_account = _to_stored(entry, active) if entry else None
-    _forget_archived(directory, uuid)
-    return remaining_account
+        return _to_stored(entry, active) if entry else None
 
 
 def _forget_archived(directory: Path | str, uuid: str) -> None:
@@ -497,12 +496,12 @@ def _forget_archived(directory: Path | str, uuid: str) -> None:
             payload = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(payload, dict) and payload.get("uuid") == uuid:
                 path.unlink()
-        except ValueError:
+        except (ValueError, FileNotFoundError):
             continue
         except OSError as exc:
             raise AccountStoreError(
-                f"The account was removed, but an old copy of its login could not be deleted. {disk.explain(exc)} "
-                f"Delete {path} yourself."
+                f"An old copy of its login could not be deleted. {disk.explain(exc)} "
+                f"Delete {path} yourself, then try again."
             ) from exc
 
 

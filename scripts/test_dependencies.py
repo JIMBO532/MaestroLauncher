@@ -125,6 +125,19 @@ class InstallWithNeeds(Helpers):
         self.install("lamp")
         self.assertEqual({name.replace("\\", "/") for name in self.files()}, {"mods/lamp-1.0.0.jar", "resourcepacks/stones.zip"})
 
+    def test_a_resource_pack_does_not_stay_without_its_mod(self) -> None:
+        self.service.add("stones", "STONES", b"zip", project_type="resourcepack", loaders=["minecraft"], filename="stones.zip")
+        self.add("lamp", ["stones"])
+        plan = dependencies.plan_install("LAMP", "1.21.1", self.root)
+        self.service.broken = {"lamp-1.0.0.jar"}
+        with self.assertRaises(mods.ModError):
+            dependencies.install(plan, self.root, "1.21.1")
+        self.assertFalse(self.files())
+        self.service.broken = set()
+        with patch.object(dependencies._Changes, "add", side_effect=OSError("held")), self.assertRaises(mods.ModError):
+            dependencies.install(plan, self.root, "1.21.1")
+        self.assertFalse(self.files())
+
     def test_a_circle_back_to_a_switched_off_copy(self) -> None:
         """Found in review: installing it by its page name switched the old copy on and added a second one."""
         self.add("alpha", ["beta"], ["beta"])

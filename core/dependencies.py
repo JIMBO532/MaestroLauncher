@@ -418,6 +418,9 @@ class _Changes:
         disk.rename(source, target)
         self._undo.append((target, lambda: target.unlink(missing_ok=True)))
 
+    def made(self, target: Path) -> None:
+        self._undo.append((target, lambda: target.unlink(missing_ok=True)))
+
     def rename(self, source: Path, target: Path) -> None:
         disk.rename(source, target)
         self._undo.append((target, lambda: disk.rename(target, source)))
@@ -473,9 +476,6 @@ def install(
             here = _jars(folder, loader=loader)
             present = {name for jar in here for name in jar.provides}
             waking = [jar for name in plan.enable if (jar := read_jar(folder / name, loader))]
-            for need in plan.needs:
-                if need.file.project_type != "mod":  # A resource pack some mod asks for.
-                    mods.download_file(need.file, root, on_progress=on_progress)
             for file in (*(need.file for need in plan.needs if need.file.project_type == "mod"), plan.wanted):
                 path = _fetch(file, stage, folder, on_progress)
                 if path is None:
@@ -490,6 +490,12 @@ def install(
                 arrived.append(path)
                 if jar:
                     joining.append(jar)
+            for need in plan.needs:
+                if need.file.project_type != "mod":  # A resource pack some mod asks for.
+                    new = not (root / mods.subdirectory_for(need.file.project_type) / need.file.filename).exists()
+                    pack = mods.download_file(need.file, root, on_progress=on_progress)
+                    if new:
+                        changes.made(pack)
             for name in plan.enable:
                 if (folder / name).exists():
                     changes.rename(folder / name, folder / name[: -len(DISABLED)])

@@ -163,7 +163,8 @@ def explain(
     text = f"{report}\n{log}\n{java_error}"
     # Mods write plenty of errors they get over. Only the last ones can be why it stopped.
     last = report or log[-20_000:]
-    if re.search(r"Could not reserve enough space for[^\n]*heap", text):  # Java's next line is the one below.
+    # Before the next one: Java then also says that it could not start.
+    if re.search(r"insufficient memory for the Java Runtime|Could not reserve enough space|os::commit_memory|paging file is too small", text):
         return Diagnosis("windows-memory", "Windows had no memory left for Minecraft. Close other programs, such as browsers, then play again. "
                          "Giving Minecraft less RAM can help too.")
     if "Could not create the Java Virtual Machine" in text or "Unrecognized VM option" in text \
@@ -173,9 +174,6 @@ def explain(
         if java_options:
             return Diagnosis("options", f"Java can't start with your Java options.{detail}", JAVA_OPTIONS)
         return Diagnosis("options", f"Java couldn't start.{detail}", JAVA if own_java else MEMORY if "heap" in detail else REPAIR)
-    if re.search(r"insufficient memory for the Java Runtime|Could not reserve enough space|os::commit_memory|paging file is too small", text):
-        return Diagnosis("windows-memory", "Windows had no memory left for Minecraft. Close other programs, such as browsers, then play again. "
-                         "Giving Minecraft less RAM can help too.")
     if re.search(r"java\.lang\.OutOfMemoryError: (?:Java heap space|GC overhead limit)", text):
         return Diagnosis("memory", "Minecraft used up all the RAM it was allowed to use.", MEMORY)
     if "java.lang.OutOfMemoryError" in last:

@@ -1480,6 +1480,9 @@ def test_small_mishaps() -> None:
         api.bind(FakeWindow())  # type: ignore[arg-type]
         web.dialogs.confirm = broken
         check("without an answer nothing is deleted", api._confirm("Delete", "Sure?", needed=True) is False)
+        window, api._window = api._window, None
+        check("nor without a window to ask in", api._confirm("Delete", "Sure?", needed=True) is False and api._confirm("Warn", "Go on?"))
+        api._window = window
         check("but a warning still lets a job go on", api._confirm("Warning", "Go on?") is True)
 
         api._update_info = object()  # type: ignore[assignment]

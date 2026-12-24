@@ -240,6 +240,7 @@ class Cleaned:
     freed: int  # gone from the drive now
     binned: int  # in the Recycle Bin
     failed: tuple[str, ...]
+    kept: bool = False  # backups that were offered, but a newer one turned out to be damaged
 
 
 def clean(
@@ -252,6 +253,7 @@ def clean(
     if not chosen:
         raise InstanceError("Nothing to clean up any more. Look again.")
     freed = binned = 0
+    kept = False
     failed = []
     for number, item in enumerate(chosen):
         if on_progress:
@@ -263,6 +265,7 @@ def clean(
             targets = [path for path, _ in members]
         elif kind == "backups":
             targets = [path for path, _ in _old_backups(game, keep, check=True)]
+            kept = len(targets) < item.count
         else:
             targets = _logs(game) if kind == "logs" else [game / "runtime" / name]
         for path in targets:
@@ -277,7 +280,7 @@ def clean(
                 failed.append(item.label)
                 if kind == "version":
                     break  # Its base version has to stay for it.
-    return Cleaned(freed, binned, tuple(dict.fromkeys(failed)))
+    return Cleaned(freed, binned, tuple(dict.fromkeys(failed)), kept)
 
 
 def _to_bin(game: Path, path: Path) -> bool:

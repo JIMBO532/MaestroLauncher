@@ -200,6 +200,12 @@ class LoaderTests(unittest.TestCase):
         for name in ("neoforge-21.4.0", "neoforge-21.4.0-beta"):
             self.profile(name, "1.21.4")
         self.assertEqual(preflight.find_profile_id("1.21.4", "neoforge", self.root), "neoforge-21.4.0", "not the beta it was before")
+        for name in ("quilt-loader-0.26.0-beta.2-1.21.4", "quilt-loader-0.26.0-1.21.4", "fabric-loader-0.17.0-beta.3-1.21.4", "fabric-loader-0.17.0-1.21.4",
+                     "neoforge-21.4.0-beta.2"):
+            self.profile(name, "1.21.4")
+        for kind, name in (("quilt", "quilt-loader-0.26.0-1.21.4"), ("fabric", "fabric-loader-0.17.0-1.21.4"), ("neoforge", "neoforge-21.4.0")):
+            self.assertEqual(preflight.find_profile_id("1.21.4", kind, self.root), name)
+        self.assertEqual(app._installed_fabric_profile("1.21.4", self.root), "fabric-loader-0.17.0-1.21.4")
         self.assertIsNone(preflight.find_profile_id("1.20.1", "forge", self.root))
         for name in ("1.21.1", "1.21.1-optimized", "OptiFine 1.21"):
             self.assertIsNone(loaders.of_profile(name))

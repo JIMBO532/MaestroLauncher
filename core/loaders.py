@@ -56,6 +56,12 @@ def order(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", version))
 
 
+def profile_order(profile_id: str, minecraft: str) -> tuple[object, ...]:
+    """For max() among installed profiles for one Minecraft: the loader's number, and a beta before its release."""
+    number, _, beta = profile_id.removesuffix(f"-{minecraft}").partition("-beta")
+    return order(number), "-beta" not in profile_id, order(beta)
+
+
 def supports(kind: str, minecraft: str) -> bool:
     """Whether this loader can be installed for this Minecraft. Network errors are the caller's."""
     if kind == "forge" and (not minecraft[:1].isdigit() or order(minecraft) < (1, 7)):

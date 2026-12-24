@@ -60,6 +60,8 @@ class StorageApi:
                 parts.append(f"{_size(done.binned)} moved to the Recycle Bin. Empty it to get the space back.")
             if done.failed:
                 parts.append(f"Still in use, so not deleted: {', '.join(done.failed)}.")
+            if done.kept:
+                parts.append("Some older world backups stay, because a newer one is damaged.")
             result = {"ok": True, "message": " ".join(parts)}
         except InstanceError as exc:
             result = {"ok": False, "error": str(exc)}
@@ -67,4 +69,4 @@ class StorageApi:
             LOG.exception("Cleaning up failed")
             result = {"ok": False, "error": IO_MESSAGE}
         self._push("storage", "onCleaned", result)
-        (self._result if result["ok"] else self._failed)(result.get("message") or result["error"])
+        (self._result if result["ok"] else self._failed)(result["message" if result["ok"] else "error"])

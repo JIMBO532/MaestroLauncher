@@ -185,13 +185,13 @@ class FriendsApi:
 
     def friends_remove(self, uuid: str, friend_id: str, name: str) -> dict:
         if not self._confirm("Remove friend", f"Remove {self._friends_name(name)} from your friends?\n\n"
-                             "You also disappear from their list."):
+                             "You also disappear from their list.", needed=True):
             return {"ok": False, "cancelled": True}
         return self._friends_answer(lambda: self._friends.remove(uuid, friend_id))
 
     def friends_block(self, uuid: str, friend_id: str, name: str) -> dict:
         if not self._confirm("Block player", f"Block {self._friends_name(name)}?\n\nThey can't see you or send you "
-                             "requests, and they aren't told. You can unblock them under Privacy."):
+                             "requests, and they aren't told. You can unblock them under Privacy.", needed=True):
             return {"ok": False, "cancelled": True}
         return self._friends_answer(lambda: self._friends.block(uuid, friend_id))
 
@@ -200,13 +200,13 @@ class FriendsApi:
 
     def friends_new_code(self, uuid: str) -> dict:
         if not self._confirm("New friend code", "Get a new friend code?\n\nYour old code stops working. "
-                             "You keep your friends."):
+                             "You keep your friends.", needed=True):
             return {"ok": False, "cancelled": True}
         return self._friends_answer(lambda: self._friends.replace_code(uuid))
 
     def friends_delete(self, uuid: str) -> dict:
         if not self._confirm("Delete friends data", "Delete your friends list, code and status for this account?\n\n"
-                             "This can't be undone. Your Minecraft account, worlds and servers are not touched."):
+                             "This can't be undone. Your Minecraft account, worlds and servers are not touched.", needed=True):
             return {"ok": False, "cancelled": True}
         return self._friends_answer(lambda: self._friends.delete_identity(uuid))
 
@@ -233,7 +233,7 @@ class FriendsApi:
             return {"ok": False, "error": str(exc)}
         if not self._friends.state()["shareServer"] and not self._confirm(
             "Invite friend", f"Invite {friend.name} to {address[0]}?\n\nThey will see this server's address. "
-            "Your other friends won't."
+            "Your other friends won't.", needed=True
         ):
             return {"ok": False, "cancelled": True}
         # The activity that was asked about, not wherever the game has gone since.

@@ -103,7 +103,7 @@ def make_api(game_dir: Path, confirm: bool = True) -> tuple[web.Api, FakeWindow]
     window = FakeWindow()
     api._window = window
     api._directory = game_dir
-    api._confirm = lambda _title, _message: confirm
+    api._confirm = lambda _title, _message, **_kw: confirm
     api._migrate_for = lambda _version, _directory: None
     return api, window
 
@@ -212,7 +212,7 @@ def test_mod_manager(tmp: Path) -> None:
     api._busy = False
 
     # Delete: declined, then confirmed (Recycle Bin call faked).
-    api._confirm = lambda _t, _m: False
+    api._confirm = lambda _t, _m, **_kw: False
     outcome = api.mods_delete("1.21.1", "fabric", "local.jar", "Local Mod")
     check("delete declined", outcome.get("cancelled") and (instance / "mods" / "local.jar").is_file(), str(outcome))
     deleted = []
@@ -226,7 +226,7 @@ def test_mod_manager(tmp: Path) -> None:
     modmanager.delete_mod = fake_delete
     try:
         # A job (Play, Repair, Update all) started while the box was open.
-        def confirm_then_busy(_t, _m):
+        def confirm_then_busy(_t, _m, **_kw):
             api._busy = True
             return True
 
@@ -235,7 +235,7 @@ def test_mod_manager(tmp: Path) -> None:
         api._busy = False
         check("delete re-checks busy after the box", "still running" in outcome.get("error", "")
               and not deleted and (instance / "mods" / "local.jar").is_file(), str(outcome))
-        api._confirm = lambda _t, _m: True
+        api._confirm = lambda _t, _m, **_kw: True
         outcome = api.mods_delete("1.21.1", "fabric", "local.jar", "Local Mod")
         check("delete confirmed", outcome.get("ok") and outcome.get("recycled") and deleted == ["local.jar"], str(outcome))
     finally:
@@ -682,9 +682,9 @@ def test_servers(tmp: Path) -> None:
     check("without the server's name or address", "friend-home" not in text and "Gamma" not in text, text)
 
     # Delete: declined, then confirmed.
-    api._confirm = lambda _t, _m: False
+    api._confirm = lambda _t, _m, **_kw: False
     check("delete declined", api.servers_delete(alpha["id"]).get("cancelled"))
-    api._confirm = lambda _t, _m: True
+    api._confirm = lambda _t, _m, **_kw: True
     deleted = api.servers_delete(alpha["id"])
     check("delete confirmed", deleted.get("ok") and all(s["id"] != alpha["id"] for s in deleted["servers"]))
     check("delete unknown refused", not api.servers_delete("nope").get("ok"))

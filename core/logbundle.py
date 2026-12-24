@@ -91,13 +91,14 @@ _FRIEND_CODE_RE = re.compile(r"\bMF-[0-9A-Z]{5}-[0-9A-Z]{5}\b", re.IGNORECASE)
 # "Can't ping" is written for each saved server that is off when the game lists them.
 _SERVER_RE = re.compile(
     r"(?:--quickPlayMultiplayer[ =]\"?|--server[ =]\"?|\bjoin=\{'host': '|\bjoin=\('"
-    r"|\]: Connecting to |\]: Can't ping |\bCouldn't resolve server )(\[[0-9A-Fa-f:.]+\]|[^\s\"',:<]+)",
+    r"|\]: Connecting to |\]: Can't ping |\bCouldn't resolve server )(\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*[0-9A-Fa-f]|[^\s\"',:<]+)",
 )
 SERVER_PLACEHOLDER = "<server>"
 _RESOLVED_RE = re.compile(re.escape(SERVER_PLACEHOLDER) + r"\.?/[0-9A-Fa-f.:\[\]]*[0-9A-Fa-f\]]")
 _THIS_PC = ("localhost", "127.0.0.1", "[::1]")
 # How Java writes where it was connecting: "name/1.2.3.4:25565", or "/1.2.3.4:25565".
-_SOCKET_RE = re.compile(r"([A-Za-z0-9_.\-]*)/(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]):(\d{1,5})\b")
+# (The look behind keeps one endless word from being tried from each of its letters.)
+_SOCKET_RE = re.compile(r"((?<![A-Za-z0-9_.\-])[A-Za-z0-9_.\-]*)/(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]):(\d{1,5})\b")
 _WEB_PORTS = ("80", "443")
 _UNKNOWN_HOST_RE = re.compile(r"\bUnknownHostException: ([A-Za-z0-9_.\-]+)")
 # Services the game and the launcher need: not being able to reach one is the clue.

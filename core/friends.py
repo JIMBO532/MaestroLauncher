@@ -655,6 +655,10 @@ _REFUSALS = {
 _UNREACHABLE = "Can't reach the friends service. Playing Minecraft isn't affected."
 
 
+_LEFT_BEHIND = ("Deleted from this PC. Your key to the friends service couldn't be read, so your old friends may still see "
+                "your name there, always offline.")
+
+
 class _Bearer(requests.auth.AuthBase):
     # Passed as auth= because a plain header can be replaced by a .netrc entry.
     def __init__(self, secret: str) -> None:
@@ -909,9 +913,9 @@ class FriendsService:
             session = self._require(uuid, enabled=False)
             if enabled and not valid_service_url(self._url):
                 raise FriendsError("Friends isn't set up in this version of the launcher.")
-            if session.error and not session.profile.secret and store_path(self._data()).exists():
-                # An identity Windows can't unlock must not be overwritten by accident.
-                load_profile(self._data(), uuid)
+            if session.error and not session.profile.secret:
+                # An identity that could not be read must not be overwritten by accident.
+                session.profile = load_profile(self._data(), uuid)
             if not enabled:
                 self._retire(session)
             secret = session.profile.secret or (new_secret() if enabled else "")
@@ -1028,6 +1032,12 @@ class FriendsService:
         with self._net:
             with self._cond:
                 session = self._require(uuid, enabled=False)
+                locked = ""
+                if session.error and not session.profile.secret:
+                    try:
+                        session.profile = load_profile(self._data(), uuid)
+                    except FriendsError:
+                        locked = _LEFT_BEHIND
                 secret = session.profile.secret
                 registered = session.profile.registered
             if secret and registered:
@@ -1038,7 +1048,7 @@ class FriendsService:
             with self._cond:
                 save_profile(self._data(), uuid, None)
                 if self._session is session:
-                    self._session = _Session(uuid, session.name, Profile())
+                    self._session = _Session(uuid, session.name, Profile(), error=locked)
         return self._changed()
 
     @staticmethod
@@ -1063,7 +1073,11 @@ class FriendsService:
                     answer.update(reply)
                 if action == "code":
                     self._keep_code(session, reply)
-                self._heartbeat_now(session, activity, idle_for)
+                try:
+                    self._heartbeat_now(session, activity, idle_for)
+                except FriendsUnavailable as exc:
+                    with self._cond:  # What was asked for is done; only the new list is late.
+                        self._failed(session, str(exc))
             except FriendsUnauthorized:
                 self._forgotten(session)
                 raise FriendsUnavailable(_UNREACHABLE) from None

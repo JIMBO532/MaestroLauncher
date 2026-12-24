@@ -308,6 +308,7 @@ def test_servers_dat(root: Path) -> None:
         _server_compound("Ελληνικά", "example.org"),
         _server_compound("", "noname.example"),
         _server_compound("Broken", "bad host name"),
+        b"\x08\x00\x04name\x00\x0bFun \xed\xa0\xbd\xed\xb8\x80!" + _named(8, "ip", _nbt_string("emoji.example")) + b"\x00",
         _server_compound("Empty ip", ""),
     ])
     path = root / "servers.dat"
@@ -320,6 +321,7 @@ def test_servers_dat(root: Path) -> None:
         ("Ελληνικά", "example.org:25565"),
         ("noname.example", "noname.example:25565"),
         ("Broken", "bad host name"),
+        ("Fun \U0001f600!", "emoji.example:25565"),
     ]
     check("every server is read, with host:port", entries == expected, repr(entries))
 
@@ -520,6 +522,8 @@ class FakeServer:
                     body = b"[" * 100_000
                 if self.mode == "wall of text":
                     body = json.dumps({"description": "A" * 500_000, "version": {"name": "B" * 500_000}}).encode()
+                if self.mode == "length 255":
+                    body += b" " * ((127 - len(body) - 3) % 128)
                 payload = _varint(0) + _varint(len(body)) + body
                 client.sendall(_varint(len(payload)) + payload)
                 if self.mode == "nopong":
@@ -536,6 +540,13 @@ class FakeServer:
 
 def test_ping() -> None:
     print("\nServer List Ping (local fake server)\n")
+    server = FakeServer("length 255")
+    try:
+        status = ping("127.0.0.1", server.port, timeout=3.0)
+        check("an answer whose length starts with 0xFF is not taken for a very old server",
+              status.online, repr(status.error))
+    finally:
+        server.close()
     server = FakeServer("normal")
     try:
         status = ping("127.0.0.1", server.port, timeout=3.0)
@@ -552,6 +563,9 @@ def test_ping() -> None:
         check("the handshake asks for status (next state 1)", handshake.endswith(b"\x01"))
         check("the handshake carries the port", struct.pack(">H", server.port) in handshake)
 
+        odd = ping_many([("a" * 64 + ".example", 25565), ("127.0.0.1", server.port)])
+        check("an address no name can have does not stop the others",
+              not odd[0].online and bool(odd[0].error) and odd[1].online, repr(odd))
         results = ping_many([("127.0.0.1", server.port)] * 12 + [("bad host", 1)], max_workers=8)
         check("ping_many keeps order and pings all", len(results) == 13
               and all(r.online for r in results[:12]))

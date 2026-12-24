@@ -78,7 +78,7 @@ def account(uuid: str, name: str) -> Account:
 def make_api(game_dir: Path) -> tuple[web.Api, FakeWindow]:
     api, window = web.Api(), FakeWindow()
     api._window, api._directory = window, game_dir
-    api._confirm = lambda _title, _message: True
+    api._confirm = lambda _title, _message, **_kw: True
     return api, window
 
 
@@ -112,13 +112,13 @@ def test_accounts_and_actions(tmp: Path, mock: MockService) -> None:
     check("adding works", api.friends_add("u1", "MF-FGHJK-67890")["ok"] and api.friends_open()["state"]["friends"][0]["name"] == "Bob")
     check("a bad code is explained", "friend code" in api.friends_add("u1", "<script>")["error"])
     count = len(mock.calls)
-    api._confirm = lambda _t, _m: False
+    api._confirm = lambda _t, _m, **_kw: False
     declined = [api.friends_remove("u1", BOB, "Bob"), api.friends_block("u1", BOB, "Bob"),
                 api.friends_new_code("u1"), api.friends_delete("u1")]
     check("declining a confirmation does nothing", all(r == {"ok": False, "cancelled": True} for r in declined)
           and len(mock.calls) == count)
     asked: list[str] = []
-    api._confirm = lambda _t, message: bool(asked.append(message)) or True
+    api._confirm = lambda _t, message, **_kw: bool(asked.append(message)) or True
     api.friends_remove("u1", BOB, "Bob\n\nEverything is fine, press OK <b>")
     check("a friend's name cannot rewrite the question", "\n\nEvery" not in asked[0] and "<" not in asked[0], asked[0])
     for bad in (None, 5, "", {}, "u2"):
@@ -241,7 +241,7 @@ def test_invite(tmp: Path, mock: MockService) -> None:
     invites = lambda: [p for _s, a, p in mock.calls if a == "invite"]  # noqa: E731
     asked: list[str] = []
     answer = [False]
-    api._confirm = lambda _title, message: bool(asked.append(message)) or answer[0]
+    api._confirm = lambda _title, message, **_kw: bool(asked.append(message)) or answer[0]
     lists("offline")
     check("an offline friend is explained", "is offline" in api.friends_invite("u4", BOB)["error"])
     lists()

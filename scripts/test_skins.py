@@ -241,6 +241,19 @@ def test_upload() -> None:
         r = skins.upload_skin_with_refresh(lambda: "fake-good", lambda: (_ for _ in ()).throw(AssertionError("no")), png)
         check("no refresh when the first try works", r is not None and len(FakeMinecraft.requests_seen) == 1)
 
+        class Portal:
+            status_code, content, text = 200, b"<html>", "<html>Sign in to this Wi-Fi"
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+            ok = True
+
+            def json(self):
+                raise ValueError("not JSON")
+
+        with patch.object(skins.requests, "request", lambda *_a, **_k: Portal()), \
+                patch.object(skins.requests, "post", lambda *_a, **_k: Portal()):
+            check("a Wi-Fi sign in page is not an uploaded skin",
+                  raises(lambda: skins.upload_skin("fake-good", png, "slim"), skins.SkinOffline) is not None)
+
         for code, kind, words in (
             (429, SkinRateLimited, "Wait a minute"),
             (400, InvalidSkin, "rejected that skin"),

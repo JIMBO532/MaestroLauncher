@@ -603,7 +603,12 @@ class _NbtReader:
         raw = self.take(length)
         # Java's "modified UTF-8" writes NUL as C0 80; everything else a
         # server name or address will contain is plain UTF-8.
-        return raw.replace(b"\xc0\x80", b"\x00").decode("utf-8", errors="replace")
+        raw = raw.replace(b"\xc0\x80", b"\x00")
+        try:
+            # It also writes an emoji as two halves, each encoded on its own.
+            return raw.decode("utf-8", "surrogatepass").encode("utf-16", "surrogatepass").decode("utf-16")
+        except UnicodeError:
+            return raw.decode("utf-8", errors="replace")
 
     def array_length(self, element_size: int) -> int:
         length = self.unpack(">i")
@@ -867,11 +872,11 @@ class _Connection:
             chunks.extend(chunk)
         return bytes(chunks)
 
-    def read_varint(self, first: Optional[int] = None) -> int:
+    def read_varint(self, first: bytes = b"") -> int:
         result = 0
         for index in range(5):
-            if index == 0 and first is not None:
-                byte = first
+            if index < len(first):
+                byte = first[index]
             else:
                 byte = self.recv_exact(1)[0]
             result |= (byte & 0x7F) << (7 * index)
@@ -882,8 +887,10 @@ class _Connection:
         raise _PingFailure(_NOT_MINECRAFT)
 
     def read_packet(self) -> tuple[int, bytes]:
-        first = self.recv_exact(1)[0]
-        if first == 0xFF:
+        first = self.recv_exact(1)
+        if first == b"\xff":
+            first += self.recv_exact(1)
+        if first == b"\xff\x00":  # Then comes the length of a short text. A packet's own length never has this zero.
             raise _PingFailure(
                 "This server runs a very old version of Minecraft, so its details "
                 "can't be shown. You may still be able to join it."
@@ -1010,6 +1017,9 @@ def ping(host: str, port: int = DEFAULT_PORT, timeout: float = 3.0, srv: bool = 
             "The server isn't accepting connections. It may be offline, "
             "or the port number may be wrong."
         )
+        return status
+    except UnicodeError:  # Not a name the internet can look up.
+        status.error = "This isn't an address a server can have. Check it for typos."
         return status
     except OSError as exc:
         status.error = (

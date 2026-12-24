@@ -551,6 +551,15 @@ def test_world_warning_cancel() -> None:
                 len(window.dialogs) == 3,
                 repr(window.dialogs),
             )
+            def damaged(*_args: Any) -> Any:
+                raise OSError("unreadable")
+
+            worlds.worlds_too_new = damaged
+            window.dialogs.clear()
+            api._world_warned.clear()
+            api._confirm_world_state("1.21.4", directory)
+            check("a world that can't be read does not cost the others their warning and backup",
+                  len(window.dialogs) == 1, repr(window.dialogs))
     finally:
         worlds.worlds_needing_upgrade, worlds.worlds_too_new, installer.base_game_version = real
 
@@ -970,6 +979,18 @@ elif mode == "memory":
 elif mode == "config":
     print("Could not read " + str(Path("config", "lamp.json").resolve()) + "\\ncom.google.gson.JsonSyntaxException: java.io.EOFException", flush=True)
     sys.exit(1)
+elif mode == "elsewhere":
+    path = Path("..", "secret.txt").resolve()
+    path.write_text("Description: someone's private notes", encoding="utf-8")
+    print("#@!@# Game crashed! Crash report saved to: #@!@# " + str(path), flush=True)
+    sys.exit(255)
+elif mode == "survives":
+    try:
+        crash("Rendering screen", announce=True)
+    except SystemExit:
+        pass
+    time.sleep(4)
+    sys.exit(0)
 elif mode in ("late", "quit"):
     print("[Render thread/INFO]: Sound engine started", flush=True)
     time.sleep(1.5)
@@ -1162,6 +1183,22 @@ def test_game_crash() -> None:
                 api.open_crash_report().get("ok") is False and not opened,
                 repr(opened),
             )
+
+            errors = play("26.3-elsewhere", "elsewhere")
+            check("[elsewhere] a line in the log can't have any other file read out",
+                  len(errors) == 1 and "private notes" not in errors[0], repr(errors))
+
+            modes["26.3-survives"] = "survives"
+            window.scripts.clear()
+            api.play("26.3-survives", "fabric", 2048)
+            join_worker("maestro-play", 60)
+            alive = games[-1].process.poll() is None
+            check("[survives] a crash a mod caught keeps the instance locked while the game runs",
+                  alive and api._running_instance is not None and not window.pushed("play.onExited("), repr(alive))
+            join_worker("maestro-play-watch", 60)
+            check("[survives] and frees it when the game closes",
+                  games[-1].process.poll() is not None and api._running_instance is None
+                  and bool(window.pushed("play.onExited(")))
 
             window.answer = False
             errors = play("26.3-late", "late")
@@ -1410,6 +1447,75 @@ def test_unreadable_backgrounds() -> None:
         check(f"{label} is refused with a reason", result["ok"] is False and bool(result["error"]), str(result))
     check("a small good one still works", api.import_background_data(png(8, pixels, chunk(b"IEND", b"")))["ok"] is True)
     api.reset_background()
+
+
+def test_small_mishaps() -> None:
+    """One failed read, write or dialog must not cost more than itself."""
+    print("\nSmall mishaps\n")
+    path = web.settings_path()
+    kept = path.read_bytes() if path.exists() else None
+    real_read, real_confirm, real_release = Path.read_text, web.dialogs.confirm, web.update.latest_release
+    real_handler = logging.handlers.RotatingFileHandler
+    logger = logging.getLogger("maestro")
+    handlers = logger.handlers[:]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"gameFolder": "D:/Games", "language": "el"}', encoding="utf-8")
+
+        def locked(self: Path, *args: Any, **kwargs: Any) -> str:
+            if self == path:
+                raise PermissionError(13, "in use")
+            return real_read(self, *args, **kwargs)
+
+        Path.read_text = locked  # type: ignore[method-assign]
+        saved = web._write_setting("theme", "dark")
+        Path.read_text = real_read  # type: ignore[method-assign]
+        check("settings that can't be read are not written over",
+              saved is False and "D:/Games" in path.read_text(encoding="utf-8"), path.read_text(encoding="utf-8"))
+
+        def broken(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("no")
+
+        api = web.Api()
+        api.bind(FakeWindow())  # type: ignore[arg-type]
+        web.dialogs.confirm = broken
+        check("without an answer nothing is deleted", api._confirm("Delete", "Sure?", needed=True) is False)
+        check("but a warning still lets a job go on", api._confirm("Warning", "Go on?") is True)
+
+        api._update_info = object()  # type: ignore[assignment]
+        web.update.latest_release = lambda: type("Release", (), {
+            "available": None, "version": "1.0.0", "published": "", "notes": ()})()
+        api._check_for_update_worker()
+        check("an update that was withdrawn can't be installed", api._update_info is None)
+
+        log = path.with_name("out-of-memory.log")
+        log.write_text("java.lang.OutOfMemoryError: Java heap space\n", encoding="utf-8")
+        ended = type("Game", (), {"log_path": log, "pid": 1})()
+        crash = {"game": ended, "message": "x", "report": None}
+        api._last_launch = {"history": ("1.21.4", "fabric"), "game": object(), "profile": "p", "directory": path.parent,
+                            "gameDirectory": path.parent, "variant": "fabric", "memoryMb": 2048, "java": None}
+        check("a crash gets no advice from the game started after it", api._crash_help(crash) == {})
+        api._last_launch["game"] = ended
+        check("and gets it from its own", bool(api._crash_help(crash).get("why")))
+        log.unlink()
+
+        for handler in handlers:
+            logger.removeHandler(handler)
+        logging.handlers.RotatingFileHandler = broken  # type: ignore[assignment,misc]
+        try:
+            started = bool(web._configure_logging())
+        except OSError:
+            started = False
+        check("a log that can't be opened does not stop the launcher", started)
+    finally:
+        logging.handlers.RotatingFileHandler = real_handler  # type: ignore[misc]
+        logger.handlers[:] = handlers
+        Path.read_text = real_read  # type: ignore[method-assign]
+        web.dialogs.confirm, web.update.latest_release = real_confirm, real_release
+        if kept is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(kept)
 
 
 def test_robustness() -> None:
@@ -2816,6 +2922,7 @@ def main() -> int:
         test_game_crash()
         test_variant_instances()
         test_unreadable_backgrounds()
+        test_small_mishaps()
         test_robustness()
         test_preflight()
         test_repair()

@@ -306,9 +306,14 @@ def _write_setting(name: str, value: object) -> bool:
     path = settings_path()
     temp = path.with_suffix(".tmp")
     with _SETTINGS_LOCK:
-        settings = _read_settings()
-        settings[name] = value
         try:
+            try:
+                settings = json.loads(path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):
+                settings = {}
+            # Any other error: what is in it is not known, so writing would lose the rest.
+            settings = settings if isinstance(settings, dict) else {}
+            settings[name] = value
             temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
             disk.replace(temp, path)
             return True
@@ -342,9 +347,13 @@ def _configure_logging() -> logging.Logger:
     if logger.handlers:
         return logger
     logger.setLevel(logging.INFO)
-    handler = logging.handlers.RotatingFileHandler(
-        data_dir() / "launcher.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8"
-    )
+    try:
+        handler: logging.Handler = logging.handlers.RotatingFileHandler(
+            data_dir() / "launcher.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8"
+        )
+    except OSError:
+        # Read-only or held by another program. No log is better than no launcher.
+        handler = logging.NullHandler()
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
     return logger
@@ -687,6 +696,15 @@ def _close_game_log(game: launch.RunningGame) -> None:
         pass
 
 
+def _is_crash_report(path: Path, game_directory: Path) -> bool:
+    """Whether a path the log named is a report of this game's. Anyone on a server can write such a line."""
+    try:
+        return (path.suffix.lower() == ".txt" and path.is_file()
+                and path.resolve().parent == (game_directory / "crash-reports").resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _installed_fabric_profile(version: str, directory: Path) -> Optional[str]:
     """The Fabric profile already on disk for a Minecraft version, if any.
 
@@ -982,21 +1000,22 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         LOG.warning(text)
         self._push("job", "onNotice", text)
 
-    def _confirm(self, title: str, message: str) -> bool:
+    def _confirm(self, title: str, message: str, *, needed: bool = False) -> bool:
         """Ask OK/Cancel in a native dialog owned by the launcher window.
 
         Blocks the calling thread until answered, so only ever call this
         from a worker or a js_api call, never anything the page is waiting
         on to paint. No window means nobody to ask, which counts as yes:
         a warning must never be the thing that stops a job by itself.
+        ``needed`` is for what can't be taken back: without an answer it is no.
         """
         if self._window is None:
             return True
         try:
             return dialogs.confirm(self._window, LANGUAGE.text(title), LANGUAGE.text(message))
-        except Exception:  # noqa: BLE001 -- a dialog failing is not a reason to refuse
+        except Exception:  # noqa: BLE001 -- a dialog failing is not a reason to refuse a job
             LOG.exception("Confirmation dialog failed: %s", title)
-            return True
+            return not needed
 
     def _show_report(self, title: str, summary: str, sections: list[dict]) -> None:
         """Open the report dialog in the page. Stays until dismissed.
@@ -1565,6 +1584,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             "Its saved login is deleted from this PC. Your worlds, mods and the "
             "Minecraft account itself are not touched, and you can add it again "
             "any time with Add account.",
+            needed=True,
         ):
             return {"ok": False, "cancelled": True}
         # Asked again under the flag: a Play (or a restore) may have started
@@ -2067,6 +2087,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             "memoryMb": memory_mb,
             "history": (version, variant),
             "java": java,
+            "game": game,
         }
         self._push("play", "onLaunching", {"profile": profile_id, "pid": game.pid})
         self._status(f"Waiting for {profile_id} to reach the main menu...")
@@ -2090,9 +2111,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             crash = self._report_game_death(
                 game, profile_id, game_directory, outcome, detail, started=False
             )
-            _close_game_log(game)
-            self._game_exited(game, profile_id)
-            self._offer_help(crash)
+            self._after_death(game, profile_id, crash)
             return
         else:  # "timeout" -- still running, genuinely unknown either way
             self._status(
@@ -2141,6 +2160,22 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             # Unwritable launcher data must never interfere with the game watcher.
             LOG.warning("Could not save play history.", exc_info=True)
 
+    def _after_death(self, game: launch.RunningGame, profile_id: str, crash: dict) -> None:
+        """Free the instance and offer help, but only once the game is really gone.
+
+        Some mods catch a crash and play on after the report is written.
+        """
+        def end() -> None:
+            self._wait_for_exit(game)
+            _close_game_log(game)
+            self._game_exited(game, profile_id)
+            self._offer_help(crash)
+
+        if not self._game_running():
+            end()
+        elif not self._spawn("maestro-play-watch", end)["ok"]:
+            self._watch_failed(game, profile_id)
+
     def _wait_for_exit(self, game: launch.RunningGame) -> None:
         while self._game is game and self._game_running():
             session = self._play_sessions.get(id(game))
@@ -2170,7 +2205,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
                 )
             except Exception:  # noqa: BLE001 -- the Play button must still hear back
                 LOG.exception("Watching %s past its start timeout failed", profile_id)
-                self._wait_for_exit(game)
+            self._wait_for_exit(game)  # A mod can catch a crash and play on.
             _close_game_log(game)
             self._game_exited(game, profile_id)
             self._offer_help(crash)
@@ -2249,14 +2284,14 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         started: bool,
     ) -> dict:
         report: Optional[Path] = None
-        if outcome == "crashed" and detail and Path(detail).is_file():
+        if outcome == "crashed" and detail and _is_crash_report(Path(detail), game_directory):
             report = Path(detail)
         if report is None:
             report = launch.find_crash_report(game_directory, game.started_at)
 
         when = "" if started else " while starting"
         if report is not None:
-            reason = launch.summarize_crash_report(report)
+            reason = logbundle.redact(launch.summarize_crash_report(report) or "", self._session_tokens)
             because = f": {reason}" if reason else ""
             because += "" if because.endswith(".") else "."
             message = f"Minecraft {profile_id} crashed{when}{because} Crash report: {report}"
@@ -2297,6 +2332,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         context = self._last_launch
         if not context or "history" not in context or crash.get("game") is None:
             return {}
+        if context.get("game", crash["game"]) is not crash["game"]:
+            return {}  # Another one was started meanwhile. Its settings are not this game's.
         version, variant = context["history"]
         game = crash["game"]
         try:
@@ -2472,10 +2509,14 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
         try:
             base = installer.base_game_version(profile_id, directory)
             upgrading = worlds.worlds_needing_upgrade(saves, base, directory)
-            hidden = worlds.worlds_too_new(saves, base, directory)
         except Exception:  # noqa: BLE001 -- a warning must never stop a launch
             LOG.exception("World check failed for %s", profile_id)
             return True
+        try:
+            hidden = worlds.worlds_too_new(saves, base, directory)
+        except Exception:  # noqa: BLE001 -- the backup of the others still has to be made
+            LOG.exception("Looking for newer worlds failed for %s", profile_id)
+            hidden = []
 
         # Hidden worlds first: that is the one that gets mistaken for data
         # loss, and the one where cancelling and picking a newer version is
@@ -3624,8 +3665,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
                 info = release.available
                 report = {"ok": True, "version": release.version, "published": release.published,
                           "notes": list(release.notes), "available": info is not None}
+                self._update_info = info  # None too: one that was withdrawn must not be installed.
                 if info:
-                    self._update_info = info
                     self._push("update", "onAvailable", {
                         "version": info.latest_version, "url": info.url, "installable": info.installable,
                     })

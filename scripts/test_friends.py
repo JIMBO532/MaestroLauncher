@@ -766,6 +766,62 @@ def test_service(mock: MockService, folder: Path) -> None:
     check("closing the launcher says goodbye", mock.syncs()[-1] == {"status": "offline"} and not service._thread.is_alive())
 
 
+def test_mishaps(mock: MockService, folder: Path) -> None:
+    print("\nMishaps\n")
+    service = Rig(mock, folder).service
+    service.set_account("u1", "Alice")
+    service.set_enabled("u1", True)
+    wait_for(lambda: service.state()["connected"])
+    answer = mock.answer
+    mock.answer = lambda secret, action: (503, b"nope") if action == "sync" else answer(secret, action)
+    service.add("u1", "FGHJK67890")
+    check("a request that went out is not called failed when only the new list is late",
+          "Can't reach" in service.state()["message"])
+    mock.answer = answer
+    service.stop()
+
+    # Something held the file for a moment when the launcher started.
+    saved = friends.load_profile(folder, "u1")
+    real, busy = friends.load_profile, [True]
+
+    def load(where: Path, uuid: str) -> friends.Profile:
+        if busy[0]:
+            raise FriendsError("busy")
+        return real(where, uuid)
+
+    friends.load_profile = load
+    try:
+        service = Rig(mock, folder).service
+        service.set_account("u1", "Alice")
+        wait_for(lambda: bool(service.state()["message"]))
+        busy[0] = False
+        service.set_enabled("u1", True)
+        check("a file that was busy for a moment does not cost the identity",
+              real(folder, "u1").secret == saved.secret and mock.known == [saved.secret])
+        service.stop()
+
+        busy[0] = True
+        service = Rig(mock, folder).service
+        service.set_account("u1", "Alice")
+        busy[0] = False
+        service.delete_identity("u1")
+        check("nor does deleting skip the service", mock.calls[-1][1] == "delete")
+        service.set_enabled("u1", True)
+        service.stop()
+
+        busy[0] = True
+        service = Rig(mock, folder).service
+        service.set_account("u1", "Alice")
+        count = len(mock.calls)
+        service.delete_identity("u1")
+        check("a key that can't be read is deleted here, and the page says what stays",
+              len(mock.calls) == count and "always offline" in service.state()["message"]
+              and real(folder, "u1") == friends.Profile(), repr(service.state()["message"]))
+        service.stop()
+    finally:
+        friends.load_profile = real
+
+
 def test_pace(mock: MockService, folder: Path) -> None:
     print("\nHow often it checks\n")
     rig = Rig(mock, folder)
@@ -1148,13 +1204,13 @@ def main() -> int:
     secrets_seen: list[str] = []
     with tempfile.TemporaryDirectory(prefix="maestro-friends-") as name:
         root = Path(name)
-        for part in ("log", "store", "service", "pace", "backoff", "invites", "notes", "modlists", "online", "switch", "offline"):
+        for part in ("log", "store", "service", "mishaps", "pace", "backoff", "invites", "notes", "modlists", "online", "switch", "offline"):
             (root / part).mkdir()
         test_log(root / "log")
         test_leaving(root / "log")
         test_connection(root / "log")
         test_store(root / "store")
-        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_pace, "pace"), (test_backoff, "backoff"),
+        for test, part in ((lambda m, _f: test_http(m), "store"), (test_service, "service"), (test_mishaps, "mishaps"), (test_pace, "pace"), (test_backoff, "backoff"),
                            (test_invites, "invites"), (test_notes, "notes"), (test_mod_lists, "modlists"), (test_online_notice, "online"), (test_switching, "switch")):
             mock = MockService()
             try:

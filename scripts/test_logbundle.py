@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -270,6 +271,13 @@ def test_server_leaks() -> None:
         check(f"{label}: hidden", "friend-home" not in clean and ip not in clean and "2606" not in clean
               and "<server>" in clean, clean)
         check(f"{label}: hidden once and for all", logbundle.redact(clean) == clean, logbundle.redact(clean))
+    clean = logbundle.redact("[12:00:01] [Render thread/INFO]: Connecting to 2606:4700:4700::1111, 25565")
+    check("an IPv6 address without brackets is hidden", "4700" not in clean and "<server>" in clean, clean)
+    clean = logbundle.redact("[12:00:01] [Render thread/ERROR]: Can't ping fade:25570: Timed out\nJoining fade")
+    check("a short name with a port is still found", "fade" not in clean, clean)
+    started = time.perf_counter()
+    logbundle.redact("a" * 100_000)
+    check("one endless word does not hang it", time.perf_counter() - started < 5, f"{time.perf_counter() - started:.1f} s")
     for line in (
         "java.net.UnknownHostException: piston-meta.mojang.com",
         "java.net.UnknownHostException: api.modrinth.com",

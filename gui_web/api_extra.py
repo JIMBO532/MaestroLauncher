@@ -363,6 +363,7 @@ class ExtraApi:
             "Delete mod",
             f"Delete {name}?\n\nThe file ({file_name}) goes to the Recycle Bin, "
             "so you can restore it from there if you change your mind.",
+            needed=True,
         ):
             return {"ok": False, "cancelled": True}
         # Asked again: the game (or a repair / update of this instance) may
@@ -853,6 +854,7 @@ class ExtraApi:
         if not self._confirm(
             "Delete server",
             f"Remove {entry.name} ({entry.address}) from your saved servers?",
+            needed=True,
         ):
             return {"ok": False, "cancelled": True}
         try:

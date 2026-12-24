@@ -155,6 +155,7 @@ class SkinsApi:
         if name is not None and not self._confirm(
             "Delete skin",
             f"Delete {name}?\n\nThe saved skin goes to the Recycle Bin. What you wear in Minecraft does not change.",
+            needed=True,
         ):
             return {"ok": False, "cancelled": True}
         return self._saved_answer(lambda folder: skinlibrary.delete_skin(folder, skin_id))

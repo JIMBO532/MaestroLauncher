@@ -431,6 +431,8 @@ def upload_skin(access_token: str, png_bytes: bytes, variant: str = "classic") -
         files={"file": ("skin.png", png_bytes, "image/png")},
     )
     _raise_for_status(response, "uploading the skin")
+    if net.is_web_page(response):
+        raise SkinOffline(f"The skin was not uploaded. {net.explain(net.WebPage())}")
     try:
         return parse_profile(response.json())
     except (ValueError, SkinError):

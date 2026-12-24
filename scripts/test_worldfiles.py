@@ -15,7 +15,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from typing import Optional
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -329,6 +329,92 @@ class FromTheLauncher(Base):
         self.api.worlds_list(*self.at)
         self.assertTrue(self.pushed("onList")["running"])
         self.assertEqual([path.name for path in self.saves.iterdir()], ["W"])
+
+    def zip(self, name: str = "Map.zip", **files: bytes) -> Path:
+        path = self.root / name
+        with zipfile.ZipFile(path, "w") as file:
+            for entry, data in (files or {"Sky/level.dat": level("Sky"), "Sky/region/r.0.0.mca": b"sky"}).items():
+                file.writestr(entry, data)
+        return path
+
+    def drop(self, *paths: Path) -> dict:
+        self.api._world_dropped({"dataTransfer": {"files": [{"name": path.name, "pywebviewFullPath": str(path)} for path in paths]}})
+        return self.pushed("onFound")
+
+    def test_a_dropped_world_is_looked_at_and_then_imported(self) -> None:
+        found = self.drop(self.zip())
+        self.assertEqual({**found, "size": 0}, {"ok": True, "id": found["id"], "name": "Sky", "version": VERSION, "size": 0, "file": "Map.zip"})
+        self.assertNotIn(str(self.root), str(self.api._push.call_args_list), "the page never sees where the file is")
+        self.assertEqual(self.api.world_import_check(found["id"], *self.at), {"ok": True, "fits": "same"})
+        self.assertEqual([path.name for path in self.saves.iterdir()], ["W"])
+        self.assertTrue(self.api.world_import(found["id"], *self.at)["ok"])
+        self.assertIn("in the folder Sky.", self.pushed("onImported")["message"])
+        self.assertEqual((self.blocks("Sky"), self.blocks(), self.api._busy), (b"sky", b"old", False))
+        self.assertIn("again", self.api.world_import(found["id"], *self.at)["error"], "it is used up")
+
+    def test_choosing_a_world(self) -> None:
+        self.assertFalse(self.api.world_pick()["ok"])
+        self.api._window = window = MagicMock()
+        window.create_file_dialog.return_value = None
+        self.assertTrue(self.api.world_pick()["cancelled"])
+        window.create_file_dialog.return_value = [str(self.zip())]
+        self.assertTrue(self.api.world_pick()["ok"])
+        self.assertEqual(self.pushed("onFound")["name"], "Sky")
+        self.assertTrue(self.api.worlds_attach_dropzone()["ok"])
+        window.dom.get_element.assert_called_with("#worlds-drop")
+        window.dom.get_element.return_value = None
+        self.assertFalse(self.api.worlds_attach_dropzone()["ok"])
+
+    def test_what_is_not_one_world_is_refused(self) -> None:
+        good = self.zip()
+        self.drop(good)
+        two = self.zip("Two.zip", **{"A/level.dat": level(), "B/level.dat": level()})
+        for paths, words in (([], "Drop one"), ([good, two], "Drop one"), ([put(self.root / "a.png")], "Drop one"), ([two], "more than one world"),
+                             ([self.zip("None.zip", readme=b"x")], "No world"), ([put(self.root / "Bad.zip")], "damaged")):
+            answer = self.drop(*paths)
+            self.assertFalse(answer["ok"])
+            self.assertIn(words, answer["error"])
+        self.assertIsNone(self.api._found_world, "the last look counts")
+        self.assertFalse(self.api.world_import(1, *self.at)["ok"])
+        with patch.object(self.app.LOG, "exception"), patch("core.worldimport.inspect", side_effect=RuntimeError("odd")):
+            self.assertIn("could not be read", self.drop(good)["error"])
+
+    def test_only_the_newest_look_counts(self) -> None:
+        self.drop(self.zip())
+        kept = self.api._found_world
+        self.api._look_worker(self.zip("Late.zip"), kept[0] - 1)
+        self.assertEqual((self.api._found_world, self.pushed("onFound")["file"]), (kept, "Map.zip"))
+        self.api.world_import_cancel()
+        self.assertIsNone(self.api._found_world)
+        self.assertFalse(self.api.world_import_check(kept[0], *self.at)["ok"])
+
+    def test_an_import_that_does_not_happen(self) -> None:
+        number = self.drop(self.zip())["id"]
+        self.assertFalse(self.api.world_import_check(number, VERSION, "instance:nope")["ok"])
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api._running_instance = self.item.directory
+        self.api.world_import(number, *self.at)
+        self.assertIn("Close Minecraft first", self.pushed("onImported")["error"])
+        self.api._running_instance = installer.variant_instance(VERSION, "fabric", self.game)
+        self.api.world_import(number, VERSION, "optimized")
+        self.assertIn("Close Minecraft first", self.pushed("onImported")["error"], "built-in versions share their worlds")
+        self.api._game.is_running.return_value = False
+        self.api._busy = True
+        self.assertFalse(self.api.world_import(number, *self.at)["ok"])
+        self.api._busy = False
+        real = self.app.Api._reporter
+
+        def stop(api):
+            report = real(api)
+            return lambda progress: (api.world_import_cancel(), report(progress))
+
+        with patch.object(self.app.Api, "_reporter", stop):
+            self.api.world_import(number, *self.at)
+        self.assertTrue(self.pushed("onImported")["cancelled"])
+        self.assertEqual(([path.name for path in self.saves.iterdir()], list(self.zips.glob(".writing-*")), self.api._busy), (["W"], [], False))
+        self.api.world_import(number, *self.at)
+        self.assertTrue(self.pushed("onImported")["ok"], "it can be tried again")
 
     def test_play_this_world(self) -> None:
         api, launch = self.api, self.app.launch

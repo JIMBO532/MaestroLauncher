@@ -2184,6 +2184,7 @@
   var pendingSkinUrl = null;     // a picked file's preview, not uploaded yet
   var pendingModel = "classic";
   var savedPreview = null;       // {image, variant} of a saved skin being looked at (wardrobe.js)
+  var capePreview = null;        // {image} of a cape being looked at (capes.js); no image is no cape
   var skinTurn = 0;              // pictures load in any order; only the last one asked for is drawn
 
   function loadImage(url) {
@@ -2257,7 +2258,11 @@
   function drawSkinViews(image, slim, cape, frontCanvas, backCanvas) {
     var front = clearCanvas(frontCanvas);
     var back = backCanvas && clearCanvas(backCanvas);
-    if (!image) return;
+    if (image) drawFigure(front, back, image, slim);
+    if (back && cape) part(back, cape, 1, 1, 10, 16, 3, 8);        // outside face; the inside is at 12
+  }
+
+  function drawFigure(front, back, image, slim) {
     var legacy = image.naturalHeight === 32;
     image = opaqueInnerLayer(image);
     var a = slim && !legacy ? 3 : 4;   // arm width
@@ -2302,9 +2307,6 @@
       part(back, image, 12, 52, 4, 12, bx, 20);                    // left trouser
     }
     part(back, image, 56, 8, 8, 8, bx, 0);                         // hat
-    if (cape) {
-      part(back, cape, 12, 1, 10, 16, bx - 1, 8);                  // cape, outside face
-    }
   }
 
   // Draws on the stage, then calls shown(info), or failed() for a picture that cannot be read.
@@ -2328,6 +2330,7 @@
   function describeSkin(info, offline) {
     var parts = [];
     if (info.hasSkin) parts.push(info.slim ? t("Slim model") : t("Classic model"));
+    else if (!offline) parts.push(t("Default skin"));
     if (info.hasCape) parts.push(t("Cape"));
     if (offline) parts.push(t("Offline copy"));
     skinsMeta.textContent = parts.join(" · ");
@@ -2338,15 +2341,20 @@
     skinsNote.hidden = !text;
   }
 
+  // The cape being looked at, else the one the account wears.
+  function capeShown() {
+    return capePreview ? capePreview.image : currentSkin && currentSkin.cape;
+  }
+
   function showCurrentSkin() {
-    if (!currentSkin || !currentSkin.skin) {
+    if (!currentSkin || (!currentSkin.skin && !capeShown())) {
       skinTurn += 1;
       clearCanvas(skinFront);
       clearCanvas(skinBack);
       skinsMeta.textContent = !currentSkin ? "" : currentSkin.offline ? t("Offline") : t("Default skin");
       return;
     }
-    renderSkin(currentSkin.skin, currentSkin.cape, currentSkin.variant, function (info) {
+    renderSkin(currentSkin.skin, capeShown(), currentSkin.variant, function (info) {
       describeSkin(info, currentSkin.offline);
     }, function () {
       setSkinNote(t("That skin image could not be read."));
@@ -2354,7 +2362,7 @@
   }
 
   function showPendingSkin() {
-    renderSkin(pendingSkinUrl, currentSkin && currentSkin.cape, pendingModel, function (info) {
+    renderSkin(pendingSkinUrl, capeShown(), pendingModel, function (info) {
       skinsMeta.textContent = (info.slim ? t("Preview · Slim model · not uploaded yet") : t("Preview · Classic model · not uploaded yet"));
     }, function () {
       setSkinNote(t("That file could not be shown. Choose another one."));
@@ -2362,7 +2370,7 @@
   }
 
   function showSavedSkin() {
-    renderSkin(savedPreview.image, currentSkin && currentSkin.cape, savedPreview.variant, function (info) {
+    renderSkin(savedPreview.image, capeShown(), savedPreview.variant, function (info) {
       skinsMeta.textContent = info.slim ? t("Preview · Slim model") : t("Preview · Classic model");
     }, function () {
       setSkinNote(t("That skin image could not be read."));
@@ -2402,7 +2410,7 @@
     skinsPanel.hidden = false;
     skinsWho.textContent = accountUsername;
     clearPending();
-    savedPreview = null;
+    savedPreview = capePreview = null;
     setSkinNote("");
     skinsMeta.textContent = t("Loading your skin…");
     skinTurn += 1;
@@ -2499,7 +2507,7 @@
     }
   };
 
-  // What wardrobe.js needs from here.
+  // What wardrobe.js and capes.js need from here.
   window.MaestroSkins = {
     carriesFiles: carriesFiles,
     note: setSkinNote,
@@ -2508,6 +2516,23 @@
       if (skin) clearPending();
       savedPreview = skin;
       showSkin();
+    },
+    account: function () { return accountUuid; },
+    // Show {image} as the cape on the stage, or with null the one that is worn.
+    previewCape: function (cape) {
+      capePreview = cape;
+      showSkin();
+    },
+    // The account wears this picture now.
+    wearCape: function (image) {
+      capePreview = null;
+      if (currentSkin) currentSkin.cape = image;
+      showSkin();
+    },
+    drawCape: function (canvas, url) {
+      loadImage(url).then(function (image) {
+        if (image) clearCanvas(canvas).drawImage(image, 1, 1, 10, 16, 0, 0, canvas.width, canvas.height);
+      }, function () {}); // An empty tile; its name still works.
     },
     drawFront: function (canvas, url, variant) {
       loadImage(url).then(function (image) {
@@ -2851,8 +2876,14 @@
   }
   fillCategories();
 
+  // The bundles make room for what was searched for.
+  function showBundles() {
+    document.getElementById("content-bundles").hidden = currentContentType !== "mod" || !!lastSearch;
+  }
+
   function clearResults() {
     lastSearch = null;
+    showBundles();
     moreButton.hidden = true;
     closeDetails();
     var rows = resultsList.querySelectorAll(".content-panel__result");
@@ -2863,7 +2894,7 @@
 
   Array.prototype.forEach.call(typeButtons, function (button) {
     button.addEventListener("click", function () {
-      if (button.getAttribute("aria-selected") === "true") return;
+      if (button.getAttribute("aria-selected") === "true" && !lastSearch) return;
       currentContentType = button.getAttribute("data-type");
       Array.prototype.forEach.call(typeButtons, function (other) {
         other.setAttribute("aria-selected", other === button ? "true" : "false");
@@ -2896,6 +2927,7 @@
       query: query, type: currentContentType, version: currentSelection.version,
       sort: sortSelect.value, category: categorySelect.value, offset: 0, variant: currentSelection.variant
     };
+    showBundles();
     runSearch(function (error) { showHint(error || t("Search could not start.")); });
   }
 
@@ -3039,6 +3071,7 @@
       var search = lastSearch;
       if (!offset) clearResults();
       lastSearch = search;
+      showBundles();
       if (!results.length && !offset) {
         showHint(t("Nothing matched that search."));
         return;
@@ -3172,7 +3205,12 @@
     instanceChoices: function () {
       return {
         directory: currentGameFolder, private: packsData.slice(),
-        releases: (versionsData || []).map(function (row) { return row.version; })
+        releases: (versionsData || []).map(function (row) { return row.version; }),
+        installed: (versionsData || []).filter(function (row) {
+          return row.optimizedInstalled || row.fabricInstalled || row.vanillaInstalled;
+        }).map(function (row) {
+          return { version: row.version, variant: row.optimizedInstalled ? "optimized" : row.fabricInstalled ? "fabric" : "vanilla" };
+        })
       };
     },
     // The selected instance was deleted: another selection, and a word about it.

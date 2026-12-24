@@ -91,6 +91,7 @@ from core.installer import InstallError, Progress
 from core.launch import LaunchError
 from core.mods import ModError
 from gui_web import dialogs, language, placement, tray
+from gui_web.api_bundles import BundlesApi
 from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
 from gui_web.api_instances import InstanceApi
@@ -786,7 +787,7 @@ def _ordered_versions(directory: Path, snapshots: bool = False) -> tuple[list[di
     return versions, warning
 
 
-class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, SkinsApi, OptionsApi, FriendsApi):
+class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, SkinsApi, OptionsApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled
@@ -3422,14 +3423,17 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
         with self._folder_lock:
             account = self._account
             generation = self._folder_generation
+            self._skin_turn += 1
+            turn = self._skin_turn
         if account is None:
             return {"ok": False, "error": "Sign in first to see your skin."}
-        return self._spawn("maestro-skin", self._skin_worker, account.uuid, account.username, generation)
+        return self._spawn("maestro-skin", self._skin_worker, account.uuid, account.username, generation, turn)
 
-    def _skin_worker(self, uuid: str, username: str, generation: int) -> None:
+    def _skin_worker(self, uuid: str, username: str, generation: int, turn: int) -> None:
+        capes: tuple[skins.Cape, ...] = ()
         try:
             event = "onProfile"
-            payload = self._load_skin(uuid, username, generation)
+            payload, capes = self._load_skin(uuid, username, generation)
         except Exception:
             LOG.exception("Loading the skin failed unexpectedly")
             event = "onError"
@@ -3441,11 +3445,13 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                     self._worn = (uuid, picture, payload["variant"])
                 self._push("skins", event, payload)
                 self._push_accounts(self._directory)
+        self._send_capes(uuid, generation, turn, capes)
 
-    def _load_skin(self, uuid: str, username: str, generation: int) -> dict:
+    def _load_skin(self, uuid: str, username: str, generation: int) -> tuple[dict, tuple[skins.Cape, ...]]:
+        """What the panel shows, and the capes the account owns (none when Minecraft could not be asked)."""
         cache = skins_cache_dir()
 
-        def cached(note: str) -> dict:
+        def cached(note: str, offline: bool = True) -> tuple[dict, tuple[skins.Cape, ...]]:
             png = skins.load_cached_skin(cache, uuid)
             cape = skins.load_cached_skin(cache / "capes", uuid)
             if png is None:
@@ -3456,9 +3462,9 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                 "variant": None,
                 "skin": _png_data_url(png),
                 "cape": _png_data_url(cape),
-                "offline": True,
+                "offline": offline,
                 "note": note,
-            }
+            }, ()
 
         offline_note = "You're offline, so this is the copy saved on this PC."
         try:
@@ -3468,14 +3474,13 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             except skins.SkinAuthExpired:
                 profile = skins.get_profile(self._renew_for(uuid, generation).access_token)
         except AccountNeedsSignIn as exc:
-            return {**cached(f"{exc} Click your name at the top right to sign in again."), "offline": False}
+            return cached(f"{exc} Click your name at the top right to sign in again.", offline=False)
         except skins.SkinOffline:
             return cached(offline_note)
         except AuthError as exc:
             if _is_network_failure(exc):
                 return cached(offline_note)
-            raise_message = str(exc)
-            return {**cached(raise_message), "offline": False}
+            return cached(str(exc), offline=False)
 
         skin_png: Optional[bytes] = None
         note: Optional[str] = None
@@ -3492,6 +3497,8 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
                 cape_png = skins.fetch_skin_png(profile.active_cape_url, cache / "capes", uuid)
             except skins.SkinError:
                 LOG.warning("Could not download the cape for %s", profile.name)
+        else:
+            skins.forget_cached_skin(cache / "capes", uuid)  # Or it would come back when offline.
         return {
             "uuid": uuid,
             "username": profile.name or username,
@@ -3500,7 +3507,7 @@ class Api(ModsApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi,
             "cape": _png_data_url(cape_png),
             "offline": False,
             "note": note,
-        }
+        }, profile.capes
 
     def pick_skin_file(self) -> dict:
         """Choose a skin PNG, check it, and hand back a preview. Nothing is

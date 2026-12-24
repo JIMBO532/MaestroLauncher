@@ -2077,6 +2077,58 @@ button.content-panel__result-title:hover { text-decoration: underline; text-unde
 /* A thin light edge, or black hair would disappear into the panel. */
 .skins-panel canvas { filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.45)); }
 
+.skins-panel__capes { margin-top: 10px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.skins-panel__capes[hidden] { display: none; }
+.skins-panel__capes-head {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.skins-panel__capes-head > button { padding: 7px 12px; }
+.skins-panel__capes-head > button[hidden] { display: none; }
+.skins-panel__upload:disabled { opacity: 0.4; cursor: default; transform: none; }
+
+.capes { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; margin-top: 4px; }
+.cape {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px 6px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color var(--base) var(--ease), border-color var(--base) var(--ease);
+}
+.cape:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.cape:disabled { opacity: 0.5; cursor: default; }
+.cape[aria-pressed="true"] { border-color: rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.1); }
+.cape canvas, .cape__none { width: 25px; height: 40px; }
+.cape canvas { image-rendering: pixelated; }
+.cape__none { border: 1px dashed rgba(255, 255, 255, 0.3); border-radius: 3px; }
+.cape__name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cape[data-worn="true"]::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
 .skins-panel__saved { min-width: 0; }
 .skins-panel__saved-head { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .skins-panel__count { flex: 1 1 auto; font-size: 12px; color: var(--muted); }

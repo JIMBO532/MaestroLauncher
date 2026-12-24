@@ -3,6 +3,7 @@
 The page knows a saved skin by its id, name, model and picture, never by a
 path. Every call that changes something answers with the new list. Putting one
 on is the same job as uploading a picked file, see ``Api._upload_skin_worker``.
+The capes the account owns are here too; they come from Minecraft every time.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import webview
 from PIL import Image
 
 from core import skinlibrary, skins
+from core.accounts import AccountNeedsSignIn
+from core.auth import AuthError
 from core.skins import InvalidSkin, SkinError
 from gui_web.api_extra import BUSY_MESSAGE, UNEXPECTED
 
@@ -43,6 +46,7 @@ class SkinsApi:
     # What the signed-in account wears, once known: (uuid, picture, model). No picture is
     # Minecraft's default skin; no model means that only the copy on this PC could be read.
     _worn: Optional[tuple[str, Optional[bytes], Optional[str]]] = None
+    _skin_turn = 0  # Only the newest look at the account may say which capes it has.
 
     def _worn_now(self) -> tuple[Optional[bytes], Optional[str], str]:
         """(picture, model, player name) of the account signed in now."""
@@ -200,3 +204,63 @@ class SkinsApi:
             if not saved_id:
                 return f"Your skin changed, but it was not added to your saved skins. {exc}"
         return ""
+
+    # -- capes ----------------------------------------------------------------
+
+    def _send_capes(self, uuid: str, generation: int, turn: int, capes: tuple[skins.Cape, ...]) -> None:
+        """Show the capes of ``uuid``. After the skin itself, since each picture is a download the first time."""
+        app, shown = self._x_app(), []
+        for cape in capes:
+            try:
+                image = app._png_data_url(skins.fetch_cape_png(cape, app.skins_cache_dir() / "capes"))
+            except Exception as exc:  # noqa: BLE001 -- the name of the cape is enough to choose it
+                LOG.warning("The picture of a cape could not be downloaded: %s", exc)
+                image = None
+            shown.append({"id": cape.id, "alias": cape.alias, "active": cape.state == "ACTIVE", "image": image})
+        with self._folder_lock:
+            if self._skin_current(uuid, generation) and turn == self._skin_turn:
+                self._push("skins", "onCapes", {"uuid": uuid, "capes": shown})
+
+    def set_cape(self, uuid: str, cape_id: str) -> dict:
+        """Wear a cape, or none with an empty id. ``uuid`` is the account the page shows: no other one is changed."""
+        if not isinstance(cape_id, str):
+            return {"ok": False, "error": "Choose one of your capes first."}
+        if not self._claim():
+            return {"ok": False, "error": BUSY_MESSAGE}
+        with self._folder_lock:
+            account, generation = self._account, self._folder_generation
+        if account is None or self._restoring or account.uuid != uuid:
+            self._release()
+            return {"ok": False, "error": "The account changed. Reopen Skin and try again."}
+        return self._start_job("maestro-cape", self._cape_worker, account.uuid, generation, cape_id)
+
+    def _cape_worker(self, uuid: str, generation: int, cape_id: str) -> None:
+        self._status("Changing your cape…")
+        try:
+            skins.set_cape_with_refresh(
+                lambda: self._live_token(uuid, generation),
+                lambda: self._renew_for(uuid, generation).access_token,
+                uuid,
+                cape_id or None,
+            )
+        except Exception as exc:  # noqa: BLE001 -- sorted into plain words below
+            message = self._cape_error(exc)
+            self._push("skins", "onCape", {"uuid": uuid, "ok": False, "error": message})
+            self._failed(message)
+            return
+        self._push("skins", "onCape", {"uuid": uuid, "ok": True, "cape": cape_id})
+        self._result("Cape changed. It can take a minute to show up in game and for other players." if cape_id
+                     else "You wear no cape now. It can take a minute to show up in game and for other players.")
+        self.get_skin()
+
+    def _cape_error(self, exc: BaseException) -> str:
+        if isinstance(exc, skins.SkinRateLimited):
+            return "Minecraft says too many changes. Wait a minute, then try again."
+        if isinstance(exc, skins.SkinOffline) or (isinstance(exc, AuthError) and self._x_app()._is_network_failure(exc)):
+            return "You're offline, so the cape could not be changed. Connect to the internet, then try again."
+        if isinstance(exc, AccountNeedsSignIn):
+            return f"{exc} Click your name at the top right to sign in again, then change your cape."
+        if isinstance(exc, AuthError):
+            return f"The cape could not be changed: {exc}"
+        LOG.error("Changing the cape failed unexpectedly: %r", exc)
+        return "The cape could not be changed. Try again in a moment."

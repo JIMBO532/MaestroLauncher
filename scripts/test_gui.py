@@ -2307,6 +2307,97 @@ def test_skins() -> None:
             patch.undo()
 
 
+def test_capes() -> None:
+    """The capes of the account: shown after the skin, changed for that account only, one refresh after a 401."""
+    print("\nCapes\n")
+    from core import skins
+
+    patch = _Patcher()
+    capes = tuple(skins.Cape(id=name, url=f"https://textures.minecraft.net/texture/{name}", alias=name.title(), state=state)
+                  for name, state in (("migrator", "ACTIVE"), ("vanilla", "INACTIVE"), ("broken", "INACTIVE")))
+    calls: list[tuple] = []
+    state = {"profile": skins.Profile(name="Tester", uuid=TEST_ACCOUNT.uuid, skins=(), capes=capes, active_skin_url=None, active_variant=None,
+                                      active_cape_url=capes[0].url), "answer": None}
+
+    def fake_cape(cape: Any, _cache: Any) -> bytes:
+        if cape.id == "broken":
+            raise skins.SkinError("gone")
+        return _skin_png(64, 32)
+
+    def fake_set(token: str, uuid: str, cape_id: Any) -> None:
+        calls.append((token, uuid, cape_id))
+        if state["answer"] is not None:
+            raise state["answer"]
+        if token == "fake-access-token":
+            raise skins.SkinAuthExpired("expired")
+
+    with tempfile.TemporaryDirectory(prefix="maestro-test-capes-") as temp, \
+            tempfile.TemporaryDirectory(prefix="maestro-test-capecache-") as cache:
+        try:
+            patch(web, "skins_cache_dir", lambda: Path(cache))
+            patch(web, "_client_id", lambda: "test-client-id")
+            patch(skins, "get_profile", lambda token: state["profile"])
+            patch(skins, "fetch_skin_png", lambda url, folder, uuid: _skin_png(64, 32))
+            patch(skins, "fetch_cape_png", fake_cape)
+            patch(skins, "set_cape", fake_set)
+            patch(auth, "refresh", lambda *_a: Account(username="Tester", uuid=TEST_ACCOUNT.uuid, access_token="renewed-access", refresh_token="r"))
+            api, window = _play_api(temp)
+            accounts.add_or_update(temp, TEST_ACCOUNT)
+
+            def change(cape_id: Any, uuid: str = TEST_ACCOUNT.uuid) -> dict:
+                window.scripts.clear()
+                calls.clear()
+                started = api.set_cape(uuid, cape_id)
+                join_worker("maestro-cape")
+                join_worker("maestro-skin")
+                return started
+
+            api.get_skin()
+            join_worker("maestro-skin")
+            shown = _payload(window.pushed("skins.onCapes(")[0])
+            check("every cape of the account is listed, also one without a picture",
+                  [(c["id"], c["alias"], c["active"], bool(c["image"])) for c in shown["capes"]]
+                  == [("migrator", "Migrator", True, True), ("vanilla", "Vanilla", False, True), ("broken", "Broken", False, False)], repr(shown)[:300])
+            check("for the account they belong to", shown["uuid"] == TEST_ACCOUNT.uuid)
+
+            check("a cape can be worn", change("vanilla").get("ok") is True)
+            check("a 401 is renewed once and retried", calls == [("fake-access-token", TEST_ACCOUNT.uuid, "vanilla"), ("renewed-access", TEST_ACCOUNT.uuid, "vanilla")], repr(calls))
+            check("the page hears it and the profile is loaded again", _payload(window.pushed("skins.onCape(")[0]) == {"uuid": TEST_ACCOUNT.uuid, "ok": True, "cape": "vanilla"}
+                  and bool(window.pushed("skins.onCapes(")))
+            check("no login ever reaches the page", not any("access" in script and "token" in script or "renewed-access" in script for script in window.scripts))
+            change("")
+            check("an empty id takes it off", calls == [("renewed-access", TEST_ACCOUNT.uuid, None)], repr(calls))
+            check("another account than the one shown is never changed", change("vanilla", "f" * 32).get("ok") is False and not calls and api._busy is False)
+            check("nonsense is refused", change(None).get("ok") is False and not calls)
+            api._busy = True
+            check("one job at a time", change("vanilla").get("ok") is False and not calls)
+            api._busy = False
+
+            for error, words in ((skins.SkinRateLimited("429"), "too many changes"), (skins.SkinOffline("offline"), "offline"),
+                                 (skins.CapeError("That cape can't be used."), "can't be used"), (RuntimeError("secret"), "try again")):
+                state["answer"] = error
+                change("vanilla")
+                answer = _payload(window.pushed("skins.onCape(")[0])
+                check(f"{type(error).__name__} gets a plain message", answer["ok"] is False and words in answer["error"].lower()
+                      and "secret" not in answer["error"] and api._busy is False, repr(answer))
+
+            old = Path(cache) / "capes" / f"{TEST_ACCOUNT.uuid.replace('-', '')}.png"
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.write_bytes(_skin_png(64, 32))
+            state["profile"] = skins.Profile(name="Tester", uuid=TEST_ACCOUNT.uuid, skins=(), capes=(), active_skin_url=None, active_variant=None, active_cape_url=None)
+            window.scripts.clear()
+            api.get_skin()
+            join_worker("maestro-skin")
+            check("without capes the list is empty", _payload(window.pushed("skins.onCapes(")[0])["capes"] == [])
+            check("a cape that is off does not come back offline", not old.exists(), repr([p.name for p in old.parent.iterdir()]))
+            window.scripts.clear()
+            api._send_capes(TEST_ACCOUNT.uuid, api._folder_generation, api._skin_turn - 1, capes[:1])
+            api._send_capes("f" * 32, api._folder_generation, api._skin_turn, capes[:1])
+            check("an old answer, or one for another account, is dropped", not window.pushed("skins.onCapes("))
+        finally:
+            patch.undo()
+
+
 class _FakeMinecraft:
     """The skin service: remembers what each account wears and serves its own copy of a picture."""
 
@@ -2715,6 +2806,7 @@ def main() -> int:
         test_copy_logs()
         test_accounts()
         test_skins()
+        test_capes()
         test_saved_skins()
         test_join_and_packs()
         test_page_contract()

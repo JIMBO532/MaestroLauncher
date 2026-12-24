@@ -86,6 +86,63 @@ class Installing(ModsCase):
         self.assertEqual(self.names(), set())
 
 
+class Bundles(ModsCase):
+    def setUp(self) -> None:
+        super().setUp()
+        for name in ("sodium", "lithium"):
+            self.service.add(name, name.upper(), jar(name))
+        self.service.add("odd", "ODD", jar("odd"), game=["1.20.1"])
+        self.service.collection = ["LITHIUM", "ODD"]
+
+    def install(self, *chosen: str, variant: str = "", version: str = VERSION) -> dict:
+        self.api._push.reset_mock()
+        return self.api.bundle_install("fps", list(chosen), version, variant or self.variant)
+
+    def test_listed_then_installed(self) -> None:
+        self.assertTrue(self.api.bundle_contents("fps")["ok"])
+        listed, = self.pushed("onContents")
+        self.assertEqual([(mod["id"], mod["name"]) for mod in listed["mods"]], [("SODIUM", "Sodium"), ("LITHIUM", "Lithium"), ("ODD", "Odd")])
+        self.assertTrue(self.install("SODIUM", "ODD")["ok"])
+        done, = self.pushed("onComplete")
+        self.assertEqual(done, {"bundle": "fps", "ok": True, "installed": ["Sodium"], "needed": [], "enabled": [], "already": [],
+                                "skipped": [{"name": "Odd", "why": "No version for Minecraft 1.21.1 with Fabric yet."}]})
+        self.assertEqual((self.names(), self.api._busy), ({"sodium-1.0.0.jar"}, False))
+
+    def test_refused_before_anything_changes(self) -> None:
+        self.assertFalse(self.api.bundle_contents("other")["ok"])
+        for bad in ([], "SODIUM", [1]):
+            self.assertFalse(self.api.bundle_install("fps", bad, VERSION, self.variant)["ok"])
+        self.assertFalse(self.install("SODIUM", variant="nonsense")["ok"])
+        self.assertFalse(self.install("SODIUM", version="")["ok"])
+        plain = instances.create(self.game, "Plain", VERSION, "vanilla")
+        self.install("SODIUM", variant=plain.variant)
+        self.assertIn("can't use mods", self.pushed("onComplete")[0]["error"])
+        self.api._game = Mock()
+        self.api._game.is_running.return_value = True
+        self.api._running_instance = self.item.directory
+        self.install("SODIUM")
+        self.assertIn("Close Minecraft first", self.pushed("onComplete")[0]["error"])
+        self.assertEqual((self.names(), self.api._busy), (set(), False))
+
+    def test_a_failure_and_cancel_leave_nothing(self) -> None:
+        self.service.broken = {"lithium-1.0.0.jar"}
+        self.install("SODIUM", "LITHIUM")
+        self.assertFalse(self.pushed("onComplete")[0]["ok"])
+        self.assertEqual(self.names(), set())
+        self.service.broken = set()
+        real = self.api._push
+        self.api._push = Mock(side_effect=lambda channel, event, payload: event == "onProgress" and self.api.bundle_cancel())
+        self.api.bundle_install("fps", ["SODIUM", "LITHIUM"], VERSION, self.variant)
+        self.assertEqual(self.pushed("onComplete"), [{"bundle": "fps", "ok": False, "cancelled": True}])
+        self.assertEqual((self.names(), self.api._busy), (set(), False))
+        self.api._push = real
+
+    def test_modrinth_away(self) -> None:
+        with patch("core.bundles.contents", side_effect=app.ModError("Modrinth is away")):
+            self.api.bundle_contents("fps")
+        self.assertEqual(self.pushed("onContents"), [{"bundle": "fps", "error": "Modrinth is away"}])
+
+
 class MissingBeforePlay(ModsCase):
     def setUp(self) -> None:
         super().setUp()

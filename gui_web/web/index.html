@@ -122,6 +122,15 @@
         </div>
       </div>
 
+      <!-- Only for an account that owns a cape (capes.js). -->
+      <div class="skins-panel__capes" id="skin-capes" hidden>
+        <div class="skins-panel__capes-head">
+          <span id="skin-capes-title">Cape</span>
+          <button class="skins-panel__upload" id="skin-cape-use" type="button" hidden></button>
+        </div>
+        <div class="capes" id="skin-capes-list" role="group" aria-labelledby="skin-capes-title"></div>
+      </div>
+
       <div class="skins-panel__change">
         <div class="settings-panel__section-label">Change skin</div>
         <div class="skins-panel__row">
@@ -246,6 +255,7 @@
     </div>
 
     <div class="content-panel__results" id="content-results">
+      <div class="bundles" id="content-bundles"></div>
       <div class="content-panel__hint" id="content-hint">Search Modrinth for mods.</div>
       <button class="content-panel__more" id="content-more" type="button" hidden>Load more</button>
     </div>
@@ -604,7 +614,10 @@
 <script src="browse.js"></script>
 <script src="badmod.js"></script>
 <script src="extra.js"></script>
+<script src="bundles.js"></script>
 <script src="wardrobe.js"></script>
+<script src="capes.js"></script>
+<script src="worldimport.js"></script>
 <script src="worlds.js"></script>
 <script src="screenshots.js"></script>
 <script src="storage.js"></script>

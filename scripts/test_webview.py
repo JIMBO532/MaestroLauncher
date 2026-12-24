@@ -32,13 +32,22 @@ from gui_web import placement  # noqa: E402
 WEB = ROOT / "gui_web" / "web"
 
 
-def skin_url(red: int, side: int = 64) -> str:
-    """A skin in one colour, as the page gets it."""
+def png_url(row: bytes, height: int) -> str:
+    """A picture of the same row of pixels over and over, as the page gets it."""
     chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    rows = (b"\0" + bytes([red, 90, 40, 255]) * side) * side
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", len(row) // 4, height, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress((b"\0" + row) * height)) + chunk(b"IEND", b""))
     return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+def skin_url(red: int, side: int = 64) -> str:
+    """A skin in one colour."""
+    return png_url(bytes([red, 90, 40, 255]) * side, side)
+
+
+def cape_url(red: int) -> str:
+    """A cape in one colour, with a white lining."""
+    return png_url(bytes([red, 10, 20, 255]) * 11 + b"\xff" * 4 * 53, 32)
 
 
 PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -84,6 +93,9 @@ class Fixture:
         self._status_links = []
         self._saved, self._skin_uploads, self._skin_answer, self._skin_calls = [], [], "ok", []
         self._worn, self._backgrounds, self._hold = (skin_url(5), "classic"), [], None
+        self._capes, self._cape_calls = [], []
+        self._zip_calls, self._drop_area, self._fits, self._zip_answer = [], False, "same", "ok"
+        self._bundle_calls, self._bundle_answer = [], {}
         self._bounds = {"ok": True, "minMemoryMb": 1024, "defaultMemoryMb": 3072}
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
@@ -137,7 +149,27 @@ class Fixture:
 
     def get_skin(self) -> dict:
         image, variant = self._worn
-        return self._send("skins", "onProfile", {"username": "Alpha", "uuid": "alpha", "skin": image, "variant": variant})
+        cape = next((cape["image"] for cape in self._capes if cape["active"]), None)
+        self._send("skins", "onProfile", {"username": "Alpha", "uuid": "alpha", "skin": image, "cape": cape, "variant": variant})
+        return self._send("skins", "onCapes", {"uuid": "alpha", "capes": self._capes})
+
+    def set_cape(self, uuid: str, cape_id: str) -> dict:
+        self._cape_calls.append((uuid, cape_id))
+        if self._skin_answer == "refuse":
+            return {"ok": False, "error": "Something else is still running."}
+        if self._skin_answer == "crash":
+            raise RuntimeError("fixture")
+        self._send("job", "onBusy", True)
+        if self._hold:
+            self._hold.wait(10)
+        if self._skin_answer == "limit":
+            self._send("skins", "onCape", {"uuid": uuid, "ok": False, "error": "Minecraft says too many changes."})
+        else:
+            self._capes = [{**cape, "active": cape["id"] == cape_id} for cape in self._capes]
+            self._send("skins", "onCape", {"uuid": uuid, "ok": True, "cape": cape_id})
+            self.get_skin()
+        self._send("job", "onBusy", False)
+        return {"ok": True}
 
     def import_background_data(self, data_url: str) -> dict:
         self._backgrounds.append(data_url)
@@ -282,6 +314,65 @@ class Fixture:
         self._world_actions.append((action, root, folder, backup, copy))
         ok = action != "duplicate"
         return self._send("worlds", "onComplete", {"version": version, "variant": variant, "ok": ok, "message": "Done here", "error": "Full disk"})
+
+    def worlds_attach_dropzone(self) -> dict:
+        # Only looked for: WebView2 refuses files that are not on the disk, and a script can make no others.
+        self._drop_area = self._window.dom.get_element("#worlds-drop") is not None
+        return {"ok": self._drop_area}
+
+    def world_pick(self) -> dict:
+        self._zip_calls.append(("pick",))
+        self._send("worlds", "onLooking", {"name": "Sky.zip"})
+        if self._zip_answer == "bad":
+            return self._send("worlds", "onFound", {"ok": False, "error": "There are 2 worlds in it."})
+        return self._send("worlds", "onFound", {"ok": True, "id": 7, "name": "<b>Sky</b>", "version": "1.21.4", "size": 9 * 1048576, "file": "Sky.zip"})
+
+    def world_import_check(self, number: int, version: str, variant: str) -> dict:
+        self._zip_calls.append(("check", number, version, variant))
+        return {"ok": True, "fits": self._fits}
+
+    def world_import(self, number: int, version: str, variant: str) -> dict:
+        self._zip_calls.append(("import", number, version, variant))
+        if self._zip_answer == "refuse":
+            return {"ok": False, "error": "Something else is still running."}
+        self._send("job", "onBusy", True)
+        if self._hold:
+            self._hold.wait(10)
+        self._send("worlds", "onImported", {"version": version, "variant": variant, **{
+            "ok": {"ok": True, "message": "World imported."}, "full": {"ok": False, "error": "Full disk"},
+            "stop": {"ok": False, "cancelled": True}}[self._zip_answer]})
+        return self._send("job", "onBusy", False)
+
+    def world_import_cancel(self) -> dict:
+        self._zip_calls.append(("cancel",))
+        if self._hold:
+            self._zip_answer = "stop"
+            self._hold.set()
+        return {"ok": True}
+
+    def bundle_contents(self, bundle: str) -> dict:
+        self._bundle_calls.append(("list", bundle))
+        if bundle == "pretty":
+            return self._send("bundles", "onContents", {"bundle": bundle, "error": "Modrinth is away"})
+        return self._send("bundles", "onContents", {"bundle": bundle, "mods": [
+            {"id": f"M{number}", "name": f"<b>Mod</b> {number}", "about": "Does things. " * 12} for number in range(17)]})
+
+    def bundle_install(self, bundle: str, chosen: list, version: str, variant: str) -> dict:
+        self._bundle_calls.append(("install", bundle, len(chosen), "M1" in chosen, version, variant))
+        if self._bundle_answer.get("refuse"):
+            return {"ok": False, "error": "Something else is still running."}
+        self._send("job", "onBusy", True)
+        self._send("bundles", "onProgress", {"bundle": bundle, "percent": 41.6})
+        if self._hold:
+            self._hold.wait(10)
+        self._send("bundles", "onComplete", {"bundle": bundle, **self._bundle_answer})
+        return self._send("job", "onBusy", False)
+
+    def bundle_cancel(self) -> dict:
+        self._bundle_calls.append(("cancel",))
+        self._bundle_answer = {"ok": False, "cancelled": True}
+        self._hold.set()
+        return {"ok": True}
 
     def options_get(self) -> dict:
         return {"ok": True, "options": self._options}
@@ -783,7 +874,7 @@ def browse_scenario(api: Fixture, js, expect) -> None:
     js("esc(); press('content-toggle')")
     expect("categories come from the launcher", "el('content-category').options.length === 3 && el('content-category').options[2].text === 'Game mechanics'")
     js("el('content-search-input').value = 'lamp'; press('content-search-button')")
-    expect("a first page", f"{rows} === 20 && !el('content-more').hidden && !el('content-results').querySelector('i')")
+    expect("a first page", f"!el('content-bundles').offsetHeight && {rows} === 20 && !el('content-more').hidden && !el('content-results').querySelector('i')")
     js("el('content-search-input').value = 'typed since'; press('content-more')")
     expect("Load more adds the next page without repeats", f"{rows} === 39 && el('content-results').lastElementChild === el('content-more')")
     js("press('content-more')")
@@ -1241,6 +1332,157 @@ def wardrobe_scenario(api: Fixture, js, expect) -> None:
     expect("Escape closes the panel", "el('skins-panel').hidden")
 
 
+def until(label: str, condition, expect) -> None:
+    end = time.monotonic() + 5
+    while not condition() and time.monotonic() < end:
+        time.sleep(0.02)
+    if not condition():
+        raise AssertionError(label)
+    expect(label, "true")
+
+
+def capes_scenario(api: Fixture, js, expect) -> None:
+    """The capes of the account, seen on the back of the player before they are worn."""
+    cape = lambda name: f"[...document.querySelectorAll('.cape')].find(n => n.textContent === '{name}')"
+    back = "[...el('skin-back').getContext('2d').getImageData(80, 200, 1, 1).data].slice(0, 3).join()"
+    open_it = "esc(); press('account-toggle'); press('account-skin')"
+    js(open_it)
+    expect("without a cape there is no Cape row", "document.querySelectorAll('.wardrobe__tile').length && !el('skin-capes').offsetHeight")
+    js("esc()")
+    api._capes = [{"id": "c-1", "alias": "<b>Migrator</b>", "active": True, "image": cape_url(77)},
+                  {"id": "c-2", "alias": "Vanilla", "active": False, "image": cape_url(150)},
+                  {"id": "c-3", "alias": "Lost", "active": False, "image": None}]
+    js(open_it)
+    expect("only the capes of the account, and none", "[...document.querySelectorAll('.cape')].map(n => n.textContent).join() === 'No cape,<b>Migrator</b>,Vanilla,Lost'"
+           " && !el('skin-capes').querySelector('b') && el('skin-cape-use').hidden")
+    expect("the worn one is marked and on the back, outside out", f"{cape('<b>Migrator</b>')}.dataset.worn === 'true' && {back} === '77,10,20'")
+    js(f"{cape('Vanilla')}.click()")
+    expect("another one is looked at first", f"{back} === '150,10,20' && el('skin-cape-use').textContent === 'Wear' && {cape('Vanilla')}.getAttribute('aria-pressed') === 'true'"
+           f" && {cape('<b>Migrator</b>')}.dataset.worn === 'true'")
+    js(f"{cape('No cape')}.click()")
+    expect("so is no cape", f"{back} !== '150,10,20' && {back} !== '77,10,20' && el('skin-cape-use').textContent === 'Take off'")
+    js(f"{cape('<b>Migrator</b>')}.click()")
+    expect("back to the worn one", f"{back} === '77,10,20' && el('skin-cape-use').hidden")
+    if api._cape_calls:
+        raise AssertionError(f"Looking changed the cape: {api._cape_calls}")
+    api._hold = threading.Event()
+    js(f"{cape('Vanilla')}.click(); el('skin-cape-use').click(); el('skin-cape-use').click()")
+    expect("everything is locked while it changes", "[...el('skin-capes').querySelectorAll('button')].every(b => b.disabled)")
+    until("two clicks are one change, for the account shown", lambda: api._cape_calls == [("alpha", "c-2")], expect)
+    api._hold.set()
+    api._hold = None
+    expect("worn", f"{cape('Vanilla')}.dataset.worn === 'true' && {back} === '150,10,20' && el('skin-cape-use').hidden && !{cape('Lost')}.disabled")
+    for answer, words in (("limit", "too many changes"), ("refuse", "still running"), ("crash", "went wrong")):
+        api._skin_answer = answer
+        js(f"if ({cape('No cape')}.getAttribute('aria-pressed') === 'false') {cape('No cape')}.click(); el('skin-cape-use').click()")
+        expect(f"cape {answer}: said, and it can be tried again", f"el('skins-note').textContent.includes('{words}') && !el('skin-cape-use').disabled"
+               f" && !el('skin-cape-use').hidden && {cape('Vanilla')}.dataset.worn === 'true'")
+    api._skin_answer = "ok"
+    js("window.__maestro.skins.onCape({uuid: 'someone-else', ok: true, cape: 'c-1'}); window.__maestro.skins.onCapes({uuid: 'someone-else', capes: []})")
+    expect("another account's answer changes nothing", f"{cape('Vanilla')}.dataset.worn === 'true'")
+    js("el('skin-cape-use').click()")
+    expect("taken off", f"{cape('No cape')}.dataset.worn === 'true' && {back} !== '150,10,20' && el('skin-cape-use').hidden")
+    api._worn, worn = (None, "classic"), api._worn
+    js("esc();" + open_it)
+    expect("the capes are there again", cape("Vanilla"))
+    js(f"{cape('Vanilla')}.click()")
+    expect("a cape shows on the default skin too", f"{back} === '150,10,20' && el('skins-meta').textContent.includes('Default skin')")
+    api._worn = worn
+    skins_look(js, expect, "with capes")
+    js("esc()")
+
+
+def import_scenario(api: Fixture, js, expect) -> None:
+    """A world from a zip: dropped or chosen, looked at, then added to an instance."""
+    text = "el('instances-panel').innerText"
+    api._worlds = []
+    js("esc(); press('instances-toggle')")
+    expect("instances open again", "el('instance-tab-worlds')")
+    js("press('instance-tab-worlds')")
+    expect("the drop area is in the tab", f"{text}.includes('No worlds yet') && el('worlds-drop').offsetHeight && el('world-choose').offsetWidth")
+    js("window.taken = dropOn(document.querySelector('#worlds-drop .x-empty'), new File(['x'], 'Sky.zip'))")
+    until("Python found the drop area", lambda: api._drop_area, expect)
+    expect("the drop goes nowhere else", "window.taken && el('dropzone-hint').hidden && !el('worlds-drop').classList.contains('is-active') && el('content-panel').hidden")
+    api.world_pick()  # What Python does with a dropped file, see test_worldfiles.py.
+    expect("what is inside is shown as text", "el('world-found').innerText.includes('<b>Sky</b>') && el('world-found').innerText.includes('1.21.4 · 9.0 MB')"
+           " && !el('world-found').querySelector('b') && !el('world-choose').offsetWidth")
+    expect("the active instance is the first choice", "el('world-target').value === [Maestro.selection().version, Maestro.selection().variant].join('|')"
+           " && el('world-target').options.length > 1 && !el('world-import').disabled && el('world-warning').hidden")
+    api._fits = "newer"
+    js("el('world-target').selectedIndex = 1; el('world-target').dispatchEvent(new Event('change'))")
+    expect("a newer world is warned about", "el('world-warning').textContent.includes('newer Minecraft') && el('world-warning').offsetHeight && !el('world-import').disabled")
+    target = tuple(js("el('world-target').value").split("|"))
+    api._zip_answer = "full"
+    js("press('world-import')")
+    expect("a full disk is said, and it can be tried again", f"{text}.includes('Full disk') && !el('world-import').disabled && !el('world-found').hidden")
+    api._zip_answer, api._hold = "ok", threading.Event()
+    js("press('world-import'); press('world-import')")
+    expect("only Cancel works meanwhile", "el('world-import').disabled && el('world-target').disabled && !el('world-cancel').disabled")
+    js("press('world-cancel')")
+    expect("cancelled", f"{text}.includes('Import cancelled') && !el('world-import').disabled && !el('world-cancel').disabled")
+    api._zip_answer, api._hold = "ok", None
+    js("press('world-import')")
+    expect("imported", f"{text}.includes('World imported.') && el('world-found').hidden && el('world-choose').offsetWidth")
+    if [call for call in api._zip_calls if call[0] == "import"] != [("import", 7, *target)] * 3:
+        raise AssertionError(f"Wrong imports: {api._zip_calls} for {target}")
+    api._zip_answer = "bad"
+    js("press('world-choose')")
+    expect("a zip without one world says why", f"{text}.includes('There are 2 worlds') && el('world-found').hidden")
+    api._zip_answer = "ok"
+    js("press('world-choose')")
+    expect("another one can be chosen", "!el('world-found').hidden")
+    js("press('instance-tab-manage'); press('instance-tab-worlds')")
+    expect("it waits while another tab is open", "!el('world-found').hidden && el('world-found').offsetHeight")
+    js("press('world-cancel')")
+    expect("and can be put away", "el('world-found').hidden && document.activeElement.id === 'world-choose' && !el('instances-panel').hidden")
+    js("press('instance-tab-manage'); window.taken = dropOn(el('instances-panel'), new File(['x'], 'Sky.zip'))")
+    expect("other tabs take no world", "window.taken && el('dropzone-hint').hidden")
+    if api._backgrounds:
+        raise AssertionError("A dropped world became the background")
+    api._fits = "same"
+    js("esc()")
+
+
+def bundles_scenario(api: Fixture, js, expect) -> None:
+    """The starter bundles on top of Content."""
+    card = lambda name: f"document.querySelector('.bundle[data-bundle={name}]')"
+    js("esc(); press('content-toggle')")
+    expect("three closed bundles", "document.querySelectorAll('.bundle__head[aria-expanded=false]').length === 3 && !document.querySelector('.bundle__body').offsetHeight")
+    js(f"{card('fps')}.querySelector('.bundle__head').click()")
+    boxes = f"{card('fps')}.querySelectorAll('input')"
+    expect("every mod is listed and ticked", f"{boxes}.length === 17 && [...{boxes}].every(b => b.checked) && !{card('fps')}.querySelector('b')"
+           f" && {card('fps')}.innerText.includes('<b>Mod</b> 3') && btn('content-bundles', 'Install 17 mods')")
+    expect("the button stays in view", "(b => b.top >= rect('content-results').top && b.bottom <= rect('content-results').bottom + 1)(btn('content-bundles', 'Install 17').getBoundingClientRect())")
+    js(f"{boxes}[1].click()")
+    expect("one less", "btn('content-bundles', 'Install 16 mods')")
+    api._hold = threading.Event()
+    js("btn('content-bundles', 'Install 16').click()")
+    expect("progress, and only Cancel", f"btn('content-bundles', '42%')?.disabled && !btn('content-bundles', 'Cancel').disabled && [...{boxes}].every(b => b.disabled)")
+    js("btn('content-bundles', 'Cancel').click()")
+    expect("cancelled, nothing locked", f"{card('fps')}.innerText.includes('as they were') && btn('content-bundles', 'Install 16')?.disabled === false && ![...{boxes}].some(b => b.disabled)"
+           " && !btn('content-bundles', 'Cancel')")
+    api._hold = None
+    for answer, words in (({"refuse": True}, "still running"), ({"ok": False, "error": "No space"}, "No space")):
+        api._bundle_answer = answer
+        js("btn('content-bundles', 'Install 16').click()")
+        expect(f"a bundle that fails says so: {words}", f"{card('fps')}.innerText.includes('{words}') && btn('content-bundles', 'Install 16')?.disabled === false")
+    api._bundle_answer = {"ok": True, "installed": ["Sodium", "<i>Lithium</i>"], "needed": ["Fabric API"], "enabled": [], "already": ["Krypton"],
+                          "skipped": [{"name": "VulkanMod", "why": "It can't run beside Sodium."}]}
+    js("btn('content-bundles', 'Install 16').click()")
+    expect("what happened is said in full", f"['Added: Sodium, <i>Lithium</i>.', 'Fabric API', 'Already there: Krypton.', 'VulkanMod: It can\\'t run beside Sodium.']"
+           f".every(s => {card('fps')}.querySelector('.bundle__report').innerText.includes(s)) && !{card('fps')}.querySelector('i') && !el('content-panel').hidden")
+    install = ("install", "fps", 16, False, "1.21.1")
+    if [call[:5] for call in api._bundle_calls if call[0] == "install"] != [install] * 4:
+        raise AssertionError(f"Wrong bundle calls: {api._bundle_calls}")
+    js(f"{card('pretty')}.querySelector('.bundle__head').click()")
+    expect("one open at a time, and a failure is said", f"{card('pretty')}.innerText.includes('Modrinth is away') && !{card('fps')}.querySelector('.bundle__body').offsetHeight")
+    js("el('content-panel').querySelector('[data-type=shader]').click()")
+    expect("only among mods", "!el('content-bundles').offsetHeight")
+    js("el('content-panel').querySelector('[data-type=mod]').click()")
+    expect("there again", "el('content-bundles').offsetHeight")
+    js("esc()")
+
+
 def bug_button(js, expect, where: str) -> None:
     """Settings > Support is open: the button looks like its neighbours and its words are in view, in every theme."""
     js("""window.bugFaults = () => {
@@ -1546,6 +1788,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         js("press('account-skin')")
         expect("skin panel", "!el('skins-panel').hidden")
         wardrobe_scenario(api, js, expect)
+        capes_scenario(api, js, expect)
         js("""window.__maestro.preflight.onResult({checks:[{status:'block', title:'Incompatible mods',
                 detail:'Disable VulkanMod.', fix:'open_mods'}], blocked:true})""")
         expect("renderer conflict blocks launch", "el('preflight-launch').disabled && !el('preflight-mods').hidden")
@@ -1650,10 +1893,12 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
             raise AssertionError("Instance RAM fix lost the Join selection")
         js("esc()")
         friends_scenario(api, js, expect)
+        bundles_scenario(api, js, expect)
         browse_scenario(api, js, expect)
         needs_scenario(api, js, expect)
         undo_scenario(api, js, expect)
         worlds_scenario(api, js, expect)
+        import_scenario(api, js, expect)
         storage_scenario(api, js, expect)
         screenshots_scenario(api, js, expect)
         shortcut_scenario(api, js, expect)

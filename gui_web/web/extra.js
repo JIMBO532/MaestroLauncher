@@ -327,8 +327,8 @@
   });
 
   // While one of our panels is open, a file dropped anywhere but our own
-  // drop area must not become the background image (app.js only knows
-  // about its own panels). Our drop area is left alone: pywebview's handler
+  // drop areas must not become the background image (app.js only knows
+  // about its own panels). Our drop areas are left alone: pywebview's handler
   // there takes the drop and stops it.
   ["dragenter", "dragover", "drop"].forEach(function (type) {
     window.addEventListener(
@@ -337,6 +337,7 @@
         if (!anyOpen()) return;
         var zone = document.getElementById("xpack-dropzone");
         if (zone && zone.contains(event.target) && !panels.mods.panel.hidden) return;
+        if (event.target.closest && event.target.closest("#worlds-drop")) return; // worlds.js keeps it there.
         event.preventDefault();
         event.stopPropagation();
       },

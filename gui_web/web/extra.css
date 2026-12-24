@@ -576,6 +576,45 @@
 .s-bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
 .s-bar > span { display: block; height: 100%; background: var(--blue-lift); }
 
+/* Starter bundles, above the search results of Content. */
+.bundles { flex: none; display: grid; gap: 6px; padding: 2px 4px 0; }
+.bundles [hidden], .bundles[hidden] { display: none; }
+.bundles .x-label { margin: 0 4px; }
+.bundle { min-width: 0; border-radius: 10px; background: rgba(255, 255, 255, 0.045); }
+.bundle__head {
+  position: relative; width: 100%; display: grid; gap: 2px; padding: 10px 34px 10px 12px;
+  background: none; border: 0; border-radius: 10px; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+}
+.bundle__head:hover { background: rgba(255, 255, 255, 0.05); }
+.bundle__head::after {
+  content: ""; position: absolute; top: 50%; right: 15px; width: 7px; height: 7px; margin-top: -6px;
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.bundle__head[aria-expanded="true"]::after { margin-top: -2px; transform: rotate(225deg); }
+.bundle__title { font-size: 13px; font-weight: 600; }
+.bundle__about, .bundle__mod-about { color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+.bundle__body { display: grid; gap: 6px; padding: 0 8px; }
+.bundle__body .x-note { margin: 0 0 8px; }
+.bundle__mods { display: grid; gap: 2px; }
+.bundle__mods .x-item { padding: 6px; }
+.bundle__mod { font-size: 12.5px; }
+.bundle__mod-about { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Stays in reach under a long list. */
+.bundle__actions {
+  position: sticky; bottom: -2px; z-index: 1; display: flex; justify-content: flex-end; gap: 6px; padding: 8px 0;
+  background: #161616; border-radius: 0 0 10px 10px;
+}
+.bundle__report { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.05); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.bundle__report ul { margin: 0; padding-left: 18px; color: var(--muted); }
+
+/* The whole Worlds tab takes a dropped world. */
+#worlds-drop { flex: 1 0 auto; display: grid; align-content: start; gap: 10px; border-radius: 10px; }
+#worlds-drop.is-active { outline: 1.5px dashed rgba(255, 255, 255, 0.5); outline-offset: 3px; }
+#world-warning { margin: 0; }
+.w-list { display: grid; gap: 10px; }
+.w-strip { flex-flow: row wrap; justify-content: space-between; padding: 9px 12px; }
+.w-strip[hidden] { display: none; }
+.w-end { justify-content: flex-end; }
 .i-world, .i-ask { flex-wrap: wrap; row-gap: 7px; }
 .i-world .x-item__main, .i-ask .x-item__main { flex-basis: 100%; }
 .i-buttons { display: flex; flex-wrap: wrap; gap: 6px; }

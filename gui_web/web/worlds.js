@@ -5,6 +5,9 @@
   var ui = window.MaestroPanels;
   var m = window.Maestro;
   var h = ui.h;
+  var importer = window.MaestroWorldImport;
+  var list = importer.list; // Everything but the import above it.
+  var size = importer.size;
   var target = null; // {body, selection, message, fail} while the tab is open
   var data = null;
   var asking = null; // the one row that asks "are you sure", as a key
@@ -13,9 +16,6 @@
     return h("button", { type: "button", class: "x-button x-button--small " + (extra || ""), text: label, onclick: action });
   }
   function hint(text) { return h("div", { class: "x-hint", text: text }); }
-  function size(bytes) {
-    return bytes >= 1073741824 ? t("{number} GB", {number: (bytes / 1073741824).toFixed(1)}) : t("{number} MB", {number: Math.max(bytes / 1048576, 0.1).toFixed(1)});
-  }
   function when(seconds) {
     return new Date(seconds * 1000).toLocaleString(window.MaestroText.locale, {
       month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"
@@ -25,7 +25,8 @@
   function open(place) {
     target = place;
     data = asking = null;
-    target.body.appendChild(hint(t("Looking for worlds…")));
+    importer.open(place);
+    list.appendChild(hint(t("Looking for worlds…")));
     load();
   }
 
@@ -51,7 +52,7 @@
   }
 
   function lock(locked) {
-    Array.prototype.forEach.call(target.body.querySelectorAll("button"), function (node) { node.disabled = locked; });
+    Array.prototype.forEach.call(list.querySelectorAll("button"), function (node) { node.disabled = locked; });
   }
 
   // A row that turns into a question. Never a second click in the same place.
@@ -114,24 +115,24 @@
   function render(focus) {
     var body = target.body;
     var scrolled = body.scrollTop;
-    body.replaceChildren();
+    list.replaceChildren();
     if (!data.worlds.length) {
-      body.append(h("div", { class: "x-empty", text: t("No worlds yet. Make one in the game, or restore a backup below.") }));
+      list.append(h("div", { class: "x-empty", text: t("No worlds yet. Make one in the game, import one, or restore a backup.") }));
     }
-    data.worlds.forEach(function (world) { body.append(worldRow(world)); });
+    data.worlds.forEach(function (world) { list.append(worldRow(world)); });
     if (data.backups.length) {
-      body.append(h("div", { class: "x-label i-block", text: t("Backups") }));
+      list.append(h("div", { class: "x-label i-block", text: t("Backups") }));
       data.backups.slice(0, 60).forEach(function (backup) {
-        backup.worlds.forEach(function (world) { body.append(backupRow(backup, world)); });
+        backup.worlds.forEach(function (world) { list.append(backupRow(backup, world)); });
       });
-      if (data.backups.length > 60) body.append(hint(t("Older backups are in the maestro-backups folder.")));
+      if (data.backups.length > 60) list.append(hint(t("Older backups are in the maestro-backups folder.")));
     }
     body.scrollTop = scrolled;
     if (data.running) {
-      Array.prototype.forEach.call(body.querySelectorAll("button"), function (node) { node.disabled = true; });
+      Array.prototype.forEach.call(list.querySelectorAll("button"), function (node) { node.disabled = true; });
       target.message(t("Close Minecraft to change these worlds."), "warn");
     }
-    var next = focus && (body.querySelector(".i-ask button") || body.querySelector('[data-key="' + CSS.escape(focus) + '"] button:last-child'));
+    var next = focus && (list.querySelector(".i-ask button") || list.querySelector('[data-key="' + CSS.escape(focus) + '"] button:last-child'));
     if (next) next.focus();
   }
 
@@ -145,7 +146,7 @@
     onList: function (payload) {
       if (!current(payload)) return;
       if (payload.error) {
-        target.body.replaceChildren();
+        list.replaceChildren();
         return target.fail(payload.error);
       }
       data = payload;
@@ -159,6 +160,11 @@
         target.fail(result.error);
       }
       load();
+    },
+    onLooking: importer.onLooking,
+    onFound: importer.onFound,
+    onImported: function (result) {
+      if (importer.onImported(result) && target && target.body.isConnected && target.isOpen()) load();
     }
   };
   window.MaestroWorlds = { open: open };

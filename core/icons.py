@@ -69,6 +69,18 @@ def save(source: Source, picture: Path) -> None:
         raise InstanceError(f"Could not save the picture. {disk.explain(exc)}") from exc
 
 
+def preview(picture: Path) -> Optional[bytes]:
+    """What ``save`` would make of a picture, or None when it can't be used."""
+    try:
+        with open(picture, "rb") as file:
+            image = _square(file.read(MAX_BYTES + 1))
+    except (InstanceError, OSError):
+        return None
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
 def clear(source: Source) -> None:
     try:
         for name in (NAME, SHORTCUT_NAME):

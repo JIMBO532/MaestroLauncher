@@ -100,6 +100,7 @@ from gui_web.api_options import OptionsApi
 from gui_web.api_screenshots import ScreenshotsApi
 from gui_web.api_skins import SkinsApi
 from gui_web.api_storage import StorageApi
+from gui_web.api_transfer import TransferApi
 from gui_web.api_worlds import WorldsApi
 
 
@@ -787,7 +788,7 @@ def _ordered_versions(directory: Path, snapshots: bool = False) -> tuple[list[di
     return versions, warning
 
 
-class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, ScreenshotsApi, SkinsApi, OptionsApi, FriendsApi):
+class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, StorageApi, ScreenshotsApi, SkinsApi, OptionsApi, FriendsApi):
     """Exposed to the page as ``window.pywebview.api``.
 
     Every method returns a plain dict instead of raising, so a cancelled

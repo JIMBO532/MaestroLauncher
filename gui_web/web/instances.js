@@ -89,6 +89,7 @@
     title.title = title.textContent;
     if (view === "pack") renderPackUpdate();
     else if (view === "delete") renderDelete();
+    else if (window.MaestroTransfer.pages[view]) renderElsewhere(window.MaestroTransfer.pages[view]);
     else if (editing) renderForm();
     else if (view === "worlds") renderElsewhere(window.MaestroWorlds);
     else if (view === "screenshots") renderElsewhere(window.MaestroScreenshots);
@@ -156,6 +157,8 @@
       row([button("instance-duplicate", t("Duplicate"), function () { edit("duplicate"); }), rename,
            button("instance-export", t("Export"), function () { edit("export"); }),
           snapshot.loader === "vanilla" ? "" : button("instance-mod-list", t("Copy mod list"), copyModList),
+           button("instance-settings", t("Copy settings…"), function () { edit("settings"); }),
+           snapshot.loader === "vanilla" ? "" : button("instance-upgrade", t("Newer Minecraft…"), function () { edit("upgrade"); }),
            button("instance-open", t("Open folder"), function () { openFolder("instance"); }),
            button("instance-delete", t("Delete…"), function () { edit("delete"); })]),
       h("div", { class: "i-block" }, [
@@ -214,6 +217,8 @@
     var name = view;
     owner.open({
       body: body, selection: snapshot, message: message, fail: fail,
+      leave: function () { show("manage"); },
+      finish: function (text) { view = "manage"; load(text); },
       isOpen: function () { return !panel.hidden && view === name && snapshot === shown; }
     });
   }
@@ -243,17 +248,20 @@
       askLoaders(version.value, loader, loaderNote);
       version.addEventListener("change", function () { askLoaders(version.value, loader, loaderNote); });
     }
+    var picker = create ? window.MaestroTransfer.settingsPicker(function () { return { version: version.value }; }, function () {}) : null;
+    if (create) version.addEventListener("change", picker.refresh);
     var confirm = button("instance-save", {create: t("Create"), duplicate: t("Duplicate"),
                          rename: t("Save name"), export: t("Export locally")}[action], null, true);
     confirm.type = "submit";
     var form = h("form", { class: "i-form", onsubmit: function (event) {
       event.preventDefault();
-      submit(action, input.value, create ? version.value : snapshot.version, loader.value);
+      submit(action, input.value, create ? version.value : snapshot.version, loader.value, picker && picker.value());
     } }, [
       h("div", { class: "i-heading", text: label }),
       exporting ? null : field(t("Name"), input),
       create ? row([field("Minecraft", version), field(t("Mod loader"), loader)]) : null,
       create ? loaderNote : null,
+      create ? picker.node : null,
       hint({
         create: t("Starts empty, with separate worlds and packs. Play installs Minecraft and the mod loader. Mods only work with the loader they were made for."),
         rename: t("Your files, launch settings and saved server links stay in place."),
@@ -263,6 +271,10 @@
       row([button("instance-cancel", t("Cancel"), function () { show("manage"); }), confirm])
     ]);
     body.append(form);
+    if (create) body.append(h("div", { class: "i-block" }, [
+      hint(t("Do you have instances in Prism Launcher, MultiMC or CurseForge?")),
+      row([button("instance-import", t("Import from another launcher…"), function () { edit("launchers"); })])
+    ]));
     if (!exporting) { input.focus(); input.select(); }
   }
 
@@ -371,7 +383,7 @@
     document.getElementById("instance-pack-file").disabled = false;
   }
 
-  async function submit(action, name, version, loader) {
+  async function submit(action, name, version, loader, settings) {
     if (!snapshot || pending) return;
     if (m.isBusy()) return fail(t("Wait for the current job to finish first."));
     var bridge = ui.api();
@@ -382,7 +394,7 @@
     message(action === "backup" ? t("Checking world files…") : t("Working…"));
     try {
       var response = await bridge.instance_action(action, version || snapshot.version,
-                                                 snapshot.variant, name || "", loader || "");
+                                                 snapshot.variant, name || "", loader || "", settings || null);
       // A synchronous fixture or a short rename can complete before the promise resolves.
       if (pending !== job || (response && response.ok)) return;
       pending = null;

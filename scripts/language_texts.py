@@ -164,7 +164,7 @@ _COMPOSED = {
     "Running installer", "Running processor {name}", "Download {name}", "Installation complete",
 }
 # A verb and a name, which is too little for _sentences to take it for a text.
-_DOING = re.compile(r"(?:Added|Checked|Checking|Downloading|Importing|Installed|Installing|Playing|Removed|Repairing|Starting|Updating) \{")
+_DOING = re.compile(r"(?:Added|Checked|Checking|Copying|Downloading|Importing|Installed|Installing|Playing|Removed|Repairing|Starting|Updating) \{")
 
 
 def _pieces(node: ast.AST) -> list[list] | None:

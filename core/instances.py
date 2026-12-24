@@ -13,7 +13,7 @@ import re
 import shutil
 import stat
 import tempfile
-from typing import Optional
+from typing import Callable, Optional
 import uuid
 import zipfile
 
@@ -158,6 +158,16 @@ def _unique(game: Path, name: str, current: Optional[str] = None) -> str:
     return name
 
 
+def free_name(game: Path, wanted: str) -> str:
+    """``wanted`` as a name an instance can have, with a number if there is one already."""
+    base = " ".join("".join(c if c.isprintable() else " " for c in wanted).split())[:48].strip() or "Instance"
+    taken = {item.name.casefold() for item in list_instances(game)}
+    name, number = base, 2
+    while name.casefold() in taken:
+        name, number = f"{base[:48 - len(str(number)) - 1].rstrip()} {number}", number + 1
+    return name
+
+
 def rename(game: Path, variant: str, name: str) -> Instance:
     item = replace(get(game, variant), name=_unique(game, name, variant))
     try:
@@ -221,14 +231,18 @@ class Source:
 
 def create(
     game: Path, name: str, version: str, loader: str, source: Optional[Source] = None,
+    *, pinned: Optional[str] = None, fill: Optional[Callable[[Path], object]] = None,
 ) -> Instance:
-    """Create fresh or copy portable content. Never move or overwrite an instance."""
+    """Create fresh or copy portable content. Never move or overwrite an instance.
+
+    ``fill`` puts files into the new folder before anyone can see it. If it raises, there is no instance.
+    """
     if source is not None:
         if source.game != game:
             raise InstanceError("Pick a source in the current game folder.")
         version, loader = source.version, source.loader
     name, version = _unique(game, name), checked_version(version)
-    pinned = source.pinned if source else None
+    pinned = source.pinned if source else pinned
     _validate_loader(loader, pinned)
     ident = uuid.uuid4().hex
     root = checked_path(game, game / installer.INSTANCES_DIRNAME)
@@ -244,6 +258,8 @@ def create(
                     dest = mrpack.safe_destination(staging, relative)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(file, dest)
+            if fill:
+                fill(staging)
             replace(item, directory=staging)._save()
             disk.rename(staging, final)
     except (OSError, mrpack.PackError) as exc:

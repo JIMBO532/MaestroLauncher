@@ -10,7 +10,7 @@ from typing import Optional
 
 import webview
 
-from core import backups, badmod, gameoptions, icons, installer, instances, launch, loaders, modmanager, modshare, mrpack, net, packupdate, preflight, profiles, removal, servers, shortcut
+from core import backups, badmod, gameoptions, icons, installer, instances, launch, loaders, modmanager, modshare, mrpack, net, packupdate, preflight, profiles, removal, servers, settingscopy, shortcut
 from core.instances import InstanceError, Source
 from core.launch import LaunchError
 from gui_web import dialogs
@@ -86,7 +86,7 @@ class InstanceApi:
             return {
                 "ok": True, "name": source.name, "version": version, "variant": variant,
                 "named": instances.is_named(variant), "shared": source.shared, "loader": source.loader,
-                "settings": settings, "packs": packs, "recent": recent,
+                "settings": settings, "packs": packs, "recent": recent, "settingsUndo": settingscopy.can_undo(source),
                 "modpack": {"version": pack.pack_version, "online": bool(pack.project_id)} if pack else None,
                 "running": self._shared_data_running(directory) if source.shared else self._instance_running(source.folder),
             }
@@ -114,19 +114,22 @@ class InstanceApi:
         })
 
     def instance_action(
-        self, action: str, version: str, variant: str, name: str = "", loader: str = "",
+        self, action: str, version: str, variant: str, name: str = "", loader: str = "", settings: Optional[dict] = None,
     ) -> dict:
-        """Jobs may copy a large library. Notify the panel even on failure."""
+        """Jobs may copy a large library. Notify the panel even on failure.
+
+        ``settings`` is for "create": {version, variant, items} of the instance to copy settings from.
+        """
         if action not in ("create", "duplicate", "rename", "export", "backup", "delete"):
             return {"ok": False, "error": "Choose an instance action and try again."}
         if not self._claim():
             return {"ok": False, "error": BUSY_MESSAGE}
         return self._start_job(
-            "maestro-instance", self._instance_worker, self._directory, action, version, variant, name, loader,
+            "maestro-instance", self._instance_worker, self._directory, action, version, variant, name, loader, settings,
         )
 
     def _instance_worker(
-        self, directory: Path, action: str, version: str, variant: str, name: str, loader: str,
+        self, directory: Path, action: str, version: str, variant: str, name: str, loader: str, settings: Optional[dict],
     ) -> None:
         try:
             self._status({
@@ -134,7 +137,7 @@ class InstanceApi:
                 "rename": "Saving the instance name…", "export": "Exporting mods and packs…",
                 "backup": "Looking for worlds…", "delete": "Moving to the Recycle Bin…",
             }[action])
-            result = self._run_instance_action(directory, action, version, variant, name, loader)
+            result = self._run_instance_action(directory, action, version, variant, name, loader, settings)
         except (InstanceError, LaunchError) as exc:
             result = {"ok": False, "error": str(exc)}
         except Exception:
@@ -147,10 +150,14 @@ class InstanceApi:
             self._failed(result["error"])
 
     def _run_instance_action(
-        self, directory: Path, action: str, version: str, variant: str, name: str, loader: str,
+        self, directory: Path, action: str, version: str, variant: str, name: str, loader: str, settings: Optional[dict],
     ) -> dict:
         if action == "create":
-            item = instances.create(directory, name, version, loader)
+            fill = None
+            if settings:
+                other, items = self._settings_source(directory, settings), settings.get("items")
+                fill = lambda folder: settingscopy.gather(other, items, folder)  # noqa: E731
+            item = instances.create(directory, name, version, loader, fill=fill)
             return {"ok": True, "entry": item.entry(), "message": f"{item.name} is ready to select."}
         source = self._instance_source(directory, version, variant, pin=action in ("duplicate", "export"))
         if self._instance_running(source.folder) or (source.shared and self._shared_data_running(directory)):

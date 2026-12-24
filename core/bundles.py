@@ -99,6 +99,7 @@ class _Batch:
     ) -> None:
         self.folder = checked_path(root, modmanager.mods_directory(root))
         self.stage, self.version, self.loader = stage, version, loader
+        self.limit = dependencies.MAX_MODS
         self.on_progress, self.cancel_event = on_progress, cancel_event
         self.downloads: dict[ModFile, Jar] = {}
         self.enabled: list[Jar] = []
@@ -177,7 +178,7 @@ class _Batch:
             for one, needed in ((jar, other), (other, jar)):
                 if dependencies._wrong_version(one, needed):
                     raise _Skip(f"{one.name} needs another version of {needed.name}.")
-        if len(self.accepted) >= dependencies.MAX_MODS:
+        if len(self.accepted) >= self.limit:
             raise ModError("This mod asks for too many other mods, so it was not installed.")
         self.accepted[jar.path] = _Ready(jar, project, file)
         return file
@@ -245,14 +246,15 @@ class _Batch:
         if not any(need.mod_id in item.jar.provides for item in self.accepted.values()):
             raise _Skip(f"Requires {need.mod_id}, which has no compatible version yet.")
 
-    def choose(self, mod: BundleMod) -> None:
+    def choose(self, mod: BundleMod, file: Optional[ModFile] = None) -> None:
+        """Take a mod in, with all it needs, or note why not. ``file`` is the build, when it is known already."""
         if self.present(mod.project_id, ""):
             if not any(item.project == mod.project_id for item in self.accepted.values()):
                 self.already.append(mod.title)
             return
         before = self.accepted.copy()
         try:
-            file = self.off.get(mod.project_id)
+            file = self.off.get(mod.project_id) or file
             if not file:
                 try:
                     file = mods.resolve_version(mod.project_id, self.version, loader=self.loader,

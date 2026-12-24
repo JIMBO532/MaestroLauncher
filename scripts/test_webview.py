@@ -96,6 +96,7 @@ class Fixture:
         self._capes, self._cape_calls = [], []
         self._zip_calls, self._drop_area, self._fits, self._zip_answer = [], False, "same", "ok"
         self._bundle_calls, self._bundle_answer = [], {}
+        self._transfers, self._settings_undo, self._fits_settings, self._hold_check = [], False, "older", False
         self._bounds = {"ok": True, "minMemoryMb": 1024, "defaultMemoryMb": 3072}
 
     def _send(self, channel: str, event: str, payload: dict) -> dict:
@@ -254,6 +255,7 @@ class Fixture:
             "ok": True, "name": item["name"] if item else "Optimized", "version": version,
             "variant": variant, "loader": item["loader"] if item else "fabric",
             "shared": not item and not variant.startswith("pack:"), "named": bool(item),
+            "settingsUndo": self._settings_undo,
             "modpack": {"version": "1", "online": True} if variant.startswith("pack:") else None,
             "settings": {"memoryMb": self._preferences.get(variant, 0), "seconds": 0, "lastPlayed": 0,
                          "java": None, "window": self._window_size, "javaOptions": self._java_options},
@@ -292,7 +294,8 @@ class Fixture:
             "version": version, "loaders": kinds if version == "1.21.1" else kinds[:1],
             "error": "" if version == "1.21.1" else "Couldn't ask <b>which</b>"})
 
-    def instance_action(self, action: str, version: str, variant: str, name: str, loader: str) -> dict:
+    def instance_action(self, action: str, version: str, variant: str, name: str, loader: str, settings: dict | None = None) -> dict:
+        self._transfers.append((action, settings))
         result = {"ok": True, "action": action, "directory": "fixture", "message": "Fixture saved"}
         if action in ("create", "rename"):
             item = {"version": version, "variant": "instance:" + "a" * 32,
@@ -303,6 +306,56 @@ class Fixture:
             self._instances = []
             result["deleted"] = True
         return self._send("instances", "onComplete", result)
+
+    def settings_look(self, version: str, variant: str, target_version: str, target_variant: str = "") -> dict:
+        self._transfers.append(("look", version, target_version, target_variant))
+        return {"ok": True, "items": ["options", "config"], "fits": self._fits_settings}
+
+    def settings_copy(self, version: str, variant: str, chosen: dict) -> dict:
+        self._transfers.append(("copy", chosen["items"]))
+        self._settings_undo = True
+        return {"ok": True, "message": "Copied the settings from Fixture."}
+
+    def settings_undo(self, version: str, variant: str) -> dict:
+        self._settings_undo = False
+        return {"ok": True, "message": "Your earlier settings are back."}
+
+    def upgrade_check(self, version: str, variant: str, target: str) -> dict:
+        mods = [("<b>Lamp</b>", "ready", "2"), ("Sodium", "ready", "0.6"), ("Torch", "beta", "2-beta"), ("Rope", "missing", ""), ("Own", "unknown", "")]
+        self._send("upgrade", "onChecked", {"ok": True, "id": 5, "target": target, "mods": [
+            {"name": name, "status": status, "enabled": name != "Torch", "now": "1", "then": then} for name, status, then in mods]})
+        return {"ok": True, "id": 5}
+
+    def upgrade_make(self, number: int, name: str, betas: bool, settings: bool, worlds: bool) -> dict:
+        self._transfers.append(("make", number, name, betas, settings, worlds))
+        if self._hold:
+            self._hold.wait(20)
+            return self._send("upgrade", "onComplete", {"ok": False, "cancelled": True})
+        return self._send("upgrade", "onComplete", {
+            "ok": True, "name": name, "installed": 2, "needed": ["Fabric API"], "worlds": 1, "skipped": [{"name": "Rope", "why": "It needs <i>Gone</i>."}],
+            "entry": {"version": "1.21.1", "variant": "optimized"}})
+
+    def transfer_cancel(self) -> dict:
+        if self._hold:
+            self._hold.set()
+        return {"ok": True}
+
+    def launchers_find(self) -> dict:
+        self._send("launchers", "onLooking", {})
+        return self._send("launchers", "onFound", {"ok": True, "id": 1, "chosen": False, "instances": []})
+
+    def launchers_pick(self) -> dict:
+        self._send("launchers", "onLooking", {})
+        base = {"launcher": "Prism Launcher", "version": "1.21.1", "loader": "fabric", "loaderVersion": "0.16.9", "memoryMb": 6144, "mods": 42,
+                "worlds": 1, "size": 9 * 1048576, "leftOut": [], "altered": False, "problem": "", "icon": None}
+        return self._send("launchers", "onFound", {"ok": True, "id": 2, "chosen": True, "instances": [
+            {**base, "name": "<b>Castle</b>", "icon": PIXEL}, {**base, "name": "Linked", "leftOut": ["saves"], "altered": True, "memoryMb": 0},
+            {**base, "name": "Broken", "problem": "Its files could not be read."}]})
+
+    def launchers_import(self, number: int, chosen: list) -> dict:
+        self._transfers.append(("import", number, chosen))
+        entry = {"variant": "instance:" + "c" * 32, "version": "1.21.1", "name": "Castle", "label": "Castle", "loader": "fabric"}
+        return self._send("launchers", "onComplete", {"ok": True, "cancelled": False, "imported": [entry], "failed": [{"name": "Linked", "why": "Full disk"}]})
 
     def worlds_list(self, version: str, variant: str) -> dict:
         self._listed = (version, variant)
@@ -1445,6 +1498,88 @@ def import_scenario(api: Fixture, js, expect) -> None:
     js("esc()")
 
 
+def transfer_scenario(api: Fixture, js, expect) -> None:
+    """Settings from another instance, a copy for a newer Minecraft, and other launchers."""
+    text = "el('instances-panel').innerText"
+    choose = lambda name, value: js(f"el('{name}').value = '{value}'; el('{name}').dispatchEvent(new Event('change'))")
+    ticked = "['options', 'servers', 'config'].map(k => Number(el('settings-' + k).checked)).join('')"
+
+    def calls(kind: str) -> list[tuple]:
+        return [call for call in api._transfers if call[0] == kind]
+
+    js("esc(); Maestro.selectInstance({variant: 'instance:' + 'a'.repeat(32), version: '1.21.1'}); press('instances-toggle')")
+    expect("the buttons are there", "el('instance-settings')?.offsetWidth && el('instance-upgrade')?.offsetWidth")
+
+    js("press('instance-settings')")
+    expect("nothing chosen, nothing to copy", "el('settings-copy').disabled && !el('settings-options').offsetWidth && !el('settings-undo').offsetWidth"
+           " && ![...el('settings-from').options].some(o => o.textContent.includes('Sandbox'))")
+    api._fits_settings = "newer"
+    choose("settings-from", "0")
+    expect("mod settings are left to the player", f"{ticked} === '100' && el('settings-servers').disabled && !el('settings-copy').disabled")
+    expect("a newer source is warned about", "el('settings-warning').offsetHeight && el('settings-warning').textContent.includes('newer Minecraft')")
+    js("el('settings-options').click()")
+    expect("nothing ticked, nothing to copy", "el('settings-copy').disabled")
+    js("el('settings-options').click(); el('settings-config').click(); press('settings-copy')")
+    expect("copied", f"{text}.includes('Copied the settings') && el('instance-settings')")
+    if calls("copy") != [("copy", ["options", "config"])]:
+        raise AssertionError(f"Wrong copies: {calls('copy')}")
+    js("press('instance-settings')")
+    expect("it can be undone", "el('settings-undo')?.offsetWidth")
+    js("press('settings-undo')")
+    expect("undone", f"{text}.includes('earlier settings are back') && el('instance-settings')")
+
+    js("press('instance-new')")
+    api._fits_settings = "older"
+    choose("settings-from", "0")
+    expect("a new instance can take settings", f"{ticked} === '100' && el('settings-warning').hidden")
+    js("el('instance-version').dispatchEvent(new Event('change'))")
+    expect("another version is looked at again", f"{ticked} === '100' && !el('settings-options').disabled")
+    js("el('instance-name').value = 'Sandbox'; press('instance-save')")
+    expect("created", "el('instance-settings')")
+    sent = calls("create")[-1][1]
+    if not sent or sent["items"] != ["options"] or calls("look")[-2:] != [("look", "1.21.1", "1.21.1", "")] * 2:
+        raise AssertionError(f"Wrong settings for a new instance: {sent} {calls('look')}")
+
+    js("esc(); Maestro.selectInstance({variant: 'pack:pack-example', version: '1.20.1'}); press('instances-toggle')")
+    expect("an older instance", "Maestro.selection().version === '1.20.1' && el('instance-upgrade')")
+    js("press('instance-upgrade')")
+    expect("only newer releases", "[...el('upgrade-target').options].map(o => o.value).join() === '1.21.1'")
+    js("press('upgrade-check')")
+    expect("each mod has its answer", "[...document.querySelectorAll('.t-state')].map(s => s.textContent).join() === 'Ready,Ready,Beta only,Not yet,Unknown'"
+           " && el('upgrade-summary').textContent.startsWith('2 of 5') && !el('upgrade-results').querySelector('b')")
+    expect("what Ready means is said", f"{text}.includes('We have not tested it')")
+    expect("worlds and betas are off", "!el('upgrade-worlds').checked && !el('upgrade-betas').checked && el('upgrade-settings').checked && !el('upgrade-cancel').offsetWidth")
+    api._hold = threading.Event()
+    js("press('upgrade-make')")
+    expect("only Cancel works meanwhile", "el('upgrade-make').disabled && el('upgrade-name').disabled && el('upgrade-cancel').offsetWidth && !el('upgrade-cancel').disabled")
+    js("press('upgrade-cancel')")
+    expect("cancelled", f"{text}.includes('Nothing was added') && !el('upgrade-make').disabled && !el('upgrade-name').disabled && !el('upgrade-cancel').offsetWidth")
+    api._hold = None
+    js("el('upgrade-worlds').click(); el('upgrade-name').value = 'Next'; press('upgrade-make')")
+    expect("what came along is said", "(s => s.includes('2 mods came along') && s.includes('Fabric API') && s.includes('1 world was copied') && s.includes('Rope: It needs <i>Gone</i>.'))"
+           "(el('transfer-report').innerText) && !el('transfer-report').querySelector('i') && el('upgrade-select').offsetWidth")
+    if calls("make")[-1] != ("make", 5, "Next", False, True, True):
+        raise AssertionError(f"Wrong copy: {calls('make')}")
+
+    js("esc(); press('instances-toggle')")
+    expect("back to the instance", "el('instance-new')")
+    js("press('instance-new'); press('instance-import')")
+    expect("nothing found says what to do", f"{text}.includes('None of these launchers was found') && el('launchers-pick').offsetWidth")
+    js("press('launchers-pick')")
+    boxes = "[...document.querySelectorAll('#launchers-results input')]"
+    expect("a preview", f"{text}.includes('Fabric 0.16.9 · 1.21.1 · 6.0 GB RAM · 42 mods · 1 world · 9.0 MB') && {boxes}.map(b => Number(b.disabled)).join('') === '001'"
+           f" && !el('launchers-results').querySelector('b') && {text}.includes('Its files could not be read') && {text}.includes('come along: saves')")
+    expect("nothing is ticked for the player", f"!{boxes}.some(b => b.checked) && el('launchers-import').disabled")
+    expect("the preview fits", "el('launchers-results').scrollWidth <= el('launchers-results').clientWidth")
+    js(f"{boxes}[0].click(); {boxes}[1].click()")
+    expect("the button counts", "el('launchers-import').textContent === 'Import 2 instances' && !el('launchers-import').disabled")
+    js("press('launchers-import')")
+    expect("the outcome is said", "(s => s.includes('Added: Castle.') && s.includes('Linked: Full disk'))(el('transfer-report').innerText) && el('launchers-select').offsetWidth")
+    if calls("import") != [("import", 2, [0, 1])]:
+        raise AssertionError(f"Wrong import: {calls('import')}")
+    js("esc()")
+
+
 def bundles_scenario(api: Fixture, js, expect) -> None:
     """The starter bundles on top of Content."""
     card = lambda name: f"document.querySelector('.bundle[data-bundle={name}]')"
@@ -1903,6 +2038,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         needs_scenario(api, js, expect)
         undo_scenario(api, js, expect)
         worlds_scenario(api, js, expect)
+        transfer_scenario(api, js, expect)
         import_scenario(api, js, expect)
         storage_scenario(api, js, expect)
         screenshots_scenario(api, js, expect)

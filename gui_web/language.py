@@ -29,7 +29,7 @@ SETTING = "language"
 
 # What of an answer to the page is a message. Everything else is a name, a code or a number.
 _SAID = {"activity", "detail", "error", "heading", "label", "message", "note", "offlineMessage", "reason", "side", "summary",
-         "text", "usedBy", "warning", "why"}
+         "text", "usedBy", "warning", "why", "problem"}
 _SAID_LISTS = {"errors", "failed", "items", "notes", "warnings"}
 
 _NUMBERS = {"count", "checked", "repaired", "online", "total"}

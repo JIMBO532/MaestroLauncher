@@ -653,3 +653,16 @@
 .guide__step.is-done .guide__number { background: var(--switch-on); border-color: transparent; color: #fff; }
 .guide__name { padding-top: 2px; font-size: 13px; font-weight: 500; }
 .guide__text .i-row { margin-top: 8px; }
+
+/* Settings, upgraded copies and other launchers, in Instances. */
+.t-list { display: grid; gap: 2px; min-width: 0; }
+.t-list[hidden] { display: none; }
+.t-text { color: var(--fg); font-size: 12.5px; line-height: 1.4; }
+.t-list .x-hint { overflow-wrap: anywhere; }
+.t-mods { max-height: 260px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.24) transparent; border-radius: 8px; background: rgba(255, 255, 255, 0.03); }
+.t-state { flex: none; padding: 2px 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.1); color: var(--fg); font-size: 11px; }
+.t-state[data-state="ready"] { background: rgba(48, 209, 88, 0.18); color: #7ee29a; }
+.t-state[data-state="beta"] { background: rgba(255, 159, 10, 0.2); color: #ffb340; }
+#upgrade-check, #settings-copy { align-self: flex-end; }
+.t-icon { width: 32px; height: 32px; margin: 0; }
+#launchers-results.is-locked .t-list { opacity: 0.6; pointer-events: none; }

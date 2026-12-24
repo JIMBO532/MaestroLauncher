@@ -263,3 +263,11 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Capes in the Skin panel: see an owned cape on the back, wear it or take it off
 - [ ] Change a cape by hand with an account that owns one (only tested with stand-ins)
 - [x] Starter bundles in Content: Best FPS, Looks pretty, Quality of life, with what fits the version and loader
+
+## M19 — Copy settings, newer Minecraft, other launchers
+
+- [x] Copy settings from another instance, into a new or an existing one, with undo and a warning when they are from a newer Minecraft
+- [x] Check every mod for a newer Minecraft on Modrinth: Ready, Beta only, Not yet, Unknown
+- [x] Make an upgraded copy with the ready mods and what they require; worlds only when asked
+- [x] Import from Prism Launcher, MultiMC and CurseForge: find or choose, preview, copy, cancel
+- [ ] Import by hand from a PC with each of those launchers installed (only tested with made-up folders and public instance files)

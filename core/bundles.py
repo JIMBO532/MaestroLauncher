@@ -208,17 +208,21 @@ class _Batch:
     def complete(self) -> None:
         """Check requirements that only the jars mention, leaving unrelated old mods alone."""
         hopeless: set[str] = set()
-        while missing := [need for need in dependencies._missing(self.involved(), self.enabled) if need.mod_id not in hopeless]:
+        while missing := [need for need in dependencies._missing(self.involved(), self.enabled)
+                          if need.mod_id not in hopeless or self.asks(need.mod_id)]:
             self.check_cancel()
             need, before = missing[0], self.accepted.copy()
             try:
                 self.find(need)
             except _Skip:
-                if any(need.mod_id in item.jar.needs for item in before.values()):
+                self.accepted = before
+                if self.asks(need.mod_id):
                     raise
                 # An old mod missed this before too. That is no reason to refuse the new one.
-                self.accepted = before
                 hopeless.add(need.mod_id)
+
+    def asks(self, mod_id: str) -> bool:
+        return any(mod_id in item.jar.needs for item in self.accepted.values())
 
     def involved(self) -> list[Jar]:
         """What goes in, and the mods already there that it leans on."""

@@ -339,6 +339,23 @@ class Bundles(unittest.TestCase):
         (self.folder / "mine.jar").unlink()
         self.assertEqual(self.install("LAMP", loader="neoforge").needed, ("Child",))
 
+    def test_a_shell_packed_inside_a_mod_provides_too(self) -> None:
+        toml = '[[mods]]\nmodId="{}"\nversion="1"\n'
+        kotlin = archive({"META-INF/neoforge.mods.toml": toml.format("kotlinforforge")})
+        shell = archive({"META-INF/jarjar/metadata.json": {"jars": [{"path": "k.jar"}]}, "k.jar": kotlin})
+        user = archive({"META-INF/neoforge.mods.toml": toml.format("user") + '[[dependencies.user]]\nmodId="kotlinforforge"\ntype="required"'})
+        self.put("big.jar", archive({"META-INF/neoforge.mods.toml": toml.format("big"), "user.jar": user, "shell.jar": shell,
+                                     "META-INF/jarjar/metadata.json": {"jars": [{"path": "user.jar"}, {"path": "shell.jar"}]}}))
+        self.assertEqual(dependencies.missing_mods(self.root, "neoforge"), [])
+
+    def test_what_an_old_mod_misses_still_counts_for_a_new_one(self) -> None:
+        for number, absent in enumerate(("absent", "zzabsent")):
+            self.put("lib.jar", jar("lib", depends={absent: "*"}))
+            self.add(f"widget{number}", jar(f"widget{number}", depends={absent: "*"}))
+            self.add(f"lamp{number}", jar(f"lamp{number}", depends={"lib": "*", f"widget{number}": "*"}))
+            report = self.install(f"LAMP{number}")
+            self.assertEqual((report.installed, len(report.skipped), set(self.files())), ((), 1, {"lib.jar"}))
+
     def test_a_skipped_choice_another_one_brings(self) -> None:
         old = self.add("lib")
         self.add("lib", jar("lib", "2", depends={"nowhere": "*"}), version="2")

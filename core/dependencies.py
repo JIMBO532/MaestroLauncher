@@ -99,6 +99,16 @@ _cache: "OrderedDict[tuple, Optional[Jar]]" = OrderedDict()
 _cache_lock = threading.Lock()
 
 
+def _manifest(archive: zipfile.ZipFile, loader: Optional[str]) -> modfile.Manifest:
+    try:
+        return modfile.read(archive, loader)
+    except KeyError:  # Kotlin for Forge is only a shell around the mods packed inside it.
+        packed = modfile._packed(archive) if loader in ("forge", "neoforge", None) else ()
+        if not packed:
+            raise
+        return modfile.Manifest("", packed=packed)
+
+
 def _inside(
     archive: zipfile.ZipFile, data: modfile.Manifest, loader: Optional[str], depth: int = 0,
 ) -> tuple[set[str], list[str]]:
@@ -109,7 +119,7 @@ def _inside(
             if archive.getinfo(name).file_size > _NESTED_MAX_BYTES:
                 continue
             with zipfile.ZipFile(io.BytesIO(archive.read(name))) as inner:
-                names, more = _inside(inner, modfile.read(inner, loader), loader, depth + 1)
+                names, more = _inside(inner, _manifest(inner, loader), loader, depth + 1)
             found |= names
             if loader in ("forge", "neoforge"):
                 needs += more
@@ -128,13 +138,7 @@ def read_jar(path: Path, loader: Optional[str] = None) -> Optional[Jar]:
                 _cache.move_to_end(key)
                 return _cache[key]
         with zipfile.ZipFile(path) as archive:
-            try:
-                data = modfile.read(archive, loader)
-            except KeyError:  # Kotlin for Forge is only a shell around the mods packed inside it.
-                packed = modfile._packed(archive) if loader in ("forge", "neoforge", None) else ()
-                if not packed:
-                    raise
-                data = modfile.Manifest("", packed=packed)
+            data = _manifest(archive, loader)
             names, needs = _inside(archive, data, loader)
             jar: Optional[Jar] = Jar(path, data.mod_id, data.name or data.mod_id or path.name,
                                      frozenset(names), tuple(dict.fromkeys(needs)), data.client,

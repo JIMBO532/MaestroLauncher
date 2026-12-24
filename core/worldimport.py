@@ -217,7 +217,7 @@ def compare(found: FoundWorld, version: str, game: Path | str) -> str:
 
 def _place(source: Source, stage: Path, wanted: str, cancel_event: Optional[threading.Event]) -> str:
     roots = [checked_path(source.game, root) for root in worldfiles.roots(source).values()]
-    saves = roots[0]
+    saves = checked_path(source.game, worldfiles.home(source))
     taken = {item.name.casefold() for root in roots if root.is_dir() for item in root.iterdir()}
     created = False
     try:

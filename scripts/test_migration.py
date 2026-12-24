@@ -245,6 +245,27 @@ def main() -> int:
         notes_link = installer.link_shared_data(inst / "26.2", game)
         check("root Sodium alone raises no root-mods note", not any("from before" in n for n in notes_link), repr(notes_link))
 
+    print("\nA mods folder that is a link, and a damaged record\n")
+    with tempfile.TemporaryDirectory(prefix="maestro-migrate-") as temp:
+        game = Path(temp) / ".minecraft"
+        build(game)
+        inst = game / installer.INSTANCES_DIRNAME
+        mine = Path(temp) / "my mods"
+        (inst / "26.2" / "mods").rename(mine)
+        installer._make_directory_link(inst / "26.2" / "mods", mine)
+        before = names(mine)
+        migration.migrate_all(game, classify=classifier)
+        check("the player's own folder behind the link keeps every jar", names(mine) == before, repr(names(mine)))
+        outside = game / "elsewhere"
+        for name in PACK_26:
+            jar(outside / "mods" / name, name.split("-")[0], "~26.2")
+        profile(game, "../elsewhere-optimized", "26.2")
+        before = names(outside / "mods")
+        (inst / migration.STATE_FILENAME).write_text(
+            json.dumps({"layout": migration.LAYOUT, "done": 5, "pending": ["../elsewhere", 7]}), encoding="utf-8")
+        migration.migrate_all(game, classify=classifier)
+        check("a name with .. in the record is not followed", names(outside / "mods") == before, repr(names(outside / "mods")))
+
     print("\nModrinth unreachable mid-migration\n")
     with tempfile.TemporaryDirectory(prefix="maestro-migrate-") as temp:
         game = Path(temp) / ".minecraft"

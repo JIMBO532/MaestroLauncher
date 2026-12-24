@@ -199,6 +199,12 @@ class FromTheLauncher(Base):
         self.assertEqual(instances.list_instances(self.game), [])
         self.assertFalse(self.api.instance_contents(*self.at)["ok"])
 
+    def test_servers_of_a_forge_instance(self) -> None:
+        item = instances.create(self.game, "Forged", VERSION, "forge")
+        server = servers.add_server(self.data, "S", "example.invalid", version=VERSION, variant=item.variant)
+        self.api.instance_action("delete", VERSION, item.variant)
+        self.assertEqual(servers.get_server(self.data, server.id).variant, "vanilla")
+
     def test_a_built_in_version(self) -> None:
         self.api.instance_action("delete", VERSION, "optimized")
         self.assertIn("shared worlds and packs are still there", self.done()["message"])

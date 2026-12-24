@@ -134,6 +134,7 @@ class TransferApi:
         def check() -> dict:
             rows.extend(upgrade.check(source, target))
             return {"mods": [{"name": row.name, "status": row.status, "enabled": row.enabled,
+                              "alpha": bool(row.file and row.file.version_type == "alpha"),
                               "now": row.version, "then": row.file.version_number if row.file else ""} for row in rows]}
 
         answer = self._answer("upgrade_check", check)

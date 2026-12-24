@@ -78,8 +78,10 @@ def check(source: Source, target: str) -> list[Row]:
         raise InstanceError(f"{loaders.label(source.loader)} has no version for Minecraft {target} yet.")
     try:
         installed = modmanager.list_mods(source.folder)
-        if not installed:
+        if not installed and not modmanager._scan(source.folder):
             raise InstanceError("There are no mods in this instance yet.")
+        if len(installed) != len(modmanager._scan(source.folder)):
+            raise InstanceError("Another program is using one of your mods. Close it, then check again.")
         if modmanager.modrinth_unreachable(installed):
             raise InstanceError("Couldn't reach Modrinth to look up your mods. Check your internet connection and try again.")
         known = sorted({mod.sha512 for mod in installed if mod.identified})

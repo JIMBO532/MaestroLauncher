@@ -141,6 +141,17 @@ def forget(data: Path, game: Path, version: str, variant: str) -> None:
             _store(path, records)
 
 
+def move(data: Path, game: Path, old: str, new: str, variant: str) -> None:
+    """Keep the settings and play history of a modpack that is on another Minecraft version now."""
+    with _LOCK:
+        path = _file(data, game)
+        records = _load(path)
+        record = records.pop(_key(old, variant), None)
+        if record is not None:
+            records[_key(new, variant)] = record
+            _store(path, records)
+
+
 def recent(data: Path, game: Path) -> list[dict]:
     result = []
     with _LOCK:

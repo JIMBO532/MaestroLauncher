@@ -136,6 +136,13 @@ class Worlds(Base):
         self.assertTrue((saves / "w 4/level.dat").exists())
         self.assertEqual(list((saves / "w 3").iterdir()), [])
 
+    def test_a_drive_without_links(self) -> None:
+        shared = Source(self.game, self.item.directory, "Shared", VERSION, "fabric", True)
+        path = self.make({"Fresh/level.dat": level()})
+        with patch.object(installer, "_make_directory_link", side_effect=OSError("exFAT")):
+            worldimport.import_world(shared, path, worldimport.inspect(path))
+        self.assertTrue((self.item.directory / "saves/Fresh/level.dat").exists(), "only there does the game look")
+
     def test_swapped_even_with_same_stamp(self) -> None:
         path = self.make({"level.dat": level("One")})
         found = worldimport.inspect(path)

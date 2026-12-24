@@ -110,7 +110,7 @@ class Bridge(unittest.TestCase):
         number = self.api.upgrade_check(*self.at, NEW)["id"]
         checked = self.pushed("onChecked")
         self.assertEqual((checked["id"], checked["mods"]),
-                         (number, [{"name": "Lamp", "status": "ready", "enabled": True, "now": "1.0.0", "then": "2"}]))
+                         (number, [{"name": "Lamp", "status": "ready", "enabled": True, "alpha": False, "now": "1.0.0", "then": "2"}]))
         self.runs(self.item.directory)
         self.api.upgrade_make(number, "Next", False, True, False)
         self.assertIn("Close Minecraft", self.pushed("onComplete")["error"])

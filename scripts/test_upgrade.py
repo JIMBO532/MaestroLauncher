@@ -65,6 +65,19 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(rows[0].file.version_number, "2")
         self.assertEqual(sorted(path.name for path in self.folder.rglob("*")), before)
 
+    def test_a_mod_in_use_is_not_forgotten(self) -> None:
+        self.mod("lamp")
+        self.mod("torch")
+        real = modmanager._jar_facts
+
+        def locked(path: Path, info: object) -> tuple:
+            if path.name == "torch.jar":
+                raise PermissionError(13, "in use")
+            return real(path, info)
+
+        with patch.object(modmanager, "_jar_facts", locked), self.assertRaisesRegex(instances.InstanceError, "using one of your mods"):
+            self.rows()
+
     def test_a_copy_with_what_is_ready(self) -> None:
         self.mod("lamp", jar("lamp", "2", depends={"lib": "*"}), requires=["LIB"])
         self.api.add("lib", "LIB", jar("lib"), game=[NEW])

@@ -153,10 +153,12 @@ def migrate_all(directory: Path | str, classify: Optional[Classifier] = None) ->
     notes: list[str] = []
     with _locked(instances):
         state = _load_state(game)
-        done = set(state.get("done") or [])
-        pending = set(state.get("pending") or [])
+        done, pending = (
+            {v for v in listed if isinstance(v, str)} if isinstance(listed := state.get(key), list) else set()
+            for key in ("done", "pending")
+        )
         if state.get("layout") == LAYOUT:
-            todo = sorted(pending)
+            todo = sorted(v for v in pending if Path(v).name == v)  # The file can be damaged.
         else:
             todo = [v for v in _candidate_versions(game) if v not in done]
 
@@ -310,6 +312,8 @@ def _migrate_one(version: str, game: Path, classify: Classifier) -> tuple[bool, 
     plain = instances / version
     optimized = instances / profile_id
     plain_mods = plain / "mods"
+    if any(map(installer._is_directory_link, (plain, plain_mods))):
+        return True, []  # A link the player made. What is behind it isn't only this version's.
     optimized_mods = optimized / "mods"
 
     try:

@@ -21,7 +21,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
-from core import disk, mrpack, packupdate  # noqa: E402
+from core import disk, mrpack, packupdate, profiles, servers  # noqa: E402
 from core.installer import InstallError  # noqa: E402
 from core.modmanager import ModManagerCancelled  # noqa: E402
 from fake_modrinth import jar  # noqa: E402
@@ -330,6 +330,17 @@ class FromTheLauncher(Base):
         self.assertTrue(self.pushed("onComplete")["ok"])
         self.assertIn("sodium-2.jar", self.mods())
         self.assertFalse(self.api.pack_versions("1.21.1", "fabric")["ok"])
+
+    def test_your_settings_go_to_the_new_minecraft_with_it(self) -> None:
+        data = self.api._x_data_dir()
+        profiles.set_memory(data, self.game, *self.at, 6144)
+        server = servers.add_server(data, "S", "example.invalid", version="1.21.1", variant=self.variant)
+        with patch.object(self.api, "packs_pick_file", return_value={"ok": True, "path": str(self.two)}):
+            self.api.pack_update(*self.at)
+        version = self.pushed("onComplete")["entry"]["version"]
+        self.assertNotEqual(version, "1.21.1")
+        self.assertEqual(profiles.settings(data, self.game, version, self.variant)["memoryMb"], 6144)
+        self.assertEqual(servers.get_server(data, server.id).version, version)
 
 
 if __name__ == "__main__":

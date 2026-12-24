@@ -211,14 +211,18 @@ class InstanceApi:
         except (InstanceError, OSError):
             LOG.warning("Could not clean up the settings of a deleted instance.", exc_info=True)
         if not source.shared:
-            try:
-                for entry in servers.load_servers(self._x_data_dir()):
-                    if entry.variant == variant:
-                        servers.update_server(self._x_data_dir(), entry.id, version=version, variant=source.loader)
-            except (servers.ServerError, OSError):
-                LOG.warning("Could not move saved servers off a deleted instance.", exc_info=True)
+            # There is no built-in Forge, NeoForge or Quilt.
+            self._move_servers(variant, version, "fabric" if source.loader == "fabric" else "vanilla")
         kept = " Your shared worlds and packs are still there." if source.shared else ""
         return {"ok": True, "deleted": not source.shared, "message": f"{source.name} is in the Recycle Bin.{kept}"}
+
+    def _move_servers(self, variant: str, version: str, to: str) -> None:
+        try:
+            for entry in servers.load_servers(self._x_data_dir()):
+                if entry.variant == variant and (entry.version, entry.variant) != (version, to):
+                    servers.update_server(self._x_data_dir(), entry.id, version=version, variant=to)
+        except (servers.ServerError, OSError):
+            LOG.warning("Could not change the instance of saved servers.", exc_info=True)
 
     # -- pictures and shortcuts ---------------------------------------------------
 
@@ -388,6 +392,13 @@ class InstanceApi:
             LOG.exception("Updating a modpack failed")
             result = {"ok": False, "error": IO_MESSAGE}
         else:
+            now = report.pack.minecraft_version
+            if now != pack.minecraft_version:
+                try:
+                    profiles.move(self._x_data_dir(), directory, pack.minecraft_version, now, variant)
+                except (InstanceError, OSError):
+                    LOG.warning("Could not take the settings of a modpack along.", exc_info=True)
+                self._move_servers(variant, now, variant)
             text = f"{report.pack.name} is now version {report.pack.pack_version}."
             if report.kept:
                 text += f" Kept {len(report.kept)} settings file{'s' if len(report.kept) > 1 else ''} you had changed."

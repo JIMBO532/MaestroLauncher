@@ -59,6 +59,13 @@ def roots(source: Source) -> dict[str, Path]:
     return found
 
 
+def home(source: Source) -> Path:
+    """Where a new world goes so that the game shows it."""
+    if source.shared and not installer._links_supported(source.game, source.game):
+        return checked_path(source.game, source.folder / "saves")  # exFAT, FAT32: a version only sees its own folder.
+    return next(iter(roots(source).values()))
+
+
 def _described(level: Path, folder: str) -> tuple[str, str, int, bool]:
     try:
         if level.stat().st_size > LEVEL_LIMIT:
@@ -268,7 +275,7 @@ def restore(
     with_it = [path for path in places.values() if (path / folder).exists()]
     if len(with_it) > 1:  # A world of this version and a shared one can have the same name.
         with_it.sort(key=lambda path: backups.origin(source.game, path) != _origin(archive))
-    saves = (with_it or list(places.values()))[0]
+    saves = with_it[0] if with_it else home(source)
     checked_path(source.game, saves)
     try:
         saves.mkdir(parents=True, exist_ok=True)

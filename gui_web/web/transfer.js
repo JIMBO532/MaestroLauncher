@@ -227,7 +227,7 @@
             h("div", { class: "x-item__name", text: mod.name, title: mod.name }),
             h("div", { class: "x-item__meta", text: [mod.enabled ? "" : t("Switched off"), mod.status === "unknown" ? t("Not from Modrinth, so ask its author") : versions].filter(Boolean).join(" · ") })
           ]),
-          h("span", { class: "t-state", "data-state": mod.status, text: STATES[mod.status] })
+          h("span", { class: "t-state", "data-state": mod.status, text: mod.alpha ? t("Alpha only") : STATES[mod.status] })
         ]);
       })),
       ready || beta ? h("div", { class: "i-form i-block" }, [

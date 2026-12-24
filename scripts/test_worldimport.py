@@ -9,6 +9,7 @@ import sys
 import threading
 import unittest
 import zipfile
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -62,6 +63,11 @@ class Worlds(Base):
                               ({"one/level.dat": level(), "two/LEVEL.DAT": level()}, "more than one")):
             with self.assertRaisesRegex(InstanceError, reason):
                 worldimport.inspect(self.make(files))
+
+    def test_a_second_world_inside_the_first(self) -> None:
+        path = self.make({"A/level.dat": level(), "A/region/r": b"a", "A/saves/B/level.dat": level(), "A/saves/B/Region/r": b"b"})
+        with self.assertRaisesRegex(InstanceError, "more than one world"):
+            worldimport.inspect(path)
 
     def test_bad_paths_even_outside(self) -> None:
         link = zipfile.ZipInfo("other")
@@ -137,6 +143,15 @@ class Worlds(Base):
         os.utime(path, ns=(found.stamp[1], found.stamp[1]))
         with self.assertRaisesRegex(InstanceError, "changed"):
             worldimport.import_world(self.source, path, replace(found, stamp=worldimport.inspect(path).stamp))
+        with zipfile.ZipFile(path, "w") as saved:
+            saved.writestr("level.dat", level())
+            saved.writestr("region/r", b"one")
+        found = worldimport.inspect(path)
+        path.write_bytes(path.read_bytes().replace(b"one", b"two").replace(struct.pack("<I", zlib.crc32(b"one")), struct.pack("<I", zlib.crc32(b"two"))))
+        os.utime(path, ns=(found.stamp[1], found.stamp[1]))
+        self.assertEqual(worldimport.inspect(path).stamp, found.stamp)
+        with self.assertRaisesRegex(InstanceError, "changed"):
+            worldimport.import_world(self.source, path, found)
         self.make({"level.dat": level(), "more": b"new"})
         with self.assertRaisesRegex(InstanceError, "changed"):
             worldimport.import_world(self.source, path, found)

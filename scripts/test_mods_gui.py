@@ -115,6 +115,11 @@ class Bundles(ModsCase):
         self.assertFalse(self.install("SODIUM", variant="nonsense")["ok"])
         self.assertFalse(self.install("SODIUM", version="")["ok"])
         plain = instances.create(self.game, "Plain", VERSION, "vanilla")
+        outside = self.game.parent / "outside"
+        self.install("SODIUM", variant="fabric", version=str(outside))
+        self.assertFalse(self.pushed("onComplete")[0]["ok"] or outside.exists())
+        self.install("SODIUM", version="1.20.1")
+        self.assertIn("changed", self.pushed("onComplete")[0]["error"])
         self.install("SODIUM", variant=plain.variant)
         self.assertIn("can't use mods", self.pushed("onComplete")[0]["error"])
         self.api._game = Mock()
@@ -135,6 +140,9 @@ class Bundles(ModsCase):
         self.api.bundle_install("fps", ["SODIUM", "LITHIUM"], VERSION, self.variant)
         self.assertEqual(self.pushed("onComplete"), [{"bundle": "fps", "ok": False, "cancelled": True}])
         self.assertEqual((self.names(), self.api._busy), (set(), False))
+        self.api._push = Mock(side_effect=lambda channel, event, payload: event == "onBusy" and payload and self.api.bundle_cancel())
+        self.api.bundle_install("fps", ["SODIUM"], VERSION, self.variant)
+        self.assertEqual((self.names(), self.pushed("onComplete")[0].get("cancelled")), (set(), True), "Cancel at the very first moment counts")
         self.api._push = real
 
     def test_modrinth_away(self) -> None:

@@ -117,11 +117,14 @@ class _Batch:
             versions, algorithm = modmanager._lookup_versions([h[1] for h in hashes.values()], [h[0] for h in hashes.values()])
             for path, pair in hashes.items():
                 record = versions.get(pair[1 if algorithm == "sha512" else 0])
-                if record and record.get("project_id"):
-                    self.local[path] = mods.mod_file(record, "mod", record["project_id"])
-                    if not modmanager._is_enabled_name(path.name):
-                        self.off[record["project_id"]] = self.local[path]
                 jar = dependencies.read_jar(path, loader)
+                if record and record.get("project_id"):
+                    file = mods.mod_file(record, "mod", record["project_id"])
+                    if not jar and loader and not loaders.fits(loader, file.loaders):
+                        continue  # The same mod for another loader does nothing here.
+                    self.local[path] = file
+                    if not modmanager._is_enabled_name(path.name):
+                        self.off[file.project_id] = file
                 if jar:
                     (self.enabled if modmanager._is_enabled_name(path.name) else self.disabled).append(jar)
 
@@ -159,12 +162,17 @@ class _Batch:
             raise _Skip("This mod is for servers only.")
         if file and (self.version not in file.game_versions or self.loader and not loaders.fits(self.loader, file.loaders)):
             raise _Skip(f"{jar.name} has no compatible build in Mods. Check for updates there.")
-        if mods._wrong_game_version(jar.minecraft, self.version):
-            raise _Skip(f"{jar.name} is built for Minecraft {jar.minecraft}.")
-        for other in [*self.enabled, *(item.jar for item in self.accepted.values())]:
+        minecraft = jar.minecraft or jar.ranges.get("minecraft", "")
+        if mods._wrong_game_version(jar.minecraft, self.version) or dependencies._matches(
+                jar.ranges.get("minecraft", ""), self.version) is False:
+            raise _Skip(f"{jar.name} is built for Minecraft {minecraft}.")
+        beside = [(other, self.local.get(other.path)) for other in self.enabled]
+        beside += [(item.jar, item.build) for item in self.accepted.values()]
+        for other, build in beside:
             if jar.mod_id in other.provides:
                 return None
-            if dependencies._conflict(jar, other):
+            if dependencies._conflict(jar, other) or (file and build and (
+                    build.project_id in file.incompatible or file.project_id in build.incompatible)):
                 raise _Skip(f"{jar.name} can't run together with {other.name}.")
             for one, needed in ((jar, other), (other, jar)):
                 if dependencies._wrong_version(one, needed):
@@ -199,21 +207,39 @@ class _Batch:
 
     def complete(self) -> None:
         """Check requirements that only the jars mention, leaving unrelated old mods alone."""
-        while missing := dependencies._missing([item.jar for item in self.accepted.values()], self.enabled):
+        hopeless: set[str] = set()
+        while missing := [need for need in dependencies._missing(self.involved(), self.enabled) if need.mod_id not in hopeless]:
             self.check_cancel()
-            need = missing[0]
-            disabled = next((jar for jar in self.disabled if need.mod_id in jar.provides), None)
-            if disabled:
-                local = self.local.get(disabled.path)
-                self.follow(self.include(disabled, local.project_id if local else "", local))
-            else:
-                for file in dependencies._candidates(need, None, self.version, self.loader):
-                    jar = self.download(file)
-                    if need.mod_id in jar.provides:
-                        self.follow(self.add(file))
-                        break
-            if not any(need.mod_id in item.jar.provides for item in self.accepted.values()):
-                raise _Skip(f"Requires {need.mod_id}, which has no compatible version yet.")
+            need, before = missing[0], self.accepted.copy()
+            try:
+                self.find(need)
+            except _Skip:
+                if any(need.mod_id in item.jar.needs for item in before.values()):
+                    raise
+                # An old mod missed this before too. That is no reason to refuse the new one.
+                self.accepted = before
+                hopeless.add(need.mod_id)
+
+    def involved(self) -> list[Jar]:
+        """What goes in, and the mods already there that it leans on."""
+        found = [item.jar for item in self.accepted.values()]
+        for jar in found:
+            found += [other for other in self.enabled if other not in found and other.provides.intersection(jar.needs)]
+        return found
+
+    def find(self, need: dependencies.MissingMod) -> None:
+        disabled = next((jar for jar in self.disabled if need.mod_id in jar.provides), None)
+        if disabled:
+            local = self.local.get(disabled.path)
+            self.follow(self.include(disabled, local.project_id if local else "", local))
+        else:
+            for file in dependencies._candidates(need, None, self.version, self.loader):
+                jar = self.download(file)
+                if need.mod_id in jar.provides:
+                    self.follow(self.add(file))
+                    break
+        if not any(need.mod_id in item.jar.provides for item in self.accepted.values()):
+            raise _Skip(f"Requires {need.mod_id}, which has no compatible version yet.")
 
     def choose(self, mod: BundleMod) -> None:
         if self.present(mod.project_id, ""):
@@ -264,7 +290,9 @@ class _Batch:
                 else:
                     needed.append(names.get(item.project, item.jar.name))
         self.check_cancel()
-        return BundleReport(tuple(installed), tuple(needed), tuple(enabled), tuple(self.already), tuple(self.skipped))
+        there = {item.project for item in self.accepted.values()}  # Another choice may have brought one after all.
+        return BundleReport(tuple(installed), tuple(needed), tuple(enabled), tuple(self.already),
+                            tuple(mod for mod in self.skipped if mod.project_id not in there))
 
 
 def install_bundle(
@@ -282,6 +310,7 @@ def install_bundle(
         raise ModError("Pick mods from this bundle only. Refresh the list and try again.")
 
     root = mods._prepare_directory(Path(instance).expanduser())
+    mods.clear_abandoned(root, mods.CANDIDATE_PREFIX)
     folder = modmanager.mods_directory(root)
     existed = folder.exists()
     changes = dependencies._Changes()
@@ -293,12 +322,14 @@ def install_bundle(
                 batch.choose(item)
             return batch.publish(titles, changes)
     except BaseException as exc:
-        changes.undo()
-        if not existed:
-            try:
-                folder.rmdir()
-            except OSError:
-                pass
+        try:
+            changes.undo()
+        finally:
+            if not existed:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
         if isinstance(exc, OSError):
             raise ModError(f"Could not add the mods. {disk.explain(exc)}") from exc
         if isinstance(exc, (InstanceError, modmanager.ModManagerError)):

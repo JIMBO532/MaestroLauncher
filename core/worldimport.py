@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import struct
@@ -41,6 +42,7 @@ class FoundWorld:
     size: int
     files: int
     stamp: tuple[int, int]
+    digest: str = ""  # of every name and checksum: the same size and time can hide another file
 
 
 def _folder(wanted: str, name: str) -> str:
@@ -91,7 +93,9 @@ def _entries(saved: zipfile.ZipFile) -> tuple[str, dict[str, zipfile.ZipInfo]]:
     if not candidates:
         raise InstanceError("No world found. Choose a ZIP containing level.dat.")
     prefix = min(candidates, key=len)
-    if any(not candidate.startswith(prefix) for candidate in candidates):
+    # A level.dat deeper down is a leftover, unless it has land of its own.
+    if any(not candidate.startswith(prefix) or candidate != prefix and candidate.casefold() + "region" in directories
+           for candidate in candidates):
         raise InstanceError("This ZIP contains more than one world. Choose a ZIP with just one world.")
 
     selected = {}
@@ -141,6 +145,7 @@ def _read(
             size = sum(info.file_size for info in entries.values())
             if stage:
                 worldfiles._room_for(stage, size)
+            digest = hashlib.sha256(repr([(name, info.CRC, info.file_size) for name, info in entries.items()]).encode("utf-8", "replace"))
             level = io.BytesIO()
             total = 0
             for relative, info in entries.items():
@@ -180,7 +185,7 @@ def _read(
         version = version.get("Name") if isinstance(version, dict) else ""
         number = data.get("DataVersion")
         found = FoundWorld(name or folder, folder, version if isinstance(version, str) else "",
-                           number if isinstance(number, int) else None, size, len(entries), stamp)
+                           number if isinstance(number, int) else None, size, len(entries), stamp, digest.hexdigest())
         if expected and found != expected:
             raise InstanceError(_CHANGED)
         return found

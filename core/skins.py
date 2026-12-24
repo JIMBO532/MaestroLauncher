@@ -197,10 +197,15 @@ def get_profile(access_token: str, *, cape: bool = False) -> Profile:
     return parse_profile(_json(response))
 
 
+def same_player(one: str, other: str) -> bool:
+    """Whether two account IDs are one, with or without dashes."""
+    return one.replace("-", "").lower() == other.replace("-", "").lower()
+
+
 def set_cape(access_token: str, uuid: str, cape_id: Optional[str]) -> Optional[Profile]:
     """Change only the selected account's cape, after checking ownership."""
     def matches(profile: Profile) -> bool:
-        return profile.uuid.replace("-", "").lower() == uuid.replace("-", "").lower()
+        return same_player(profile.uuid, uuid)
 
     profile = get_profile(access_token, cape=True)
     if not matches(profile):

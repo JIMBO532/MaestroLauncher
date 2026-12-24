@@ -144,6 +144,7 @@ class ModFile:
     # Projects the author marked as required: (project ID, exact version ID or "").
     requires: tuple[tuple[str, str], ...] = ()
     optional: tuple[str, ...] = ()
+    incompatible: tuple[str, ...] = ()  # projects it can't run beside, in any version
 
     @property
     def is_stable(self) -> bool:
@@ -457,6 +458,11 @@ def mod_file(version: dict, project_type: str, project: str) -> ModFile:
         optional=tuple(
             str(entry["project_id"]) for entry in version.get("dependencies") or ()
             if isinstance(entry, dict) and entry.get("dependency_type") == "optional" and entry.get("project_id")
+        ),
+        incompatible=tuple(
+            str(entry["project_id"]) for entry in version.get("dependencies") or ()
+            if isinstance(entry, dict) and entry.get("dependency_type") == "incompatible"
+            and entry.get("project_id") and not entry.get("version_id")
         ),
     )
 

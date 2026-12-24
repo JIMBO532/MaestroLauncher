@@ -1411,6 +1411,8 @@ def import_scenario(api: Fixture, js, expect) -> None:
     api._fits = "newer"
     js("el('world-target').selectedIndex = 1; el('world-target').dispatchEvent(new Event('change'))")
     expect("a newer world is warned about", "el('world-warning').textContent.includes('newer Minecraft') && el('world-warning').offsetHeight && !el('world-import').disabled")
+    js("press('instance-tab-manage'); press('instance-tab-worlds')")
+    expect("the chosen instance is kept when the tab is drawn again", "el('world-target').selectedIndex === 1 && !el('world-import').disabled")
     target = tuple(js("el('world-target').value").split("|"))
     api._zip_answer = "full"
     js("press('world-import')")

@@ -22,6 +22,7 @@ Exits 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import inspect
 import logging
 import os
@@ -2394,6 +2395,21 @@ def test_capes() -> None:
             api._send_capes(TEST_ACCOUNT.uuid, api._folder_generation, api._skin_turn - 1, capes[:1])
             api._send_capes("f" * 32, api._folder_generation, api._skin_turn, capes[:1])
             check("an old answer, or one for another account, is dropped", not window.pushed("skins.onCapes("))
+
+            state["profile"] = replace(state["profile"], capes=capes, active_cape_url=capes[0].url)
+            window.scripts.clear()
+            api._worn = None
+            api._skin_worker(TEST_ACCOUNT.uuid, "Tester", api._folder_generation, api._skin_turn - 1)
+            check("an old look at the skin changes nothing on the page", not window.pushed("skins.on") and api._worn is None)
+
+            state["profile"] = replace(state["profile"], name="Stranger", uuid="f" * 32)
+            window.scripts.clear()
+            api.get_skin()
+            join_worker("maestro-skin")
+            answer = _payload(window.pushed("skins.onProfile(")[0])
+            check("another player's profile is never shown as this account's",
+                  "different Minecraft account" in answer["note"] and answer["username"] != "Stranger"
+                  and _payload(window.pushed("skins.onCapes(")[0])["capes"] == [], repr(answer)[:200])
         finally:
             patch.undo()
 
@@ -2419,7 +2435,7 @@ class _FakeMinecraft:
 
         png, variant = self.worn.get(token, (b"", ""))
         url = f"https://textures.minecraft.net/texture/{hash(png):x}" if png else None
-        return skins.Profile(name="Tester", uuid=token, skins=(), capes=(), active_skin_url=url,
+        return skins.Profile(name="Tester", uuid="1" * 32 if token == "other-access" else TEST_ACCOUNT.uuid, skins=(), capes=(), active_skin_url=url,
                              active_variant=variant.upper() or None, active_cape_url=None)
 
     def fetch(self, url: str, cache: Any, uuid: str, **_options: Any) -> bytes:

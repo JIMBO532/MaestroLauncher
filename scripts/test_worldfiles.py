@@ -349,6 +349,7 @@ class FromTheLauncher(Base):
         self.assertEqual([path.name for path in self.saves.iterdir()], ["W"])
         self.assertTrue(self.api.world_import(found["id"], *self.at)["ok"])
         self.assertIn("in the folder Sky.", self.pushed("onImported")["message"])
+        self.assertNotIn("Sky", [call.args[2] for call in self.api._push.call_args_list if call.args[1] == "onResult"][-1], "it goes into the log")
         self.assertEqual((self.blocks("Sky"), self.blocks(), self.api._busy), (b"sky", b"old", False))
         self.assertIn("again", self.api.world_import(found["id"], *self.at)["error"], "it is used up")
 
@@ -403,15 +404,20 @@ class FromTheLauncher(Base):
         self.api._busy = True
         self.assertFalse(self.api.world_import(number, *self.at)["ok"])
         self.api._busy = False
-        real = self.app.Api._reporter
+        real, dropped = self.app.Api._reporter, []
 
         def stop(api):
             report = real(api)
-            return lambda progress: (api.world_import_cancel(), report(progress))
+            return lambda progress: (dropped.append(api._look_into(self.zip("Next.zip"))), api.world_import_cancel(), report(progress))
 
         with patch.object(self.app.Api, "_reporter", stop):
             self.api.world_import(number, *self.at)
         self.assertTrue(self.pushed("onImported")["cancelled"])
+        self.assertFalse(dropped[0]["ok"], "another zip waits, so this one can be tried again")
+        self.api._push.side_effect = lambda channel, event, payload: event == "onBusy" and payload and self.api.world_import_cancel()
+        self.api.world_import(number, *self.at)
+        self.api._push.side_effect = None
+        self.assertTrue(self.pushed("onImported").get("cancelled"), "Cancel at the very first moment counts")
         self.assertEqual(([path.name for path in self.saves.iterdir()], list(self.zips.glob(".writing-*")), self.api._busy), (["W"], [], False))
         self.api.world_import(number, *self.at)
         self.assertTrue(self.pushed("onImported")["ok"], "it can be tried again")

@@ -48,10 +48,14 @@ class BundlesApi:
             return {"ok": False, "error": "Tick at least one mod first."}
         if not isinstance(version, str) or not version or not self._x_app()._known_variant(variant):
             return {"ok": False, "error": "Pick a version on the home screen first."}
-        if not self._claim():
+        cancel = threading.Event()
+        if not self._claim(lambda: self._bundle_can_stop(cancel)):
             return {"ok": False, "error": BUSY_MESSAGE}
-        self._bundle_cancel = cancel = threading.Event()
-        return self._start_job("maestro-bundle", self._bundle_worker, bundle, chosen, version, variant, cancel)
+        return self._start_job("maestro-bundle", self._bundle_worker, bundle, chosen, version, variant, cancel,
+                               finish=lambda: self._bundle_can_stop(None))
+
+    def _bundle_can_stop(self, cancel: Optional[threading.Event]) -> None:
+        self._bundle_cancel = cancel
 
     def _bundle_worker(self, bundle: str, chosen: list[str], version: str, variant: str, cancel: threading.Event) -> None:
         self._status("Installing the bundle…")
@@ -62,6 +66,7 @@ class BundlesApi:
             report(progress)
 
         try:
+            self._instance_source(directory, version, variant)  # Refuses a version that is a path, or not this instance's.
             if self._x_app()._private_variant(variant) and self._target_details(version, variant, directory)[1] == "vanilla":
                 raise InstallError("This Vanilla instance can't use mods. Choose an instance with a mod loader.")
             instance = self._content_instance(version, variant, directory)

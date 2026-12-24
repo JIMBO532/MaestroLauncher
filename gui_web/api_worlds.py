@@ -158,6 +158,8 @@ class WorldsApi:
         self._look_into(paths[0])
 
     def _look_into(self, archive: Path) -> dict:
+        if self._import_cancel is not None:  # The one being imported may be needed for another try.
+            return {"ok": False, "error": BUSY_MESSAGE}
         with self._folder_lock:
             self._found_turn += 1
             turn, self._found_world = self._found_turn, None
@@ -206,10 +208,14 @@ class WorldsApi:
             archive, found = self._found(number)
         except InstanceError as exc:
             return {"ok": False, "error": str(exc)}
-        if not self._claim():
+        cancel = threading.Event()
+        if not self._claim(lambda: self._import_can_stop(cancel)):
             return {"ok": False, "error": BUSY_MESSAGE}
-        self._import_cancel = cancel = threading.Event()
-        return self._start_job("maestro-world-import", self._import_worker, self._x_game_dir(), archive, found, version, variant, cancel)
+        return self._start_job("maestro-world-import", self._import_worker, self._x_game_dir(), archive, found, version, variant, cancel,
+                               finish=lambda: self._import_can_stop(None))
+
+    def _import_can_stop(self, cancel: Optional[threading.Event]) -> None:
+        self._import_cancel = cancel
 
     def _import_worker(self, directory: Path, archive: Path, found: worldimport.FoundWorld, version: str, variant: str,
                        cancel: threading.Event) -> None:
@@ -233,7 +239,7 @@ class WorldsApi:
             self._forget_found()
             message = f"World imported into {source.name}, in the folder {folder}."
             self._push("worlds", "onImported", {**where, "ok": True, "message": message})
-            self._result(message)
+            self._result(f"World imported into {source.name}.")  # This one is logged, so not what the zip was called.
             return
         self._push("worlds", "onImported", {**where, "ok": False, "error": error})
         self._failed(error)
@@ -246,7 +252,7 @@ class WorldsApi:
     def world_import_cancel(self) -> dict:
         """Stop the import that is running, or put the chosen zip away."""
         cancel = self._import_cancel
-        if cancel is not None and self._x_busy():
+        if cancel is not None:
             cancel.set()
         else:
             self._forget_found()

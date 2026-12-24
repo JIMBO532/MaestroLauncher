@@ -23,6 +23,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
 from core import dependencies, disk, modmanager, mods  # noqa: E402
 from fake_modrinth import FakeModrinth, jar  # noqa: E402
+from test_loaders import jar as archive  # noqa: E402
 
 
 def declared(folder: Path) -> dict[str, dict]:
@@ -105,6 +106,15 @@ class InstallWithNeeds(Helpers):
         self.assertEqual((plan.needs, plan.enable), ((), ("fabric-api-1.0.0.jar.disabled",)))
         dependencies.install(plan, self.root, "1.21.1")
         self.assertEqual(set(declared(self.folder)), {"lamp", "fabric-api"})
+
+    def test_a_circle_back_to_a_switched_off_copy(self) -> None:
+        """Found in review: installing it by its page name switched the old copy on and added a second one."""
+        self.add("alpha", ["beta"], ["beta"])
+        self.add("beta", ["alpha"], ["alpha"])
+        self.folder.mkdir()
+        (self.folder / "old.jar.disabled").write_bytes(self.service.files["alpha-1.0.0.jar"])
+        plan = dependencies.plan_install("alpha", "1.21.1", self.root)
+        self.assertEqual((plan.enable, [need.file.project_id for need in plan.needs]), ((), ["BETA"]))
 
     def test_optional_and_built_in_mods_are_not_fetched(self) -> None:
         self.add("shaders")
@@ -221,7 +231,9 @@ class Breaks(Base):
             (">1.2 <1.10", "1.9", True), ("<1.2 || >=1.10", "1.9", False), ("<1.2 || >=1.10", "1.11", True),
             (["=1.2", ">1.3 <=2"], "2.0.0", True), (["=1.2", ">=2.1"], "2", False),
             ("<=1.12", "1.11-beta", False), ("<3 nonsense", "2", False), ("~1.2", "1.2.3", False),
-            ("not a version", "2", False), ("[0,2)", "1", False),
+            ("not a version", "2", False), ("[0,2)", "1", True), ("[0,2)", "2", False), ("(1,2]", "1", False),
+            ("(1,2]", "2.0", True), ("[1.5]", "1.5.0", True), ("[1.5]", "1.6", False), ("(,1),[3,)", "3.1", True), ("(,1),[3,)", "2", False),
+            ("[1,", "1", False), ("[]", "1", False), ("[1,2)", "1.21-1.5", False),
         )):
             with self.subTest(constraint=constraint, version=version):
                 left, right = self.root / f"s{index}.jar", self.root / f"i{index}.jar"
@@ -236,6 +248,7 @@ class Breaks(Base):
             ("0.8.x", "0.8.15+mc1.21.1", False), ("0.8.x", "0.7.3", True), (["0.5.x", "0.6.x"], "0.6.1", False), ("0.8.*", "0.8", False),
             ("1.x", "10.2", True), ("*", "odd", False), ("0.8.x", "0.8.0-beta.1", False), (">=2", "1.9", True), ("^2", "1.9", False),
             (">=2 || ~1.8", "1.9", False), ([], "1", False),
+            ("[2,)", "1.0", True), ("[2,)", "2.1", False), ("[2-beta,)", "1", False), ("[2,)", "1.21-1", False),
         ):
             with self.subTest(constraint=constraint, version=version):
                 iris, sodium = self.root / "iris.jar", self.root / "sodium.jar"
@@ -243,6 +256,38 @@ class Breaks(Base):
                 sodium.write_bytes(jar("sodium", version))
                 dependencies._cache.clear()
                 self.assertEqual(dependencies._wrong_version(dependencies.read_jar(iris), dependencies.read_jar(sodium)), wrong)
+
+    def test_another_name_of_a_mod_counts(self) -> None:
+        one, two = self.root / "a.jar", self.root / "b.jar"
+        one.write_bytes(jar("lamp", breaks={"torch": "*"}))
+        two.write_bytes(archive({"fabric.mod.json": {"id": "newtorch", "version": "1", "provides": ["torch"]}}))
+        read = dependencies.read_jar
+        self.assertTrue(dependencies._conflict(read(one), read(two)) and dependencies._conflict(read(two), read(one)))
+        two.write_bytes(archive({"fabric.mod.json": {"id": "new", "version": "1", "jars": [{"file": "in.jar"}]}, "in.jar": jar("torch")}))
+        self.assertFalse(dependencies._conflict(read(one), read(two)), "Fabric can leave a packed mod out")
+
+    def test_what_quilt_forge_and_neoforge_declare(self) -> None:
+        def quilt(name: str, **more) -> dict:
+            return {"quilt.mod.json": {"quilt_loader": {"id": name, "version": "1.0.0", **more}}}
+
+        def forge(name: str, *entries: str) -> dict:
+            return {"META-INF/mods.toml": f'[[mods]]\nmodId="{name}"\nversion="1.0"\n'
+                    + "".join(f"[[dependencies.{name}]]\n{entry}\n" for entry in entries)}
+
+        for loader, data, other, clash, wrong in (
+            ("quilt", quilt("a", breaks=[{"id": "lib", "versions": ["1.0.0", "2.0.0"]}]), quilt("lib"), True, False),
+            ("quilt", quilt("a", depends=[{"id": "lib", "versions": [">=2"]}]), quilt("lib"), False, True),
+            ("quilt", quilt("a", depends=[{"id": "lib", "versions": "0.9.0"}]), quilt("lib"), False, False),
+            ("forge", forge("a", 'modId="lib"\ntype="incompatible"\nversionRange="[1,2)"'), forge("lib"), True, False),
+            ("neoforge", forge("a", 'modId="lib"\ntype="required"\nversionRange="[2,)"'), forge("lib"), False, True),
+            ("neoforge", forge("a", 'modId="lib"\ntype="required"\nversionRange="2"'), forge("lib"), False, False),
+        ):
+            with self.subTest(loader=loader, data=data):
+                (self.root / "a.jar").write_bytes(archive(data))
+                (self.root / "lib.jar").write_bytes(archive(other))
+                dependencies._cache.clear()
+                left, right = (dependencies.read_jar(self.root / name, loader) for name in ("a.jar", "lib.jar"))
+                self.assertEqual((dependencies._conflict(left, right), dependencies._wrong_version(left, right)), (clash, wrong))
 
     def test_two_renderers_never_go_together(self) -> None:
         one, two = self.root / "a.jar", self.root / "b.jar"

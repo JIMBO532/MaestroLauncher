@@ -15,6 +15,7 @@ import operator
 import re
 import tempfile
 import threading
+import time
 import zipfile
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -54,6 +55,7 @@ class Jar:
     minecraft: str = ""
     breaks: dict[str, str] = field(default_factory=dict, hash=False)
     ranges: dict[str, str] = field(default_factory=dict, hash=False)
+    aliases: frozenset[str] = frozenset()  # the other names it goes by, without what is packed inside
 
 
 @dataclass(frozen=True)
@@ -97,17 +99,23 @@ _cache: "OrderedDict[tuple, Optional[Jar]]" = OrderedDict()
 _cache_lock = threading.Lock()
 
 
-def _provided(archive: zipfile.ZipFile, data: modfile.Manifest, loader: Optional[str], depth: int = 0) -> set[str]:
-    found = {data.mod_id, *data.provides}
+def _inside(
+    archive: zipfile.ZipFile, data: modfile.Manifest, loader: Optional[str], depth: int = 0,
+) -> tuple[set[str], list[str]]:
+    """Every mod ID in this file, and what those mods need. Fabric just leaves out a packed mod that misses something."""
+    found, needs = {data.mod_id, *data.provides}, list(data.needs)
     for name in data.packed if depth < _NESTED_MAX_DEPTH else ():
         try:
             if archive.getinfo(name).file_size > _NESTED_MAX_BYTES:
                 continue
             with zipfile.ZipFile(io.BytesIO(archive.read(name))) as inner:
-                found |= _provided(inner, modfile.read(inner, loader), loader, depth + 1)
+                names, more = _inside(inner, modfile.read(inner, loader), loader, depth + 1)
+            found |= names
+            if loader in ("forge", "neoforge"):
+                needs += more
         except modfile.BAD_JAR:
             continue
-    return found - {""}
+    return found - {""}, needs
 
 
 def read_jar(path: Path, loader: Optional[str] = None) -> Optional[Jar]:
@@ -127,9 +135,11 @@ def read_jar(path: Path, loader: Optional[str] = None) -> Optional[Jar]:
                 if not packed:
                     raise
                 data = modfile.Manifest("", packed=packed)
+            names, needs = _inside(archive, data, loader)
             jar: Optional[Jar] = Jar(path, data.mod_id, data.name or data.mod_id or path.name,
-                                     frozenset(_provided(archive, data, loader)), data.needs, data.client,
-                                     data.version, data.minecraft, data.breaks, data.ranges)
+                                     frozenset(names), tuple(dict.fromkeys(needs)), data.client,
+                                     data.version, data.minecraft, data.breaks, data.ranges,
+                                     frozenset(data.provides) - {data.mod_id, ""})
     except modfile.BAD_JAR:
         return None
     with _cache_lock:
@@ -204,7 +214,7 @@ def _requirements(
     seen = {wanted.project_id}
     while queue:
         (needed, exact), by = queue.pop(0)
-        if needed and (present(needed, exact) or needed in seen):
+        if needed and (needed in seen or present(needed, exact)):  # present may switch a mod on
             continue
         try:
             file = (local or {}).get(needed) or _best(needed, game_version, loader, exact)
@@ -212,7 +222,7 @@ def _requirements(
             raise
         except ModError as exc:
             raise _NoBuild(needed, by) from exc
-        if (file.project_id != needed and present(file.project_id, exact)) or file.project_id in seen:
+        if file.project_id in seen or (file.project_id != needed and present(file.project_id, exact)):
             continue
         seen.add(file.project_id)
         if len(seen) > MAX_MODS + 1:
@@ -284,12 +294,49 @@ def _titles(ids: Iterable[str]) -> dict[str, str]:
 
 _COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge, "=": operator.eq}
 _NUMBER = r"[0-9]{1,10}(?:\.[0-9]{1,10})*(?:\+[A-Za-z0-9.-]+)?"
+_INTERVAL = r"([\[(])([^\[\]()'\"]*)([\])])"
+
+
+def _parts(value: str) -> tuple[int, ...]:
+    numbers = [int(n) for n in value.partition("+")[0].split(".")]
+    while numbers and not numbers[-1]:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def _all(answers: Sequence[Optional[bool]]) -> Optional[bool]:
+    return False if False in answers else None if None in answers or not answers else True
+
+
+def _any(answers: Sequence[Optional[bool]]) -> Optional[bool]:
+    return True if True in answers else None if None in answers or not answers else False
+
+
+def _within(opening: str, body: str, closing: str, version: str) -> Optional[bool]:
+    """One interval of Forge's and NeoForge's: ``[1.0,2.0)``, ``[1.0]``, ``(,2.0]``."""
+    low, comma, high = body.partition(",")
+    if not comma:
+        if not low:
+            return None
+        opening, closing, high = "[", "]", low
+
+    def side(bound: str, sign: str) -> Optional[bool]:
+        if not bound:
+            return True
+        if not re.fullmatch(_NUMBER, bound) or not re.fullmatch(_NUMBER, version):
+            return None
+        return _COMPARISONS[sign](_parts(version), _parts(bound))
+
+    return _all([side(low, ">=" if opening == "[" else ">"), side(high, "<=" if closing == "]" else "<")])
 
 
 def _matches(constraint: str, version: str) -> Optional[bool]:
-    """None when it can't be told for sure. Fabric lists and || are alternatives, spaces mean AND."""
+    """None when it can't be told for sure. Fabric lists, || and intervals are alternatives, spaces mean AND."""
     if not constraint or len(constraint) > 1024:
         return None
+    packed = "".join(constraint.split())
+    if re.fullmatch(f"(?:{_INTERVAL},?)+", packed):
+        return _any([_within(*found, version) for found in re.findall(_INTERVAL, packed)])
     ranges = [constraint]
     if constraint.startswith("["):
         try:
@@ -298,12 +345,6 @@ def _matches(constraint: str, version: str) -> Optional[bool]:
             return None
         if not isinstance(ranges, list) or not all(isinstance(item, str) for item in ranges):
             return None
-
-    def parts(value: str) -> tuple[int, ...]:
-        numbers = [int(n) for n in value.partition("+")[0].split(".")]
-        while numbers and not numbers[-1]:
-            numbers.pop()
-        return tuple(numbers)
 
     def matches(term: str) -> Optional[bool]:
         if term == "*":
@@ -316,22 +357,18 @@ def _matches(constraint: str, version: str) -> Optional[bool]:
             have = [int(n) for n in version.partition("+")[0].split(".")]
             return (have + [0] * len(wanted))[:len(wanted)] == wanted
         match = re.fullmatch(rf"(<=|>=|=|<|>)?({_NUMBER})", term)
-        return _COMPARISONS[match[1] or "="](parts(version), parts(match[2])) if match else None
+        return _COMPARISONS[match[1] or "="](_parts(version), _parts(match[2])) if match else None
 
-    def every(group: str) -> Optional[bool]:
-        answers = [matches(term) for term in group.split()] or [None]
-        return False if False in answers else None if None in answers else True
-
-    groups = [every(group) for item in ranges for group in item.split("||")]
-    return True if True in groups else None if None in groups or not groups else False
+    return _any([_all([matches(term) for term in group.split()]) for item in ranges for group in item.split("||")])
 
 
 def _conflict(left: Jar, right: Jar) -> bool:
     if {left.mod_id, right.mod_id} == {"sodium", "vulkanmod"}:
         return True  # Two renderers. Builds for older Minecraft don't say so.
-    return left.mod_id != right.mod_id and True in (
-        _matches(left.breaks.get(right.mod_id, ""), right.version),
-        _matches(right.breaks.get(left.mod_id, ""), left.version))
+    return left.mod_id != right.mod_id and any(
+        _matches(one.breaks.get(other.mod_id, ""), other.version)
+        or any(one.breaks.get(name) == "*" for name in other.aliases - {one.mod_id} - one.aliases)
+        for one, other in ((left, right), (right, left)))
 
 
 def _wrong_version(jar: Jar, needed: Jar) -> bool:
@@ -355,22 +392,32 @@ class _Changes:
     """Moves files into the mods folder and can take every move back."""
 
     def __init__(self) -> None:
-        self._undo: list[Callable[[], object]] = []
+        self._undo: list[tuple[Path, Callable[[], object]]] = []
 
     def add(self, source: Path, target: Path) -> None:
         disk.rename(source, target)
-        self._undo.append(lambda: target.unlink(missing_ok=True))
+        self._undo.append((target, lambda: target.unlink(missing_ok=True)))
 
     def rename(self, source: Path, target: Path) -> None:
         disk.rename(source, target)
-        self._undo.append(lambda: disk.rename(target, source))
+        self._undo.append((target, lambda: disk.rename(target, source)))
 
     def undo(self) -> None:
+        """Take it all back. Says so when another program would not let go of a file."""
+        left = []
         while self._undo:
-            try:
-                self._undo.pop()()
-            except OSError:
-                continue
+            target, action = self._undo.pop()
+            for attempt in range(5):  # A scanner may look at a new file for a moment.
+                try:
+                    action()
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            else:
+                left.append(target.name)
+        if left:
+            raise ModError(f"This stopped halfway, and another app is still using {', '.join(left)}. "
+                           "Close Minecraft and that app, then delete it or switch it off in Mods.")
 
 
 def _fetch(file: ModFile, stage: Path, folder: Path, on_progress: Optional[ProgressCallback]) -> Optional[Path]:

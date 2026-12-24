@@ -9,6 +9,7 @@
   var found = null;      // {id, name, version, size, file} of the chosen zip; the zip itself stays in Python
   var fits = "";         // "same", "newer", "older" or "unknown" once checked for the chosen instance
   var goal = null;       // the {version, variant} it goes to
+  var shown = null;      // the id of the zip that goal was chosen for
   var importing = false;
 
   function size(bytes) {
@@ -71,11 +72,18 @@
     if (!found) return;
     name.textContent = found.name;
     about.textContent = [found.version || t("Unknown version"), size(found.size), found.file].join(" · ");
+    var kept = shown === found.id && goal; // Drawing the tab again must not change where it goes.
+    shown = found.id;
     goal = { version: place.selection.version, variant: place.selection.variant };
     where.replaceChildren.apply(where, choices().map(function (row) {
       return h("option", { value: row.version + "|" + row.variant, text: row.label });
     }));
     where.selectedIndex = 0;
+    if (kept) Array.prototype.forEach.call(where.options, function (option) {
+      if (option.value !== kept.version + "|" + kept.variant) return;
+      where.value = option.value;
+      goal = kept = { version: kept.version, variant: kept.variant };
+    });
     check();
   }
 

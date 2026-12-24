@@ -890,8 +890,12 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, Scr
 
     # -- job bookkeeping: busy state, status line, progress bar --------------
 
-    def _claim(self) -> bool:
-        """Take the busy flag, or report that something else already has it."""
+    def _claim(self, before: Optional[Callable[[], None]] = None) -> bool:
+        """Take the busy flag, or report that something else already has it.
+
+        ``before`` runs once it is taken and before the page hears of it, so
+        that a Cancel that answers at once finds something to cancel.
+        """
         # Keep the page's transitions in order without holding the state
         # lock across a call to WebView.
         with self._busy_events:
@@ -899,6 +903,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, Scr
                 if self._busy:
                     return False
                 self._busy = True
+            if before is not None:
+                before()
             self._push("job", "onBusy", True)
         return True
 
@@ -3439,7 +3445,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, Scr
             event = "onError"
             payload = "Could not load your skin. Close the panel and try again."
         with self._folder_lock:
-            if self._skin_current(uuid, generation):
+            if self._skin_current(uuid, generation) and turn == self._skin_turn:
                 if event == "onProfile":
                     picture = payload["skin"] and base64.b64decode(payload["skin"].partition(",")[2])
                     self._worn = (uuid, picture, payload["variant"])
@@ -3473,6 +3479,8 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, WorldsApi, StorageApi, Scr
                 profile = skins.get_profile(token)
             except skins.SkinAuthExpired:
                 profile = skins.get_profile(self._renew_for(uuid, generation).access_token)
+            if not skins.same_player(profile.uuid, uuid):
+                raise AuthError("This is a different Minecraft account. Sign in to the selected account and try again.")
         except AccountNeedsSignIn as exc:
             return cached(f"{exc} Click your name at the top right to sign in again.", offline=False)
         except skins.SkinOffline:

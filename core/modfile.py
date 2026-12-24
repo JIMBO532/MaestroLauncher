@@ -46,7 +46,7 @@ class Manifest:
     hard_breaks: tuple[str, ...] = ()  # those that can never run beside it
     packed: tuple[str, ...] = ()  # jars inside this one
     client: bool = True
-    ranges: dict[str, str] = field(default_factory=dict)  # which versions of what it needs (Fabric and Quilt)
+    ranges: dict[str, str] = field(default_factory=dict)  # which versions of what it needs, as its loader writes them
 
 
 def read(archive: zipfile.ZipFile, loader: Optional[str] = None) -> Manifest:
@@ -122,6 +122,8 @@ def _quilt(data: dict) -> Manifest:
         for entry in loader.get(key) if isinstance(loader.get(key), list) else ():
             if isinstance(entry, dict) and not entry.get("optional") and not entry.get("unless"):
                 versions = entry.get("versions", "*")
+                if isinstance(versions, list) and all(isinstance(item, str) for item in versions):
+                    versions = str(versions)  # Any of them, like a list of Fabric's.
                 found.append((_text(entry.get("id")).split(":")[-1], versions if isinstance(versions, str) else "?"))
             elif isinstance(entry, str):
                 found.append((entry.split(":")[-1], "*"))
@@ -134,7 +136,8 @@ def _quilt(data: dict) -> Manifest:
         meta.get("icon"), "" if minecraft == "?" else minecraft, tuple(name for name, _ in entries("provides")),
         _wanted(list(needs)), breaks, tuple(name for name, versions in breaks.items() if versions == "*"),
         tuple(_names(loader.get("jars"))), _table(data.get("minecraft")).get("environment") != "dedicated_server",
-        needs,
+        # A version without a sign may stand for newer ones too, so it can't say what surely does not fit.
+        {name: versions for name, versions in needs.items() if not re.search(r"(^|[\s'\"|])\d", versions)},
     )
 
 
@@ -153,7 +156,7 @@ def _forge(text: str, archive: zipfile.ZipFile) -> Manifest:
     if not listed:
         raise ValueError("no mods in it")
     mod, own = listed[0], {_text(entry.get("modId")) for entry in listed}
-    needs, breaks, minecraft = [], {}, ""
+    needs, breaks, ranges, minecraft = [], {}, {}, ""
     dependencies = _table(data.get("dependencies"))
     for entry in (entry for owner in own for entry in _tables(dependencies.get(owner))):
         name, kind = _text(entry.get("modId")), _text(entry.get("type")).lower()
@@ -164,6 +167,10 @@ def _forge(text: str, archive: zipfile.ZipFile) -> Manifest:
             breaks[name] = "*" if versions in _EVERY else versions
         elif kind == "required" or (not kind and entry.get("mandatory", True) is True):
             needs.append(name)
+            # Anything but an interval is only a recommendation. Minecraft's proves nothing: NeoForge for
+            # 1.21.1 also takes mods written for 1.21, and Iris for 1.21.1 asks for [1.21,1.21.1).
+            if name != "minecraft" and versions.startswith(("[", "(")):
+                ranges[name] = versions
             exact = re.fullmatch(r"\[([^,\[\]()]+)\]", versions)
             if name == "minecraft" and exact:
                 minecraft = exact.group(1).strip()
@@ -173,6 +180,7 @@ def _forge(text: str, archive: zipfile.ZipFile) -> Manifest:
         _text(mod.get("description")).strip(), mod.get("logoFile") or data.get("logoFile"), minecraft,
         tuple(dict.fromkeys([*own, *aliases])), _wanted([name for name in needs if name not in own]), breaks,
         tuple(name for name, versions in breaks.items() if versions == "*"), _packed(archive),
+        ranges=ranges,
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import threading
@@ -265,6 +266,93 @@ class Bundles(unittest.TestCase):
                 self.install(*args, cancel_event=cancel)
             self.assertGreaterEqual(len(moved), 4, "the disabled jar was switched back off")
             self.assertEqual(self.files(), before)
+
+    def test_a_file_that_cannot_be_taken_back_is_named(self) -> None:
+        self.add("one")
+        self.add("two")
+        cancel, real, held = threading.Event(), disk.rename, []
+
+        def rename(source, target):
+            real(source, target)
+            if not held:
+                held.append(open(target, "rb"))  # An antivirus that never lets go.
+                cancel.set()
+
+        try:
+            with patch.object(disk, "rename", rename), self.assertRaisesRegex(mods.ModError, "still using one-1.0.0.jar"):
+                self.install("ONE", "TWO", cancel_event=cancel)
+        finally:
+            held[0].close()
+
+    def test_a_mod_already_there_must_work_too(self) -> None:
+        self.put("lib.jar", jar("lib", depends={"child": "*"}))
+        self.put("other.jar", jar("other", depends={"nowhere": "*"}))
+        self.add("foo", jar("foo", depends={"lib": "*", "other": "*"}))
+        self.add("child")
+        report = self.install("FOO")
+        self.assertEqual((report.installed, report.needed, report.skipped), (("Foo",), ("Child",), ()))
+
+    def test_the_same_mod_for_another_loader_does_not_count(self) -> None:
+        wrong = archive({"META-INF/mods.toml": '[[mods]]\nmodId="lib"\nversion="1"'})
+        self.api.add("lib", "LIB", wrong, version="0.9.0", loaders=["forge"])
+        self.api.add("lib", "LIB", jar("lib"))
+        self.add("foo", requires=["LIB"])
+        for name in ("forge.jar", "forge.jar.disabled"):
+            self.put(name, wrong)
+            report = self.install("FOO")
+            self.assertEqual((report.installed, report.needed, report.enabled), (("Foo",), ("Lib",), ()))
+            for path in self.folder.iterdir():
+                path.unlink()
+
+    def test_incompatible_on_modrinth(self) -> None:
+        self.add("lamp")
+        self.add("torch", dependencies=[{"project_id": "LAMP", "dependency_type": "incompatible"}])
+        for chosen, there in ((("LAMP", "TORCH"), False), (("TORCH",), True)):
+            report = self.install(*chosen)
+            self.assertEqual([mod.reason for mod in report.skipped], ["Torch can't run together with Lamp."], there)
+        self.assertEqual(set(self.files()), {"lamp-1.0.0.jar"})
+
+    def test_a_range_of_minecraft_versions(self) -> None:
+        self.add("new", jar("new", depends={"minecraft": ">=1.22"}))
+        self.add("fits", jar("fits", depends={"minecraft": ">=1.21 <1.22"}))
+        self.add("off", jar("off", depends={"minecraft": ">=1.22"}))
+        self.put("off.jar.disabled", self.api.files["off-1.0.0.jar"])
+        report = self.install("NEW", "FITS", "OFF")
+        self.assertEqual((report.installed, report.enabled), (("Fits",), ()))
+        self.assertEqual([mod.reason for mod in report.skipped], ["New is built for Minecraft >=1.22.", "Off is built for Minecraft >=1.22."])
+        neo = archive({"META-INF/neoforge.mods.toml": '[[mods]]\nmodId="iris"\nversion="1"\n[[dependencies.iris]]\n'
+                       'modId="minecraft"\ntype="required"\nversionRange="[1.21,1.21.1)"'})
+        self.add("iris", neo, loaders=["neoforge"])
+        self.assertEqual(self.install("IRIS", loader="neoforge").installed, ("Iris",), "NeoForge itself takes it")
+
+    def test_what_a_packed_mod_needs(self) -> None:
+        def toml(name: str, needs: str = "") -> str:
+            more = f'\n[[dependencies.{name}]]\nmodId="{needs}"\ntype="required"' if needs else ""
+            return f'[[mods]]\nmodId="{name}"\nversion="1"{more}'
+
+        inner = archive({"META-INF/neoforge.mods.toml": toml("lib", "child")})
+        self.add("lamp", archive({"META-INF/neoforge.mods.toml": toml("lamp", "lib"), "lib.jar": inner,
+                                  "META-INF/jarjar/metadata.json": {"jars": [{"path": "lib.jar"}]}}), loaders=["neoforge"])
+        self.add("child", archive({"META-INF/neoforge.mods.toml": toml("child")}), loaders=["neoforge"])
+        self.put("mine.jar", self.api.files["lamp-1.0.0.jar"])
+        self.assertEqual([mod.mod_id for mod in dependencies.missing_mods(self.root, "neoforge")], ["child"])
+        (self.folder / "mine.jar").unlink()
+        self.assertEqual(self.install("LAMP", loader="neoforge").needed, ("Child",))
+
+    def test_a_skipped_choice_another_one_brings(self) -> None:
+        old = self.add("lib")
+        self.add("lib", jar("lib", "2", depends={"nowhere": "*"}), version="2")
+        self.add("lamp", dependencies=[{"project_id": "LIB", "dependency_type": "required", "version_id": old["id"]}])
+        report = self.install("LIB", "LAMP")
+        self.assertEqual((set(report.installed), report.skipped), ({"Lib", "Lamp"}, ()))
+
+    def test_leftovers_of_a_killed_install(self) -> None:
+        self.add("one")
+        left = self.root / ".candidate-abcd1234"
+        left.mkdir()
+        os.utime(left, (1, 1))
+        self.install("ONE")
+        self.assertFalse(left.exists())
 
 
 if __name__ == "__main__":

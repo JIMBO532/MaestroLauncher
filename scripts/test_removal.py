@@ -64,6 +64,43 @@ class Base(unittest.TestCase):
         return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
 
 
+class Hunted(Base):
+    def test_worlds_are_worlds_however_windows_spells_them(self) -> None:
+        folder = installer.variant_instance("1.20.1", "vanilla", self.game)
+        put(folder / "Saves" / "Mine" / "LEVEL.DAT")
+        self.assertEqual(removal.contents(self.source(folder, True)).worlds, ("Mine",))
+
+    def test_packs_and_screenshots_that_are_not_shared_yet_stop_it(self) -> None:
+        folder = installer.variant_instance("1.20.1", "vanilla", self.game)
+        picture = put(folder / "screenshots" / "a.png")
+        with self.assertRaises(InstanceError):
+            removal.delete(self.source(folder, True))
+        self.assertTrue(picture.is_file())
+        installer.link_shared_data(folder, self.game)  # what Play does
+        removal.delete(self.source(folder, True))
+        self.assertTrue((self.shared / "screenshots" / "a.png").is_file())
+
+    def test_a_scanner_in_the_middle_does_not_hide_the_instance(self) -> None:
+        real, calls = os.rename, []
+
+        def busy(source, target):
+            calls.append(1)
+            if 1 < len(calls) < 14:
+                raise PermissionError(13, "in use")
+            real(source, target)
+
+        with patch.object(os, "rename", side_effect=busy):
+            removal.delete(self.named)
+        self.assertEqual([p.name for p in self.bin.iterdir()], [self.item.directory.name])
+
+    def test_an_instance_left_under_the_test_name_comes_back(self) -> None:
+        hidden = self.item.directory.with_name(f".deleting-{self.item.directory.name}")
+        self.item.directory.rename(hidden)
+        removal.recover(self.game)
+        self.assertEqual([item.name for item in instances.list_instances(self.game)], ["Quiet Valley"])
+        self.assertFalse(hidden.exists())
+
+
 class Removal(Base):
     def test_what_would_go(self) -> None:
         found = removal.contents(self.named)

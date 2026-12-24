@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from core import storage
+from core import profiles, storage
 from core.instances import InstanceError
 from gui_web.api_extra import BUSY_MESSAGE
 from gui_web.api_instances import IO_MESSAGE
@@ -22,11 +22,11 @@ class StorageApi:
 
     def storage_scan(self, keep_backups: int = 3, version: str = "") -> dict:
         """The answer arrives as storage.onReport. ``version`` is the one beside Play, which stays."""
-        return self._spawn("maestro-storage", self._storage_scan_worker, self._x_game_dir(), keep_backups, str(version))
+        return self._spawn("maestro-storage", self._storage_scan_worker, *self._folder_snapshot(), keep_backups, str(version))
 
-    def _storage_scan_worker(self, directory: Path, keep: int, version: str) -> None:
+    def _storage_scan_worker(self, directory: Path, generation: int, keep: int, version: str) -> None:
         try:
-            report = storage.scan(directory, keep, [version])
+            report = storage.scan(directory, keep, [version], profiles.javas(self._x_data_dir(), directory))
             payload = {
                 "keep": keep, "totals": [{"label": label, "size": size} for label, size in report.totals],
                 "items": [{"id": item.id, "label": item.label, "size": item.size, "count": item.count, "usedBy": item.used_by}
@@ -37,7 +37,7 @@ class StorageApi:
         except Exception:  # noqa: BLE001 -- the page must still hear back
             LOG.exception("Measuring the game folder failed")
             payload = {"error": IO_MESSAGE}
-        self._push("storage", "onReport", payload)
+        self._while_current(generation, lambda: self._push("storage", "onReport", payload))
 
     def storage_clean(self, ids: list, keep_backups: int = 3, version: str = "") -> dict:
         if not isinstance(ids, list) or not ids or not all(isinstance(item, str) for item in ids):
@@ -51,7 +51,8 @@ class StorageApi:
         try:
             if self._game_running():
                 raise InstanceError("Close Minecraft first, then clean up.")
-            done = storage.clean(directory, ids, keep, [version], on_progress=self._reporter())
+            done = storage.clean(directory, ids, keep, [version], on_progress=self._reporter(),
+                                 javas=profiles.javas(self._x_data_dir(), directory))
             parts = []
             if done.freed:
                 parts.append(f"{_size(done.freed)} freed.")

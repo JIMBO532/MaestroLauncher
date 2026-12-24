@@ -125,6 +125,13 @@ def set_java(data: Path, game: Path, version: str, variant: str, selected: Optio
     _set(data, game, version, variant, "java", java)
 
 
+def javas(data: Path, game: Path) -> list[str]:
+    """Every java.exe an instance here was told to use."""
+    with _LOCK:
+        records = _load(_file(data, game))
+    return [record["java"] for record in records.values() if isinstance(record.get("java"), str)]
+
+
 def forget(data: Path, game: Path, version: str, variant: str) -> None:
     """The settings and play history of an instance that was deleted."""
     with _LOCK:

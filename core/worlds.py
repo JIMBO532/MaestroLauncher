@@ -67,9 +67,12 @@ def _read(stream: BinaryIO, count: int) -> bytes:
 
 def _read_string(stream: BinaryIO) -> str:
     (length,) = struct.unpack(">H", _read(stream, 2))
-    # NBT strings are modified UTF-8; for the fields read here plain UTF-8 is
-    # identical, and a world name with an unusual byte is not worth failing over.
-    return _read(stream, length).decode("utf-8", errors="replace")
+    raw = _read(stream, length)
+    try:
+        # Java writes an emoji as two halves, each encoded on its own.
+        return raw.decode("utf-8", "surrogatepass").encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeError:  # A world name with an unusual byte is not worth failing over.
+        return raw.decode("utf-8", errors="replace")
 
 
 def _read_payload(stream: BinaryIO, tag: int) -> Any:
@@ -149,7 +152,7 @@ class World:
 
     name: str
     folder: str
-    data_version: int
+    data_version: int  # 0 before Minecraft 1.9, which had no number yet
     version_name: str
 
 
@@ -174,7 +177,7 @@ def read_world(folder: Path | str) -> Optional[World]:
 
     raw_data_version = data.get("DataVersion")
     if not isinstance(raw_data_version, int):
-        return None
+        raw_data_version = 0
 
     return World(
         name=str(data.get("LevelName") or path.name),

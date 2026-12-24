@@ -310,16 +310,10 @@ def find(cancel: Optional[threading.Event] = None) -> list[Found]:
 
 
 def _in_use(found: Found) -> bool:
-    """Minecraft holds a lock in each world it has open, and Windows then refuses to read that file."""
-    for lock in (found.game / "saves").glob("*/session.lock"):
-        try:
-            with lock.open("rb") as handle:
-                handle.read(1)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return True
-    return False
+    try:
+        return any(backups.is_open(world) for world in (found.game / "saves").iterdir() if not transfer.is_link(world))
+    except OSError:
+        return False
 
 
 def bring(
@@ -329,7 +323,7 @@ def bring(
     """Copy one instance. The original stays as it is, and a copy that stops halfway is removed."""
     if found.problem:
         raise InstanceError(found.problem)
-    if not found.folder.is_dir():
+    if not (found.game if found.size else found.folder).is_dir():
         raise InstanceError("Its folder is not there any more. Look for instances again.")
     if _in_use(found):
         raise InstanceError("One of its worlds is open. Close Minecraft first, then try again.")

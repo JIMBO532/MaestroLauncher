@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -121,12 +123,15 @@ def _version_items(game: Path, selected: Iterable[str]) -> list[Item]:
 # -- Java ------------------------------------------------------------------------------
 
 
-def _java_items(game: Path) -> list[Item]:
+def _java_items(game: Path, javas: Iterable[str]) -> list[Item]:
+    """``javas`` are the java.exe files that instances were told to use."""
     needed: dict[str, str] = {}
+    unread = False
     for base, members in _versions(game).items():
         for _, data in members:
             if data.get("inheritsFrom"):
                 continue
+            unread = unread or not data
             java = data.get("javaVersion")
             component = java.get("component") if isinstance(java, dict) else None
             needed.setdefault(component if isinstance(component, str) else "jre-legacy", base)
@@ -135,6 +140,10 @@ def _java_items(game: Path) -> list[Item]:
         if not path.is_dir():
             continue
         why = f"Used by Minecraft {needed[path.name]}" if path.name in needed else ""
+        if not why and any(Path(java).is_relative_to(path) for java in javas):
+            why = "Chosen for one of your instances"
+        if not why and unread:
+            why = "One of your versions could not be read"
         if not why and not (RUNTIME.fullmatch(path.name) and _regular(game, path)):
             why = "Not from Minecraft"
         found.append(Item(f"java:{path.name}", f"Java ({path.name.removeprefix('java-runtime-')})", worldfiles._size(path), why))
@@ -156,18 +165,31 @@ def _logs(game: Path) -> list[Path]:
     return found
 
 
-def _old_backups(game: Path, keep: int) -> list[tuple[Path, int]]:
-    """Backups that are not among the newest ``keep`` of any world in them."""
+def _intact(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return archive.testzip() is None
+    except (OSError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
+        return False
+
+
+def _old_backups(game: Path, keep: int, *, check: bool = False) -> list[tuple[Path, int]]:
+    """Backups that are not among the newest ``keep`` of any world in them.
+
+    ``check`` reads those newest ones to the end, which takes a while: a damaged one does not count.
+    """
     seen: dict[tuple[bytes, str], int] = {}
     old = []
     for archive in worldfiles.list_archives(game):  # newest first; damaged ones are not in it, so they stay
-        kept = False
-        for folder, _, _ in archive.worlds:
-            world = archive.origin, folder.casefold()
-            seen[world] = seen.get(world, 0) + 1
-            kept = kept or seen[world] <= keep
-        if not kept:
-            old.append((game / backups.FOLDER / archive.name, archive.size))
+        path = game / backups.FOLDER / archive.name
+        inside = [(archive.origin, folder.casefold()) for folder, _, _ in archive.worlds]
+        if not archive.origin:
+            continue  # From before that was written down. Another instance's world can have the same name.
+        if all(seen.get(world, 0) >= keep for world in inside):
+            old.append((path, archive.size))
+        elif not check or _intact(path):
+            for world in inside:
+                seen[world] = seen.get(world, 0) + 1
     return old
 
 
@@ -177,19 +199,20 @@ def _checked_keep(keep: int) -> int:
     return keep
 
 
-def scan(game: Path, keep_backups: int = 3, selected: Iterable[str] = ()) -> Report:
-    """Measure everything. ``selected`` are Minecraft versions that stay whatever happens."""
+def scan(game: Path, keep_backups: int = 3, selected: Iterable[str] = (), javas: Iterable[str] = ()) -> Report:
+    """Measure everything. ``selected`` are Minecraft versions that stay whatever happens, ``javas`` java.exe files."""
     keep = _checked_keep(keep_backups)
-    versions, java = _version_items(game, selected), _java_items(game)
+    versions, java = _version_items(game, selected), _java_items(game, tuple(javas))
     logs, old = _logs(game), _old_backups(game, keep)
     log_size = sum(size for size in map(_file_size, logs))
     shared = installer.shared_data_directory(game)
     worlds = sum(worldfiles._size(path) for path in (shared / "saves", game / "saves"))
+    in_instances = sum(_file_size(path) for path in logs if path.is_relative_to(game / installer.INSTANCES_DIRNAME))
     own_worlds = sum(worldfiles._size(path / "saves") for path in _children(game / installer.INSTANCES_DIRNAME)
                      if _regular(game, path / "saves"))
     totals = (
         ("Worlds", worlds + own_worlds),
-        ("Mods, packs and settings", worldfiles._size(game / installer.INSTANCES_DIRNAME) - own_worlds
+        ("Mods, packs and settings", worldfiles._size(game / installer.INSTANCES_DIRNAME) - own_worlds - in_instances
          + worldfiles._size(shared) - worldfiles._size(shared / "saves")),
         ("Minecraft versions", sum(item.size for item in versions)),
         ("Shared game files", worldfiles._size(game / "assets") + worldfiles._size(game / "libraries")),
@@ -221,11 +244,11 @@ class Cleaned:
 
 def clean(
     game: Path, ids: Iterable[str], keep_backups: int = 3, selected: Iterable[str] = (),
-    on_progress: Optional[installer.ProgressCallback] = None,
+    on_progress: Optional[installer.ProgressCallback] = None, javas: Iterable[str] = (),
 ) -> Cleaned:
     """Delete what was picked, if a fresh look still says it can go. The caller makes sure no game runs."""
     keep, picked = _checked_keep(keep_backups), set(ids)
-    chosen = [item for item in scan(game, keep, selected).items if item.id in picked and not item.used_by]
+    chosen = [item for item in scan(game, keep, selected, javas).items if item.id in picked and not item.used_by]
     if not chosen:
         raise InstanceError("Nothing to clean up any more. Look again.")
     freed = binned = 0
@@ -239,7 +262,7 @@ def clean(
             members = sorted(_versions(game)[name], key=lambda member: not member[1].get("inheritsFrom"))
             targets = [path for path, _ in members]
         elif kind == "backups":
-            targets = [path for path, _ in _old_backups(game, keep)]
+            targets = [path for path, _ in _old_backups(game, keep, check=True)]
         else:
             targets = _logs(game) if kind == "logs" else [game / "runtime" / name]
         for path in targets:

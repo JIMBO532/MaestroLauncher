@@ -42,14 +42,14 @@ class WorldsApi:
 
     def worlds_list(self, version: str, variant: str) -> dict:
         """Sizes of big worlds take a moment, so the list arrives as worlds.onList."""
-        directory = self._x_game_dir()
+        directory, generation = self._folder_snapshot()
         try:
             source = self._instance_source(directory, version, variant)
         except (InstanceError, LaunchError) as exc:
             return {"ok": False, "error": str(exc)}
-        return self._spawn("maestro-worlds", self._worlds_worker, directory, source, version, variant)
+        return self._spawn("maestro-worlds", self._worlds_worker, directory, generation, source, version, variant)
 
-    def _worlds_worker(self, directory: Path, source: Source, version: str, variant: str) -> None:
+    def _worlds_worker(self, directory: Path, generation: int, source: Source, version: str, variant: str) -> None:
         payload = {"version": version, "variant": variant}
         try:
             payload |= {
@@ -69,7 +69,8 @@ class WorldsApi:
         except Exception:  # noqa: BLE001 -- the page must still hear back
             LOG.exception("Listing worlds failed")
             payload["error"] = IO_MESSAGE
-        self._push("worlds", "onList", payload)
+        # The buttons in the list act on the current folder, so a list of the one before must not arrive.
+        self._while_current(generation, lambda: self._push("worlds", "onList", payload))
 
     def world_action(
         self, action: str, version: str, variant: str, root: str, folder: str, backup: str = "", as_copy: bool = False,

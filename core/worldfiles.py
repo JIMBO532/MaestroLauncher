@@ -164,7 +164,7 @@ def delete(source: Source, root: str, folder: str) -> None:
     try:
         aside = saves / _free_name(saves, f"{folder} - deleting")
         disk.rename(world, aside)  # Fails while anything in it is open.
-        disk.rename(aside, world)
+        disk.rename(aside, world, seconds=10)  # A virus scanner may be looking at it.
     except OSError as exc:
         raise InstanceError(f"Could not delete the world. {disk.explain(exc)}") from exc
     if not disk.recycle(world, ask_before_erasing=True):
@@ -196,6 +196,14 @@ def _archive_path(game: Path, name: str) -> Path:
     if not path.is_file():
         raise InstanceError("That backup is not there any more. Refresh the list.")
     return path
+
+
+def _origin(archive: Path) -> bytes:
+    try:
+        with zipfile.ZipFile(archive) as saved:
+            return saved.comment
+    except (OSError, zipfile.BadZipFile):
+        return b""
 
 
 def list_archives(game: Path) -> list[Archive]:
@@ -257,7 +265,10 @@ def restore(
     """Put one world of a backup back. The world it replaces is saved first."""
     archive = _archive_path(source.game, archive_name)
     places = roots(source)
-    saves = next((path for path in places.values() if (path / folder).exists()), next(iter(places.values())))
+    with_it = [path for path in places.values() if (path / folder).exists()]
+    if len(with_it) > 1:  # A world of this version and a shared one can have the same name.
+        with_it.sort(key=lambda path: backups.origin(source.game, path) != _origin(archive))
+    saves = (with_it or list(places.values()))[0]
     checked_path(source.game, saves)
     try:
         saves.mkdir(parents=True, exist_ok=True)
@@ -293,7 +304,10 @@ def _swap(
     try:
         disk.rename(fresh, current)
     except OSError:
-        disk.rename(aside, current)
+        try:
+            disk.rename(aside, current, seconds=10)
+        except OSError as exc:
+            raise InstanceError(f"Could not put your world back. It is safe in the folder {backups.FOLDER}, as {aside.name}.") from exc
         raise
     disk.recycle(aside, ask_before_erasing=safety is None)  # If it stays, it is in the backups folder, which is a fine place for it.
     return safety

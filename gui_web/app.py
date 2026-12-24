@@ -76,6 +76,7 @@ from core import (
     mrpack,
     net,
     preflight,
+    removal,
     profiles,
     repair,
     singleton,
@@ -1204,6 +1205,7 @@ class Api(ModsApi, BundlesApi, ExtraApi, InstanceApi, TransferApi, WorldsApi, St
             if self._game_running():
                 return None
             if version is None:
+                removal.recover(directory)
                 notes = migration.migrate_all(directory)
             else:
                 notes = migration.migrate_version(version, directory)

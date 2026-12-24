@@ -46,6 +46,27 @@ class Bridge(unittest.TestCase):
     def chosen(self, *items: str) -> dict:
         return {"version": OLD, "variant": self.item.variant, "items": list(items)}
 
+    def test_a_list_of_the_folder_before_never_arrives(self) -> None:
+        """Its buttons would delete what has the same name in the folder that is open now."""
+        jobs = []
+        self.api._spawn = lambda name, target, *args: (jobs.append(lambda: target(*args)), {"ok": True})[1]
+        asks = (lambda: self.api.worlds_list(*self.at), self.api.screenshots_list, self.api.storage_scan, lambda: self.api.mods_list(*self.at))
+        events = ["worlds.onList", "screenshots.onList", "storage.onReport", "modManager.onList"]
+        lists = lambda: [f"{call.args[0]}.{call.args[1]}" for call in self.api._push.call_args_list if call.args[1] in ("onList", "onReport")]  # noqa: E731
+        for ask in asks:
+            ask()
+        for job in jobs:
+            job()
+        self.assertEqual(lists(), events)
+        jobs.clear()
+        self.api._push.reset_mock()
+        for ask in asks:
+            ask()
+        self.assertTrue(self.api.set_game_folder(str(self.root / "other"))["changed"])
+        for job in jobs:
+            job()
+        self.assertEqual(lists(), [])
+
     def test_settings(self) -> None:
         self.assertEqual(self.api.settings_look(*self.at, NEW), {"ok": True, "items": ["options"], "fits": "older"})
         self.api.instance_action("create", NEW, "", "Second", "fabric", self.chosen("options"))

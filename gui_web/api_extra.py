@@ -257,15 +257,15 @@ class ExtraApi:
         with self._x_lock:
             self._x_mods_generation += 1
             generation = self._x_mods_generation
-        result = self._spawn("maestro-mods-list", self._x_mods_list_worker, version, variant, key, generation)
+        result = self._spawn("maestro-mods-list", self._x_mods_list_worker, *self._folder_snapshot(), version, variant, key, generation)
         result["key"] = key
         return result
 
-    def _x_mods_list_worker(self, version: str, variant: str, key: str, generation: int) -> None:
+    def _x_mods_list_worker(self, directory: Path, folder: int, version: str, variant: str, key: str, generation: int) -> None:
         def current() -> bool:
-            return generation == self._x_mods_generation
+            # The buttons in the list act on the current folder.
+            return generation == self._x_mods_generation and folder == self._folder_snapshot()[1]
 
-        directory = self._x_game_dir()
         try:
             target = self._x_resolve_instance(version, variant, directory)
         except _Refusal as exc:

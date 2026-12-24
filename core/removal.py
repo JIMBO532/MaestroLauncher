@@ -17,6 +17,9 @@ from core import disk, installer
 from core.instances import InstanceError, Source, checked_path
 
 
+_TEST_PREFIX = ".deleting-"
+
+
 @dataclass(frozen=True)
 class Contents:
     worlds: tuple[str, ...]  # its own ones, which would go too
@@ -65,9 +68,9 @@ def contents(source: Source) -> Contents:
             for path, info in _walk(source.folder):
                 size += info.st_size if stat.S_ISREG(info.st_mode) else 0
                 parts = path.relative_to(source.folder).parts
-                if len(parts) == 3 and parts[0] == "saves" and parts[2] == "level.dat":
+                if len(parts) == 3 and parts[0].casefold() == "saves" and parts[2].casefold() == "level.dat":
                     worlds.add(parts[1])
-                if len(parts) == 2 and parts[0] == "mods" and parts[1].lower().endswith((".jar", ".jar.disabled")):
+                if len(parts) == 2 and parts[0].casefold() == "mods" and parts[1].lower().endswith((".jar", ".jar.disabled")):
                     mods += 1
     except OSError as exc:
         raise InstanceError(f"Could not read this instance. {disk.explain(exc)}") from exc
@@ -86,10 +89,12 @@ def delete(source: Source) -> None:
                 raise InstanceError(f"{path.relative_to(folder)} leads to another folder. Remove that link yourself first, so nothing outside is deleted.")
         if source.shared and contents(source).worlds:
             raise InstanceError("This version still has worlds of its own. Press Play once so they move to the shared worlds, then try again.")
+        if source.shared and _not_shared_yet(folder):
+            raise InstanceError("This version still has packs or screenshots of its own. Press Play once so they move to the shared ones, then try again.")
         # Fails when anything in it is open, before anything has changed.
-        probe = folder.with_name(f".deleting-{folder.name}")
+        probe = folder.with_name(_TEST_PREFIX + folder.name)
         disk.rename(folder, probe)
-        disk.rename(probe, folder)
+        disk.rename(probe, folder, seconds=10)  # A virus scanner may be looking at it.
     except OSError as exc:
         raise InstanceError(f"Could not delete this instance. {disk.explain(exc)}") from exc
     removed = []
@@ -107,6 +112,22 @@ def delete(source: Source) -> None:
         for path in removed:
             _put_back(path)
         raise InstanceError(f"The instance was not deleted. {reason}")
+
+
+def _not_shared_yet(folder: Path) -> bool:
+    places = {folder / name for name in installer.SHARED_DIRECTORIES}
+    return any(not installer._is_directory_link(place) and place.is_dir() and any(place.iterdir()) for place in places)
+
+
+def recover(game: Path) -> None:
+    """An instance whose name was being tested when the launcher was closed gets it back."""
+    try:
+        for hidden in (game / installer.INSTANCES_DIRNAME).glob(_TEST_PREFIX + "*"):
+            folder = hidden.with_name(hidden.name.removeprefix(_TEST_PREFIX))
+            if not installer._is_directory_link(hidden) and not folder.exists():
+                disk.rename(hidden, folder)
+    except OSError:
+        pass  # The next start tries again.
 
 
 def _put_back(path: Path) -> None:

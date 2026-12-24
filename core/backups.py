@@ -65,6 +65,18 @@ def _private_file(name: str) -> bool:
         (".key", ".pem", ".pfx", ".dpapi"))
 
 
+def is_open(world: Path) -> bool:
+    """Minecraft holds a lock in each world it has open, and Windows then refuses to read that file."""
+    try:
+        with (world / "session.lock").open("rb") as handle:
+            handle.read(1)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def _scan(game: Path, saves: Path, names: list[str]) -> list[_File]:
     checked_path(game, saves)
     if saves.name != "saves" or not names:
@@ -76,6 +88,8 @@ def _scan(game: Path, saves: Path, names: list[str]) -> list[_File]:
         folder = checked_path(game, saves / name)
         if not checked_path(game, folder / "level.dat").is_file():
             raise InstanceError("A world changed since the last check. Close Minecraft and try again.")
+        if is_open(folder):
+            raise InstanceError("One of its worlds is open. Close Minecraft first, then try again.")
         stack = [folder]
         while stack:
             current = stack.pop()
@@ -116,6 +130,11 @@ def _matches(archive: Path, files: list[_File]) -> bool:
         return False
 
 
+def origin(game: Path, saves: Path) -> bytes:
+    """What a backup says about where its worlds were."""
+    return saves.relative_to(game).as_posix().encode("utf-8", "replace")[:1000]
+
+
 def save(
     game: Path, saves: Path, names: list[str], *,
     automatic: bool = False, on_progress: Optional[installer.ProgressCallback] = None,
@@ -150,7 +169,7 @@ def save(
                     report("Backing up worlds…", i, len(files) + 1)
                     archive.write(file.path, file.name)
                 # Two instances can each have a "New World": storage.py must not count them as one.
-                archive.comment = saves.relative_to(game).as_posix().encode("utf-8", "replace")[:1000]
+                archive.comment = origin(game, saves)
             report("Verifying world backup…", len(files), len(files) + 1)
             with zipfile.ZipFile(partial) as archive:
                 if archive.testzip() is not None:

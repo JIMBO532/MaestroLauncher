@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -198,6 +199,52 @@ class FromTheLauncher(Base):
         self.api.storage_clean(["logs"], 3, "")
         self.assertIn("Close Minecraft first", self.pushed("onCleaned")["error"])
         self.assertTrue(self.log.exists())
+
+
+
+class Hunted(Base):
+    def damage(self, name: str) -> None:
+        path = self.game / backups.FOLDER / name
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo("A/data")
+        raw = bytearray(path.read_bytes())
+        raw[info.header_offset + 30 + len("A/data") + 6] ^= 0xFF
+        path.write_bytes(raw)
+
+    def test_a_damaged_backup_does_not_stand_in_for_a_good_one(self) -> None:
+        oldest, good, newest = (self.backup("A") for _ in range(3))
+        self.damage(newest)
+        storage.clean(self.game, ["backups"], 1)
+        self.assertEqual({p.name for p in (self.game / backups.FOLDER).glob("Worlds-*")}, {good, newest})
+
+    def test_backups_that_do_not_say_whose_they_are_stay(self) -> None:
+        names = [self.backup("A") for _ in range(3)]
+        for name in names:
+            with zipfile.ZipFile(self.game / backups.FOLDER / name, "a") as archive:
+                archive.comment = b""
+        self.assertNotIn("backups", self.items(keep_backups=1))
+
+    def test_java_that_an_instance_was_told_to_use_stays(self) -> None:
+        java = self.game / "runtime" / "java-runtime-alpha" / "windows-x64" / "java-runtime-alpha" / "bin" / "java.exe"
+        self.assertFalse(self.items()["java:java-runtime-alpha"].used_by)
+        self.assertTrue(self.items(javas=[str(java)])["java:java-runtime-alpha"].used_by)
+        with self.assertRaises(InstanceError):
+            storage.clean(self.game, ["java:java-runtime-alpha"], javas=[str(java)])
+        self.assertTrue(java.is_file())
+
+    def test_no_java_goes_while_a_version_cannot_be_read(self) -> None:
+        put(self.game / "versions" / "1.21.1" / "1.21.1.json", b"{")
+        found = self.items()
+        self.assertTrue(all(item.used_by for key, item in found.items() if key.startswith("java:")))
+
+    def test_logs_are_counted_once(self) -> None:
+        def totals() -> dict:
+            return dict(storage.scan(self.game).totals)
+
+        before = totals()
+        put(self.item.directory / "logs" / "new.log", b"l" * 50)
+        after = totals()
+        self.assertEqual({key: after[key] - before[key] for key in after if after[key] != before[key]}, {"Logs": 50})
 
 
 if __name__ == "__main__":

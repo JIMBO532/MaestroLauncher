@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gzip
 import logging
+import msvcrt
 import os
 import struct
 import sys
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
 logging.getLogger("maestro").addHandler(logging.NullHandler())  # Never the user's launcher log.
-from core import backups, disk, installer, instances, worldfiles  # noqa: E402
+from core import backups, disk, installer, instances, worldfiles, worlds  # noqa: E402
 from core.instances import InstanceError, Source  # noqa: E402
 
 VERSION = "1.21.1"
@@ -90,6 +91,68 @@ class Base(unittest.TestCase):
                 info.filename = path  # ZipInfo tidies some names
                 file.writestr(info, data)
         return name
+
+
+class Hunted(Base):
+    def test_a_world_that_is_open_is_not_copied(self) -> None:
+        lock = put(self.saves / "W" / "session.lock", b"\xe2\x98\x83")
+        with lock.open("r+b") as handle:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 3)
+            for action in (self.backup, lambda: worldfiles.duplicate(self.source, "own", "W")):
+                with self.assertRaisesRegex(InstanceError, "open"):
+                    action()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 3)
+        self.assertEqual([p.name for p in self.saves.iterdir()], ["W"])
+        self.backup()
+
+    def test_a_backup_goes_back_to_where_it_was_made(self) -> None:
+        folder = installer.variant_instance(VERSION, "optimized", self.game)
+        source = Source(self.game, folder, "Optimized", VERSION, "fabric", True)
+        shared = self.world("Same", b"shared", installer.shared_data_directory(self.game) / "saves")
+        own = self.world("Same", b"own", folder / "saves")
+        name = backups.save(self.game, folder / "saves", ["Same"]).name
+        put(own / "region" / "r.0.0.mca", b"changed")
+        worldfiles.restore(source, name, "Same")
+        self.assertEqual([(path / "region" / "r.0.0.mca").read_bytes() for path in (shared, own)], [b"shared", b"own"])
+
+    def test_a_failed_restore_says_where_the_world_is(self) -> None:
+        name, real = self.backup(), disk.rename
+
+        def stuck(source, target, *rest, **more):
+            if Path(target) == self.saves / "W":
+                raise PermissionError(13, "in use")
+            real(source, target, *rest, **more)
+
+        with patch.object(disk, "rename", side_effect=stuck), self.assertRaisesRegex(InstanceError, "Replaced-.*-W"):
+            worldfiles.restore(self.source, name, "W")
+
+    def test_deleting_does_not_leave_a_world_renamed(self) -> None:
+        real, calls = os.rename, []
+
+        def busy(source, target):
+            calls.append(1)
+            if 1 < len(calls) < 14:  # A virus scanner looks at the folder that just appeared, for over a second.
+                raise PermissionError(13, "in use")
+            real(source, target)
+
+        with patch.object(os, "rename", side_effect=busy):
+            worldfiles.delete(self.source, "own", "W")
+        self.assertEqual([p.name for p in self.bin.iterdir()], ["0-W"])
+
+    def test_worlds_from_before_versions_had_numbers(self) -> None:
+        old = gzip.compress(b"\x0a\x00\x00\x0a\x00\x04Data\x08\x00\x09LevelName\x00\x03Old\x00\x00")
+        put(self.saves / "Old" / "level.dat", old)
+        with patch.object(worlds, "client_world_version", return_value=3955):
+            self.assertEqual([item.folder for item in worlds.worlds_needing_upgrade(self.saves, VERSION, self.game)], ["Old"])
+            self.assertEqual(worlds.worlds_too_new(self.saves, VERSION, self.game), [])
+
+    def test_an_emoji_in_a_name(self) -> None:
+        java = "Cave \U0001f3f0".encode("utf-16", "surrogatepass").decode("utf-16")
+        name = b"Cave \xed\xa0\xbc\xed\xbf\xb0"  # how Java writes it
+        put(self.saves / "E" / "level.dat", gzip.compress(
+            b"\x0a\x00\x00\x0a\x00\x04Data\x08\x00\x09LevelName" + struct.pack(">H", len(name)) + name + b"\x00\x00"))
+        self.assertEqual({item.folder: item.name for item in worldfiles.list_worlds(self.source)}["E"], java)
 
 
 class Listing(Base):

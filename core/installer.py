@@ -880,7 +880,8 @@ def _merge_into(source: Path, target: Path) -> list[str]:
             collisions.append(entry.name)
             continue
         try:
-            shutil.move(str(entry), str(destination))
+            # Never a copy: with one file in use, half a world would arrive and hide the whole one for good.
+            disk.rename(entry, destination)
         except OSError:
             collisions.append(entry.name)
     return collisions

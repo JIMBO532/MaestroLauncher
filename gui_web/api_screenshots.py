@@ -28,9 +28,9 @@ class ScreenshotsApi:
         """One page of names as screenshots.onList, then each small picture as onThumb."""
         self._shots_asked = asked = object()
         start = offset if isinstance(offset, int) and offset > 0 else 0
-        return self._spawn("maestro-screenshots", self._screenshots_worker, self._x_game_dir(), start, asked)
+        return self._spawn("maestro-screenshots", self._screenshots_worker, *self._folder_snapshot(), start, asked)
 
-    def _screenshots_worker(self, directory: Path, start: int, asked: object) -> None:
+    def _screenshots_worker(self, directory: Path, generation: int, start: int, asked: object) -> None:
         try:
             shots = screenshots.list_shots(directory)
         except Exception as exc:  # noqa: BLE001 -- the page must still hear back
@@ -38,8 +38,11 @@ class ScreenshotsApi:
             self._push("screenshots", "onList", {"error": UNEXPECTED.format(detail=exc)})
             return
         page = shots[start:start + PAGE]
-        self._push("screenshots", "onList", {"offset": start, "total": len(shots), "shots": [
-            {"place": shot.place, "name": shot.name, "taken": shot.taken, "where": shot.where} for shot in page]})
+        # Delete acts on the current folder, so names from the one before must not arrive.
+        if not self._while_current(generation, lambda: self._push("screenshots", "onList", {
+                "offset": start, "total": len(shots), "shots": [
+                    {"place": shot.place, "name": shot.name, "taken": shot.taken, "where": shot.where} for shot in page]})):
+            return
         for shot in page:
             if self._shots_asked is not asked:
                 return  # Another page, or the tab was opened again.

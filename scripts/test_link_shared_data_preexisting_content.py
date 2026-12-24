@@ -23,6 +23,7 @@ Covers three shapes of pre-existing content:
 from __future__ import annotations
 
 import os
+import _winapi
 import shutil
 import sys
 from pathlib import Path
@@ -193,6 +194,28 @@ def test_root_sodium_is_not_a_user_mod() -> list[str]:
     return problems
 
 
+def test_a_file_in_use_does_not_split_a_world() -> list[str]:
+    """Copying what can be read would leave a broken world where the game looks, and the whole one where it does not."""
+    problems: list[str] = []
+    directory = TARGET / "case5"
+    region = directory / "saves" / "Home" / "region" / "r.0.0.mca"
+    region.parent.mkdir(parents=True)
+    region.write_bytes(b"build")
+    (directory / "saves" / "Home" / "level.dat").write_bytes(b"level")
+    instance = installer.variant_instance("26.2", "vanilla", directory)
+    handle = _winapi.CreateFile(str(region), 0x80000000, 0, 0, 3, 128, 0)  # nobody else may even read it
+    try:
+        installer.link_shared_data(instance, directory)
+        if (instance / "saves" / "Home").exists():
+            problems.append("case5: half a world was put where the game looks")
+    finally:
+        _winapi.CloseHandle(handle)
+    installer.link_shared_data(instance, directory)
+    if not (instance / "saves" / "Home" / "region" / "r.0.0.mca").is_file():
+        problems.append("case5: the whole world did not arrive on the next launch")
+    return problems
+
+
 def main() -> int:
     if TARGET.exists():
         shutil.rmtree(TARGET)
@@ -204,6 +227,7 @@ def main() -> int:
         ("instance already populated", test_instance_already_populated),
         ("root .minecraft already populated", test_root_already_populated),
         ("genuine collision is preserved, not lost", test_genuine_collision_is_preserved_not_lost),
+        ("a file in use does not split a world", test_a_file_in_use_does_not_split_a_world),
         ("root Sodium is ours, not a user mod", test_root_sodium_is_not_a_user_mod),
     ]
 

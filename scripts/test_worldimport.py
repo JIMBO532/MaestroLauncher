@@ -163,6 +163,15 @@ class Worlds(Base):
         self.assertEqual(list(self.zips.iterdir()), [])
         self.assertEqual(self.blocks(), b"old")
 
+    def test_leftovers_of_a_killed_import(self) -> None:
+        old, busy = self.zips / ".writing-abcd1234", self.zips / ".writing-abcd5678"
+        for folder in (old, busy):
+            folder.mkdir(parents=True)
+            (folder / "level.dat").write_bytes(b"half")
+        os.utime(old, (1, 1))
+        self.bring(self.make({"level.dat": level()}))
+        self.assertEqual(list(self.zips.iterdir()), [busy])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from core import backups, disk, mrpack, worldfiles, worlds
+from core import backups, disk, mods, mrpack, worldfiles, worlds
 from core.installer import Progress, ProgressCallback
 from core.instances import InstanceError, Source, checked_path
 
@@ -247,6 +247,7 @@ def import_world(
     try:
         work = checked_path(source.game, source.game / backups.FOLDER)
         work.mkdir(parents=True, exist_ok=True)
+        mods.clear_abandoned(work, ".writing-")
         stage = Path(tempfile.mkdtemp(dir=work, prefix=".writing-"))
         try:
             checked = _read(Path(archive), stage, found, on_progress, cancel_event)

@@ -7,6 +7,7 @@ Everything runs against servers on 127.0.0.1. Exits 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import _winapi
 import io
@@ -170,6 +171,25 @@ class Portal(unittest.TestCase):
             asm.write_bytes(GOOD[:20])  # Cut off by a crash, long ago.
             self.assertEqual(installer.install_fabric_loader("1.21.1", self.folder), profile)
             self.assertEqual(asm.read_bytes(), GOOD)
+
+
+class HalfThere(unittest.TestCase):
+    def test_a_file_without_a_checksum_that_broke_off(self) -> None:
+        file = mods.ModFile("P", "mod", "lamp", "v", "1", "Lamp", "lamp.jar", "https://x", 100, "", "release", "", ("1.21.1",), ("fabric",))
+        for headers in ({}, {"Content-Length": "100, 100"}):
+            answer = SimpleNamespace(status_code=200, ok=True, headers=headers, iter_content=lambda _size: [b"PK half"])
+            connection = Mock(get=Mock(side_effect=lambda *_a, **_k: contextlib.nullcontext(answer)))
+            with (self.subTest(headers=headers), tempfile.TemporaryDirectory() as folder, patch.object(mods, "_get_session", return_value=connection),
+                  patch.object(mods.time, "sleep")):
+                with self.assertRaises(mods.ModError):
+                    mods.download_file(file, folder)
+                self.assertEqual([path for path in Path(folder).rglob("*") if path.is_file()], [])
+
+    def test_a_full_drive_is_not_the_internets_fault(self) -> None:
+        with patch.object(installer, "fetch_minecraft", side_effect=OSError(28, "No space left on device")), tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(repair.RepairError) as caught:
+                repair._verify_vanilla("1.21.1", Path(folder), None, None)
+        self.assertNotIn("internet", str(caught.exception))
 
 
 class DroppedOnce(unittest.TestCase):

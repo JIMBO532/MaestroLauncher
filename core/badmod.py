@@ -158,11 +158,23 @@ def load(instance: Path | str) -> Optional[State]:
     return _state(instance, data) if data else None
 
 
-def _move(instance: Path | str, data: dict) -> State:
-    """Write the next step down, then make the folder match it."""
+def _off(data: dict) -> set[str]:
+    return set(data["original"]) - (set(data["crowd"]) - set(data["off"])) if data["stage"] == TESTING else set()
+
+
+def _move(instance: Path | str, data: dict, before: Optional[dict] = None) -> State:
+    """Write the next step down, then make the folder match it. If that fails the step ``before`` still counts."""
     _save(instance, data)
-    off = set(data["original"]) - (set(data["crowd"]) - set(data["off"])) if data["stage"] == TESTING else set()
-    _apply(instance, data["original"], off)
+    try:
+        _apply(instance, data["original"], _off(data))
+    except BadModError:
+        if before:
+            _save(instance, before)  # The next round was never played, so its answer must not be asked for.
+            try:
+                _apply(instance, before["original"], _off(before))
+            except BadModError:
+                pass  # Answering again, or stopping, sorts the rest out.
+        raise
     return _state(instance, data)
 
 
@@ -173,6 +185,9 @@ def start(instance: Path | str) -> State:
         names = sorted(path.name for path in modmanager._scan(instance) if modmanager._is_enabled_name(path.name))
         if not names:
             raise BadModError("No mods are switched on here, so none of them can be the cause.")
+        folder = modmanager.mods_directory(instance)
+        if twin := next((name for name in names if (folder / (name + OFF)).exists()), None):
+            raise BadModError(f"{twin} is in Mods twice, once switched on and once switched off. Delete one of them first, then try again.")
         data = _next({"original": names, "crowd": names, "suspects": names, "off": [], "round": 1, "stage": TESTING},
                      _jars(instance, names))
     return _move(instance, data)
@@ -180,15 +195,15 @@ def start(instance: Path | str) -> State:
 
 def answer(instance: Path | str, crashed: bool) -> State:
     """What the game did with the current half switched off."""
-    data = _read(instance)
+    data = before = _read(instance)
     if data is None or data["stage"] != TESTING:
         raise BadModError("There is no test to answer. Start again from the crash window.")
     jars = _jars(instance, data["original"])
     off = set(data["off"])
     data = {**data, "round": data["round"] + 1}
     if data.get("last"):
-        stage = (NOT_A_MOD if len(data["suspects"]) == len(data["original"]) else UNSURE) if crashed else FOUND
-        return _move(instance, {**data, "stage": stage, "off": []})
+        stage = (NOT_A_MOD if off.issuperset(jars) else UNSURE) if crashed else FOUND
+        return _move(instance, {**data, "stage": stage, "off": []}, before)
     # A mod deleted by hand since the start is nobody's suspect any more.
     suspects = [name for name in data["suspects"] if name in jars]
     if crashed:
@@ -197,7 +212,7 @@ def answer(instance: Path | str, crashed: bool) -> State:
     else:
         data["suspects"] = [name for name in suspects if name in off]
         data["worked"] = sorted(off)
-    return _move(instance, _next(data, jars))
+    return _move(instance, _next(data, jars), before)
 
 
 def finish(instance: Path | str) -> list[str]:

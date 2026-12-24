@@ -137,6 +137,24 @@ def _install_version_runtime(
     return _runtime_executable(information["name"], directory)
 
 
+# What Mojang's runtimes are, for when their own note is missing.
+_RUNTIME_JAVA = {"jre-legacy": 8, "java-runtime-alpha": 16, "java-runtime-beta": 17, "java-runtime-gamma": 17,
+                 "java-runtime-gamma-snapshot": 17, "java-runtime-delta": 21, "java-runtime-epsilon": 25}
+
+
+def _java_fits(executable: str, needed: Optional[int]) -> bool:
+    """Whether this Java can run a game that needs ``needed``. A Java that doesn't say what it is gets a chance."""
+    home = Path(executable).parent.parent
+    try:
+        found = re.search(r'^JAVA_VERSION="(?:1\.)?(\d+)', (home / "release").read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+    except OSError:
+        found = None
+    major = int(found[1]) if found else _RUNTIME_JAVA.get(home.name)
+    if major is None or not needed:
+        return True
+    return major == 8 if needed == 8 else major >= needed  # Old mod loaders only start on Java 8.
+
+
 def find_java_executable(
     directory: Path | str,
     version_id: Optional[str] = None,
@@ -147,16 +165,19 @@ def find_java_executable(
 
     1. The runtime Mojang ships for ``version_id``, which ``install_version()``
        has already downloaded into ``<directory>/runtime/``.
-    2. Any other runtime installed in that directory -- a Fabric profile's own
-       json does not declare one, so it falls through to here.
+    2. Any other runtime installed in that directory.
     3. ``java`` or ``javaw`` on PATH.
     4. ``JAVA_HOME``.
+
+    A Java known to be wrong for ``version_id`` is passed over, so that the right
+    one is downloaded instead.
 
     Returns None when there is no Java anywhere, leaving the caller to raise the
     error that suits it. Preferring the bundled runtime matters: a machine can
     have a perfectly good JRE inside the game directory and nothing on PATH.
     """
     path = Path(directory).expanduser()
+    needed = None
 
     if version_id:
         try:
@@ -167,28 +188,28 @@ def find_java_executable(
             executable = _runtime_executable(information["name"], path)
             if executable:
                 return executable
+            needed = information.get("javaMajorVersion")
 
     try:
         installed = mll.runtime.get_installed_jvm_runtimes(str(path))
     except Exception:
         installed = []
-    # Any runtime that actually runs will do by this point; there is no
-    # meaningful ordering between Mojang's runtime names.
+    # There is no meaningful ordering between Mojang's runtime names.
     for name in installed:
         executable = _runtime_executable(name, path)
-        if executable:
+        if executable and _java_fits(executable, needed):
             return executable
 
     for candidate in ("java", "javaw"):
         found = shutil.which(candidate)
-        if found:
+        if found and _java_fits(found, needed):
             return found
 
     java_home = os.environ.get("JAVA_HOME", "").strip()
     if java_home:
         for name in ("java.exe", "java", "javaw.exe", "javaw"):
             candidate_path = Path(java_home) / "bin" / name
-            if candidate_path.is_file():
+            if candidate_path.is_file() and _java_fits(str(candidate_path), needed):
                 return str(candidate_path)
 
     return None
@@ -448,7 +469,7 @@ def install_loader(
         raise InstallError(f"Could not load {name} support: {exc}") from exc
 
     try:
-        supported = loader.is_minecraft_version_supported(minecraft_version)
+        supported = loaders.supports(kind, minecraft_version)
     except net.NETWORK_ERRORS as exc:
         raise InstallError(
             f"Could not check whether {name} supports {minecraft_version}. {net.explain(exc)}"

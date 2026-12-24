@@ -5,6 +5,7 @@ Run with python -B scripts/test_packupdate.py. No internet, no game, nothing in 
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import logging
@@ -13,8 +14,10 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -219,6 +222,19 @@ class PackUpdates(Base):
                     self.assertEqual(self.state(), before)
 
     @unittest.skipUnless(os.name == "nt", "Windows locks open files")
+    def test_a_loader_that_cannot_be_installed_is_refused_first(self) -> None:
+        with patch.object(mrpack, "check_loader", side_effect=mrpack.UnsupportedPack("can't install yet")), self.assertRaises(mrpack.PackError):
+            self.update()
+        self.assertEqual(self.fetched, [], "before anything is downloaded")
+
+    def test_a_version_that_was_taken_down(self) -> None:
+        """When it was installed is written in this PC's time, Modrinth's in UTC."""
+        made = calendar.timegm((2026, 1, 5, 12, 0, 0))
+        pack = replace(self.installed, project_id="P", version_id="gone", installed_at=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(made)))
+        listed = [replace(self.version("3", 5), date_published="2026-01-05T12:30:00Z"), replace(self.version("2", 5), date_published="2026-01-05T11:30:00Z")]
+        with patch.object(mrpack, "list_pack_versions", return_value=listed):
+            self.assertEqual([item.version_id for item in packupdate.newer_versions(pack)], ["v3"])
+
     def test_a_mod_in_use(self) -> None:
         before = self.state()
         with open(self.folder / "mods/sodium-1.jar", "rb"), self.assertRaises(mrpack.PackError) as caught:

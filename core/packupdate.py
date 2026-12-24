@@ -19,6 +19,7 @@ import json
 import logging
 import shutil
 import threading
+import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,7 +67,11 @@ def newer_versions(pack: PackInstance) -> list[PackVersion]:
     current = next((v for v in versions if v.version_id == pack.version_id), None)
     if current is None:
         # Taken down since: everything there is may be newer.
-        return [v for v in versions if v.date_published[:19] > pack.installed_at]
+        try:  # Written down in this PC's time; Modrinth's is UTC.
+            since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.mktime(time.strptime(pack.installed_at, "%Y-%m-%dT%H:%M:%S"))))
+        except (ValueError, OverflowError):
+            since = pack.installed_at
+        return [v for v in versions if v.date_published[:19] > since]
     return [v for v in versions if v.date_published > current.date_published]
 
 
@@ -265,6 +270,7 @@ def _update(pack: PackInstance, pack_path: Path, game: Path, on_progress: Option
     if work.exists() and not roll_back(instance):
         raise PackError("An earlier update could not be taken back yet. Close Minecraft, restart the launcher and try again.")
     index: PackIndex = mrpack.read_pack(pack_path)
+    mrpack.check_loader(index)
     stage = work / "new"
     stage.mkdir(parents=True)
 

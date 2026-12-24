@@ -72,7 +72,7 @@ mandatory=false
 QUILT = {"schema_version": 1, "quilt_loader": {
     "id": "lamp", "version": "3", "metadata": {"name": "Lamp", "icon": "lamp.png"},
     "provides": [{"id": "torch", "version": "1"}], "jars": ["META-INF/jars/wires.jar"],
-    "depends": ["org.example:glow", {"id": "minecraft", "versions": "1.21.1"}, {"id": "maps", "optional": True},
+    "depends": ["org.example:glow", {"id": "minecraft", "versions": "=1.21.1"}, {"id": "maps", "optional": True},
                 [{"id": "either"}, {"id": "or"}], {"id": "wires", "versions": "*"}],
     "breaks": [{"id": "darkness"}, {"id": "fog", "versions": "<2"}]}}
 
@@ -152,9 +152,15 @@ class LoaderTests(unittest.TestCase):
         found = dependencies.read_jar(path, "quilt")
         self.assertEqual((found.needs, found.provides), (("glow", "wires"), {"lamp", "torch", "wires"}))
         meta = mods.read_fabric_metadata(path, "quilt")
-        self.assertEqual((meta.minecraft, meta.hard_breaks, meta.breaks["fog"]), ("1.21.1", ("darkness",), "<2"))
+        self.assertEqual((meta.minecraft, meta.hard_breaks, meta.breaks["fog"]), ("=1.21.1", ("darkness",), "<2"))
         self.put("glow.jar", {"fabric.mod.json": {"id": "glow"}})
         self.assertEqual(dependencies.missing_mods(self.root, "quilt"), [])
+
+    def test_a_quilt_mod_for_a_whole_minecraft_line(self) -> None:
+        """Quilt reads a bare 1.21 as "1.21 or newer"."""
+        path = self.put("line.jar", {"quilt.mod.json": {"schema_version": 1, "quilt_loader": {
+            "id": "line", "version": "1", "depends": [{"id": "minecraft", "versions": "1.21"}]}}})
+        dependencies._check(dependencies.read_jar(path, "quilt"), path, self.mods, "1.21.1", "quilt")
 
     def test_a_jar_for_several_loaders(self) -> None:
         path = self.put("both.jar", {"fabric.mod.json": {"id": "both", "depends": {"fabric-api": "*"}}, "META-INF/mods.toml": OLD_TOML})
@@ -191,6 +197,9 @@ class LoaderTests(unittest.TestCase):
             self.assertEqual(preflight.loader_version(profile, self.root), number)
             self.assertEqual(loaders.of_profile(profile), kind)
         self.assertEqual(app._installed_fabric_profile("1.21.1", self.root), "fabric-loader-0.20.1-1.21.1")
+        for name in ("neoforge-21.4.0", "neoforge-21.4.0-beta"):
+            self.profile(name, "1.21.4")
+        self.assertEqual(preflight.find_profile_id("1.21.4", "neoforge", self.root), "neoforge-21.4.0", "not the beta it was before")
         self.assertIsNone(preflight.find_profile_id("1.20.1", "forge", self.root))
         for name in ("1.21.1", "1.21.1-optimized", "OptiFine 1.21"):
             self.assertIsNone(loaders.of_profile(name))
@@ -220,6 +229,41 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(again.call_args.args[:2], ("neoforge", "1.21.1"))
         self.assertEqual(again.call_args.kwargs["loader_version"], "21.1.268")
 
+    # -- Java --------------------------------------------------------------------
+
+    def java(self, name: str) -> str:
+        path = Path(installer.mll.runtime.get_executable_path(name, str(self.root)) or
+                    self.root / "runtime" / name / "windows-x64" / name / "bin" / "java.exe")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+        return str(path)
+
+    def test_a_java_that_is_wrong_for_the_version_is_passed_over(self) -> None:
+        for version, component, major in (("1.21.1", "java-runtime-delta", 21), ("1.12.2", "jre-legacy", 8)):
+            folder = self.root / "versions" / version
+            folder.mkdir(parents=True)
+            (folder / f"{version}.json").write_text(json.dumps({"id": version, "javaVersion": {"component": component, "majorVersion": major}}))
+
+        def find(version: str) -> str | None:
+            with patch.object(installer.shutil, "which", return_value=None), patch.dict(installer.os.environ, JAVA_HOME=""):
+                return installer.find_java_executable(self.root, version)
+
+        old = self.java("jre-legacy")
+        self.assertEqual((find("1.21.1"), find("1.12.2")), (None, old), "Java 8 can't run 1.21.1")
+        Path(old).unlink()
+        new = self.java("java-runtime-delta")
+        self.assertEqual((find("1.21.1"), find("1.12.2")), (new, None), "old Forge can't run on Java 21")
+        newest = self.java("java-runtime-epsilon")
+        Path(new).unlink()
+        self.assertEqual(find("1.21.1"), newest, "newer than needed is fine")
+        home = self.root / "jdk"
+        (home / "bin").mkdir(parents=True)
+        (home / "bin" / "java.exe").write_bytes(b"")
+        with patch.object(installer.shutil, "which", return_value=str(home / "bin" / "java.exe")):
+            for said, fits in (('JAVA_VERSION="1.8.0_51"', True), ('JAVA_VERSION="17.0.1"', False), ("", True)):
+                (home / "release").write_text(said)
+                self.assertEqual(bool(installer.find_java_executable(self.root, "1.12.2")), fits, said)
+
     # -- choosing a loader -------------------------------------------------------
 
     def test_which_loaders_and_which_number(self) -> None:
@@ -231,6 +275,8 @@ class LoaderTests(unittest.TestCase):
             self.assertEqual((loaders.supporting("26.4"), loaders.supporting("1.6.4")), (["fabric"], []))
             self.assertEqual((loaders.newest("forge", "1.21.1"), loaders.newest("neoforge", "1.21.1")), ("52.1.22", "21.1.8"))
             self.assertIsNone(loaders.newest("quilt", "26.4"))
+            with patch.object(installer, "find_java_executable", return_value="java"), self.assertRaisesRegex(installer.InstallError, "does not support"):
+                installer.install_loader("forge", "1.6.4", self.root)
             self.assertEqual(loaders.listed("forge", "1.7.10", "10.13.4.1614"), "10.13.4.1614-1.7.10")
             self.assertEqual(loaders.for_pack("forge", "1.7.10", "10.13.4.1614-1.7.10"), "10.13.4.1614")
             self.assertEqual(loaders.listed("forge", "1.21.1", "52.1.2"), "52.1.2")

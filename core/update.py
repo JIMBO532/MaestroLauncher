@@ -266,8 +266,7 @@ def download_installer(
             if not response.ok:
                 raise UpdateError(f"Download failed with HTTP {response.status_code}.")
 
-            length = response.headers.get("Content-Length") or ""
-            total = int(length) if length.isdecimal() else 0  # Only for the progress bar.
+            total = net.length(response)
             written = 0
             emit(0, total)
 

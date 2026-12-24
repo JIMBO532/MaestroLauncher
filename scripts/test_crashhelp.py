@@ -138,6 +138,9 @@ class Causes(unittest.TestCase):
         self.assertEqual(self.why(wrong, java_options=True), ("options", "javaOptions"))
         self.assertIn("It said: Unrecognized VM option 'UseMagic'.", self.text)
         self.assertEqual(self.why(wrong, own_java=True), ("options", "java"))
+        for said in ("Initial heap size set to a larger value than the maximum heap size", "Multiple garbage collectors selected"):
+            self.assertEqual(self.why(f"Error occurred during initialization of VM\n{said}\n", java_options=True), ("options", "javaOptions"))
+            self.assertIn(said, self.text)
         old = ("java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been compiled by a more recent version of the Java Runtime "
                "(class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0")
         self.assertEqual(self.why(old, own_java=True), ("java", "java"))

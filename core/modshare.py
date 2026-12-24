@@ -9,8 +9,10 @@ Modrinth and then goes through the same checks as any modpack.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import time
 import zipfile
 import zlib
 from dataclasses import dataclass
@@ -113,7 +115,14 @@ def build_pack(mods: ModList, name: str, folder: Path) -> tuple[Path, list[str],
         "dependencies": {"minecraft": mods.minecraft, loaders.PACK_KEYS[mods.loader]: mods.loader_version},
     }
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "shared.mrpack"
+    # Named after what is in it: a second code looked at meanwhile must not change the first one's file.
+    path = folder / f"shared-{hashlib.sha1(json.dumps(index).encode()).hexdigest()[:16]}.mrpack"
+    for old in folder.glob("shared*.mrpack"):
+        try:
+            if old != path and time.time() - old.stat().st_mtime > 86400:
+                old.unlink()
+        except OSError:
+            pass  # Small, and gone next time.
     try:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(mrpack.INDEX_NAME, json.dumps(index))

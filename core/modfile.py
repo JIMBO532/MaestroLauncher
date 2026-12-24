@@ -130,14 +130,15 @@ def _quilt(data: dict) -> Manifest:
         return [entry for entry in found if entry[0]]
 
     needs, breaks = dict(entries("depends")), dict(entries("breaks"))
-    minecraft = needs.get("minecraft", "")
+    # A version without a sign may stand for newer ones too, so it can't say what surely does not fit.
+    ranges = {name: versions for name, versions in needs.items() if not re.search(r"(^|[\s'\"|])\d", versions)}
+    minecraft = ranges.get("minecraft", "")
     return Manifest(
         _text(loader.get("id")), _text(meta.get("name")), _text(loader.get("version")), _text(meta.get("description")),
         meta.get("icon"), "" if minecraft == "?" else minecraft, tuple(name for name, _ in entries("provides")),
         _wanted(list(needs)), breaks, tuple(name for name, versions in breaks.items() if versions == "*"),
         tuple(_names(loader.get("jars"))), _table(data.get("minecraft")).get("environment") != "dedicated_server",
-        # A version without a sign may stand for newer ones too, so it can't say what surely does not fit.
-        {name: versions for name, versions in needs.items() if not re.search(r"(^|[\s'\"|])\d", versions)},
+        ranges,
     )
 
 

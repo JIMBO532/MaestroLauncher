@@ -554,7 +554,7 @@ def _download_once(
                 )
 
             page = net.is_web_page(response)
-            total = int(response.headers.get("Content-Length") or file.size or 0)
+            total = net.length(response) or file.size or 0
             emit(status, 0, total)
 
             with partial.open("wb") as handle:
@@ -585,6 +585,9 @@ def _download_once(
     if page and (not file.sha1 or digest.hexdigest() != file.sha1):
         partial.unlink(missing_ok=True)
         raise ModUnavailable(f"Could not download {file.filename}. {net.explain(net.WebPage())}")
+    if not file.sha1 and file.size and written != file.size:
+        partial.unlink(missing_ok=True)
+        raise _TransientDownloadError(f"{file.filename} did not arrive whole. Try again in a minute.")
     if file.sha1 and digest.hexdigest() != file.sha1:
         partial.unlink(missing_ok=True)
         raise _TransientDownloadError(

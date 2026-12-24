@@ -117,7 +117,7 @@ def bare_texts() -> list[str]:
 # Not shown to the player: what goes into a report, to Discord, or only to the log.
 _QUIET_FILES = {"logbundle.py", "discord.py", "connections.py", "idle.py", "migration.py"}
 _QUIET = re.compile(r"^(?:Sound engine started|Preferred DropEffect|DPAPI|MaestroLauncher/|\\\[|<!doctype|Incompatible mods found!|"
-                    r"Could not create the Java Virtual|Unrecognized VM|Unknown NBT|Frontend missing|"
+                    r"Could not create the Java Virtual|Unrecognized VM|Error occurred during init|Unknown NBT|Frontend missing|"
                     r"Refusing to |Unknown sort|Cannot cache|GetExtended|Signed in, but the login was not|"
                     r"_minecraft|OpenAL|MessageBoxW|No saved refresh|.*PLAN\.md|level\.dat|\{folder\} - )", re.S)
 # Single words and parts of sentences, which nothing sets apart from ordinary code.

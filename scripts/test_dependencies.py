@@ -156,6 +156,18 @@ class InstallWithNeeds(Helpers):
             {"project_id": None, "version_id": old["id"], "dependency_type": "required"}])
         self.assertEqual([n.file.project_id for n in dependencies.plan_install("LAMP", "1.21.1", self.root).needs], ["LIB"])
 
+    def test_an_exact_version_that_was_taken_down(self) -> None:
+        self.add("lib", version="2.0.0")
+        self.service.add("lamp", "LAMP", jar("lamp"), dependencies=[{"project_id": "LIB", "version_id": "GONE", "dependency_type": "required"}])
+        self.assertEqual([n.file.filename for n in dependencies.plan_install("LAMP", "1.21.1", self.root).needs], ["lib-2.0.0.jar"])
+
+    def test_a_mod_and_what_it_needs_refuse_each_other(self) -> None:
+        self.add("lib")
+        self.add("lamp", ["lib"], ["lib"], manifest={"breaks": {"lib": "*"}})
+        with self.assertRaisesRegex(mods.ModError, "Lamp can't run together with Lib"):
+            self.install("lamp")
+        self.assertEqual(self.files(), set())
+
     def test_a_needed_mod_without_a_build_stops_it(self) -> None:
         self.add("lib", game=["1.20.1"])
         self.add("forge-only", loaders=["forge"])
@@ -363,6 +375,15 @@ class Missing(Helpers):
         self.assertEqual((sorted(report.installed), report.enabled, report.unknown), (["Cloth-Config2", "Fabric-Api", "Weird_Lib"], [], []))
         self.assertEqual(dependencies.install_missing(self.root, "1.21.1").installed, [])
 
+    def test_a_need_of_a_need_whose_page_has_another_name(self) -> None:
+        self.add("lamp", needs=["rope"])
+        self.put("lamp.jar", self.service.files["lamp-1.0.0.jar"])
+        self.add("rope", ["strange-page"], ["weird_lib"])
+        self.service.versions[-1]["dependencies"] = [{"project_id": "STRANGE", "version_id": None, "dependency_type": "required"}]
+        self.service.add("strange-page", "STRANGE", jar("weird_lib"))
+        report = dependencies.install_missing(self.root, "1.21.1")
+        self.assertEqual((sorted(report.installed), report.unknown), (["Rope", "Weird_Lib"], []))
+
     def test_install_missing_switches_on_and_admits_what_it_cannot_find(self) -> None:
         self.put("api.jar.disabled", jar("fabric-api"))
         # A page with the right name and the wrong mod in it.
@@ -447,6 +468,13 @@ class UpdateChannels(Base):
         self.service.add("lamp", "LAMP", jar("lamp", "right"), version="right")
         wrong = jar("lamp", "wrong")
         self.service.add("lamp", "LAMP", wrong, version="wrong", game=["1.21.4"])
+        self.put(wrong)
+        self.assertEqual(self.check().new_version_number, "right")
+
+    def test_a_build_for_another_loader_is_replaced_even_by_an_older_one(self) -> None:
+        self.service.add("lamp", "LAMP", jar("lamp", "right"), version="right")
+        wrong = jar("lamp", "wrong")
+        self.service.add("lamp", "LAMP", wrong, version="wrong", loaders=["forge"])
         self.put(wrong)
         self.assertEqual(self.check().new_version_number, "right")
 

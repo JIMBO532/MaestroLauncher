@@ -238,7 +238,7 @@ class _Batch:
             local = self.local.get(disabled.path)
             self.follow(self.include(disabled, local.project_id if local else "", local))
         else:
-            for file in dependencies._candidates(need, None, self.version, self.loader):
+            for file in dependencies._candidates(need, (), self.version, self.loader):
                 jar = self.download(file)
                 if need.mod_id in jar.provides:
                     self.follow(self.add(file))

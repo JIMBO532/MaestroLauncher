@@ -182,6 +182,33 @@ class BadMod(unittest.TestCase):
         badmod.finish(self.root)
         self.assertEqual(self.files(), before)
 
+    def test_an_answer_that_could_not_be_carried_out_is_asked_again(self) -> None:
+        for number in range(8):
+            self.put(f"m{number}")
+        before = self.files()
+        first = badmod.start(self.root)
+        with patch.object(badmod.modmanager, "set_enabled", side_effect=badmod.modmanager.ModManagerError("in use")):
+            with self.assertRaises(badmod.BadModError):
+                badmod.answer(self.root, "m7" in self.on())
+        self.assertEqual(badmod.load(self.root), first, "that round still waits for its answer")
+        self.assertEqual(self.search(lambda on: "m7" in on)[0].suspects, ("m7.jar",))
+        badmod.finish(self.root)
+        self.assertEqual(self.files(), before)
+
+    def test_a_mod_that_is_there_twice(self) -> None:
+        self.put("a")
+        self.put("a", on=False)
+        self.put("b")
+        with self.assertRaisesRegex(badmod.BadModError, "a.jar is in Mods twice"):
+            badmod.start(self.root)
+        self.assertFalse(badmod.active(self.root))
+
+    def test_every_mod_off_and_it_still_crashes(self) -> None:
+        self.put("lib")
+        self.put("one", "lib")
+        self.put("two", "lib")
+        self.assertEqual(self.check(lambda on: True)[0].stage, badmod.NOT_A_MOD)
+
     def test_what_changes_meanwhile(self) -> None:
         for number in range(8):
             self.put(f"m{number}")

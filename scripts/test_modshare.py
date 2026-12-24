@@ -108,6 +108,12 @@ class Shared(unittest.TestCase):
         self.assertEqual({file.path: file.sha512 for file in index.files},
                          {f"mods/{e['files'][0]['filename']}": e["files"][0]["hashes"]["sha512"] for e in (self.lamp, self.rope)})
 
+    def test_a_second_list_leaves_the_first_ones_file(self) -> None:
+        """Someone looks at another code while the first one is still being installed."""
+        first, second = (modshare.build_pack(ModList("1.21.1", "fabric", "0.16.9", (version,)), "x", self.root / "lists")[0]
+                         for version in ("LAMPLAMP", "ROPEROPE"))
+        self.assertEqual([[file.path for file in mrpack.read_pack(path).files] for path in (first, second)], [["mods/lamp-1.0.0.jar"], ["mods/rope-1.0.0.jar"]])
+
     def test_only_mods_from_allowed_places(self) -> None:
         for change in ({"filename": "../../evil.jar"}, {"filename": "..\\evil.jar"}, {"filename": "evil.exe"}, {"filename": None}, {"filename": "x.jar", "hashes": {}},
                        {"filename": "con.jar"}):

@@ -166,8 +166,9 @@ def explain(
     if re.search(r"Could not reserve enough space for[^\n]*heap", text):  # Java's next line is the one below.
         return Diagnosis("windows-memory", "Windows had no memory left for Minecraft. Close other programs, such as browsers, then play again. "
                          "Giving Minecraft less RAM can help too.")
-    if "Could not create the Java Virtual Machine" in text or "Unrecognized VM option" in text:
-        said = re.search(r"^(?:Unrecognized|Error:|Invalid|Conflicting|Initial|Improperly)[^\n]*", text, re.MULTILINE)
+    if "Could not create the Java Virtual Machine" in text or "Unrecognized VM option" in text \
+            or "Error occurred during initialization of VM" in text:
+        said = re.search(r"^(?:Unrecognized|Error:|Invalid|Conflicting|Initial|Improperly|Multiple|Too small)[^\n]*", text, re.MULTILINE)
         detail = f" It said: {said[0][:150].rstrip('.')}." if said else ""
         if java_options:
             return Diagnosis("options", f"Java can't start with your Java options.{detail}", JAVA_OPTIONS)

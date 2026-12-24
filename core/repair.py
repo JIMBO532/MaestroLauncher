@@ -262,11 +262,13 @@ def _verify_vanilla(
             "A file downloaded during the repair arrived damaged. This is usually a "
             "flaky connection; click Repair again."
         ) from exc
-    except (*net.NETWORK_ERRORS, OSError) as exc:
+    except net.NETWORK_ERRORS as exc:
         raise RepairError(
             f"The repair could not download Minecraft {minecraft_version}'s files "
             f"({exc.__class__.__name__}). {_network_words(exc)}"
         ) from exc
+    except OSError as exc:
+        raise RepairError(f"The repair could not save Minecraft {minecraft_version}'s files. {disk.explain(exc)}") from exc
     except Exception as exc:  # noqa: BLE001 -- the GUI must never see an mll traceback
         raise RepairError(
             f"The repair of Minecraft {minecraft_version} stopped unexpectedly ({exc}). "

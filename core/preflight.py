@@ -635,7 +635,7 @@ def find_profile_id(
             return None
         matches = [name for name in names if loaders.of_profile(name) == variant
                    and _is_for(name, variant, minecraft_version, game_directory)]
-        return max(matches, key=loaders.order) if matches else None
+        return max(matches, key=lambda name: (loaders.order(name), "beta" not in name)) if matches else None
     return candidate if (versions / candidate).is_dir() else None
 
 

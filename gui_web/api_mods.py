@@ -27,7 +27,7 @@ class ModsApi:
         last = self._last_launch
         try:
             return bool(last and last["variant"] != "vanilla"
-                        and any(path.suffix == ".jar" for path in modmanager._scan(last["gameDirectory"])))
+                        and any(modmanager._is_enabled_name(path.name) for path in modmanager._scan(last["gameDirectory"])))
         except (OSError, modmanager.ModManagerError):
             return False
 

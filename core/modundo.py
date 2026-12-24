@@ -34,17 +34,19 @@ class LastUpdate:
 
 
 class Recorder:
-    """What one run of Update all replaced. The previous update is let go at the first swap."""
+    """What one run of Update all replaced. The previous update is let go once the first new file is there."""
 
     def __init__(self, mods_folder: Path) -> None:
         self._mods = mods_folder
         self._folder = mods_folder.parent / FOLDER
+        self._previous = mods_folder.parent / (FOLDER + "-previous")
         self._entries: list[dict] = []
 
     def keep(self, old: Path, new_name: str) -> None:
         """Move ``old`` out of the mods folder, remembering that ``new_name`` takes its place."""
-        if not self._entries:
-            forget(self._mods.parent)
+        if not self._entries and self._folder.is_dir():
+            _let_go(self._previous)
+            disk.rename(self._folder, self._previous)
         entry = {"old": old.name, "new": new_name, "arrived": False}
         self._entries.append(entry)
         try:
@@ -70,6 +72,10 @@ class Recorder:
             self._save()
         except OSError:
             pass  # Undo then treats it as never arrived, and still replaces the new file.
+        try:
+            _let_go(self._previous)
+        except OSError:
+            pass  # The next update tries again.
 
     def _save(self) -> None:
         disk.write_json(self._folder / RECORD, {"at": time.time(), "mods": self._entries})
@@ -80,6 +86,8 @@ class Recorder:
                 self._save()
             else:
                 forget(self._mods.parent)
+                if self._previous.is_dir():  # Nothing was replaced, so the update before this one can still be undone.
+                    disk.rename(self._previous, self._folder)
         except OSError:
             pass
 
@@ -122,7 +130,10 @@ def last_update(instance: Path | str) -> Optional[LastUpdate]:
 
 def forget(instance: Path | str) -> None:
     """Let the kept jars go to the Recycle Bin. A file that is held open stays."""
-    folder = Path(instance) / FOLDER
+    _let_go(Path(instance) / FOLDER)
+
+
+def _let_go(folder: Path) -> None:
     if not folder.is_dir():
         return
     if disk.recycle(folder):
@@ -150,12 +161,15 @@ def undo(instance: Path | str) -> list[str]:
         done.append((source, target))
 
     try:
-        for number, entry in enumerate(_read(folder)[1]):
+        entries = _read(folder)[1]
+        for number, entry in enumerate(entries):
+            others = {other["new"].lower() for other in entries if other is not entry}  # A switched-off copy has its own entry.
             kept, taken = _kept(folder, number), _taken(folder, number)
             if not kept.is_file():
                 continue
             bare = entry["new"].removesuffix(_DISABLED)
-            current = next((mods / name for name in (entry["new"], bare, bare + _DISABLED) if (mods / name).is_file()), None)
+            current = next((mods / name for name in (entry["new"], bare, bare + _DISABLED)
+                            if (name == entry["new"] or name.lower() not in others) and (mods / name).is_file()), None)
             if current is None and entry.get("arrived") and not taken.exists():
                 continue
             off = current.name.endswith(_DISABLED) if current else entry["old"].endswith(_DISABLED)

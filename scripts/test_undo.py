@@ -175,6 +175,40 @@ class Undo(unittest.TestCase):
         self.assertEqual(modundo.last_update(self.root).mods, ("b-1.0.jar",))
         self.assertEqual(self.state()["a-1.0.jar"], self.before["a-1.0.jar"])
 
+    def test_an_update_that_replaced_nothing_leaves_the_earlier_undo(self) -> None:
+        self.release("2.0")
+        self.update()
+        self.release("3.0")
+        with patch.object(disk, "rename", side_effect=PermissionError(13, "in use")):
+            self.assertEqual(self.update().updated, [])
+        self.assertEqual(len(modundo.last_update(self.root).mods), 3, "a mod in use")
+        real = disk.rename
+
+        def rename(source, target, seconds: float = 1.0) -> None:
+            if Path(target).name.endswith(("-3.0.jar", "-3.0.jar.disabled")):
+                raise OSError(28, "No space left on device")
+            real(source, target)
+
+        with patch.object(disk, "rename", rename):
+            self.assertEqual(self.update().updated, [])
+        self.assertEqual(len(modundo.last_update(self.root).mods), 3, "a full drive")
+        modundo.undo(self.root)
+        self.assertEqual(self.state(), self.before)
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".maestro")], [])
+
+    def test_a_copy_that_was_switched_off_keeps_its_own_jar(self) -> None:
+        """Both copies became a-2.0; the one that was on is deleted, then the update is undone."""
+        older = jar("a", "1.5")
+        self.service.versions.insert(0, {**self.service.add("a", "A", older, version="1.5"), "date_published": "2025-01-01T00:00:00Z"})
+        self.service.versions.pop()
+        (self.folder / "a-1.5.jar.disabled").write_bytes(older)
+        self.release("2.0", "a")
+        self.assertEqual(len(self.update().updated), 2)
+        (self.folder / "a-2.0.jar").unlink()
+        modundo.undo(self.root)
+        self.assertEqual(self.state().get("a-1.5.jar.disabled"), older)
+        self.assertNotIn("a-1.0.jar.disabled", self.state(), "deleted since stays deleted")
+
     def test_cancelled_halfway_undoes_the_half(self) -> None:
         self.release()
         cancel = threading.Event()

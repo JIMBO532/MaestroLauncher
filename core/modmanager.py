@@ -575,7 +575,7 @@ def download_verified(
                             f"The download server answered {response.status_code} for {url}."
                         )
                     page = net.is_web_page(response)
-                    total = int(response.headers.get("Content-Length") or 0)
+                    total = net.length(response)
                     with destination.open("wb") as handle:
                         for chunk in response.iter_content(CHUNK_SIZE):
                             if cancel_event is not None and cancel_event.is_set():
@@ -663,10 +663,11 @@ def _newest_versions(
     return offered
 
 
-def _is_older(offered: dict, current: Optional[dict], minecraft_version: str) -> bool:
+def _is_older(offered: dict, current: Optional[dict], minecraft_version: str, loader: str) -> bool:
     """True when taking ``offered`` would go back in time. A build that is not
-    for this Minecraft version is worth replacing even by an older one."""
-    if not current or minecraft_version not in (current.get("game_versions") or ()):
+    for this Minecraft version or loader is worth replacing even by an older one."""
+    if (not current or minecraft_version not in (current.get("game_versions") or ())
+            or not loaders.fits(loader, current.get("loaders"))):
         return False
     return str(offered.get("date_published") or "") < str(current.get("date_published") or "")
 
@@ -729,7 +730,7 @@ def check_updates(
             str((f.get("hashes") or {}).get("sha512", "")).lower() == sha512
             for f in version_files
         )
-        if same or primary is None or not primary.get("url") or _is_older(version, installed, minecraft_version):
+        if same or primary is None or not primary.get("url") or _is_older(version, installed, minecraft_version, loader):
             results.append(
                 ModUpdate(
                     path.name,

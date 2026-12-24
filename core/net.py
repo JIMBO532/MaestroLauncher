@@ -69,6 +69,12 @@ def is_web_page(response: requests.Response) -> bool:
     return response.status_code == 511 or kind.startswith(("text/html", "application/xhtml"))
 
 
+def length(response: requests.Response) -> int:
+    """How much is coming, for a progress bar. 0 when the server doesn't say, or says nonsense."""
+    said = str(response.headers.get("Content-Length") or "")
+    return int(said) if said.isdecimal() else 0
+
+
 def explain(exc: Optional[BaseException]) -> str:
     """What to do about a failed connection, in one or two plain sentences."""
     seen: set[int] = set()

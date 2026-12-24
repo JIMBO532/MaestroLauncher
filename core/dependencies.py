@@ -184,7 +184,12 @@ def missing_mods(instance: Path | str, loader: Optional[str] = mods.MOD_LOADER_D
 def _best(project: str, game_version: str, loader: Optional[str], exact: str = "") -> ModFile:
     """The build of a required mod: the exact one its author asked for if it fits, else the best one."""
     if exact:
-        version = mods._api_get(f"/version/{exact}")
+        try:
+            version = mods._api_get(f"/version/{exact}")
+        except mods.ModUnavailable:
+            raise
+        except ModError:
+            version = None  # Taken down since.
         if isinstance(version, dict) and version.get("files"):
             project = project or str(version.get("project_id") or "")
             if game_version in (version.get("game_versions") or ()) and (
@@ -380,10 +385,11 @@ def _wrong_version(jar: Jar, needed: Jar) -> bool:
     return _matches(jar.ranges.get(needed.mod_id, ""), needed.version) is False
 
 
-def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, loader: Optional[str], there: Sequence[Jar] = ()) -> None:
+def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, loader: Optional[str],
+           there: Sequence[Jar] = (), beside: Sequence[Jar] = ()) -> None:
     """Refuse a downloaded jar the loader would refuse, before it is in the mods folder.
 
-    ``there`` are the mods it will run with, the ones about to be switched on included.
+    ``there`` are the mods it will run with, ``beside`` those that arrive or are switched on together with it.
     """
     meta = mods.read_fabric_metadata(path, loader)
     if not jar or not meta:
@@ -393,6 +399,9 @@ def _check(jar: Optional[Jar], path: Path, folder: Path, game_version: str, load
     for current in mods._enabled_mods(folder.parent, loader):
         if current.mod_id != meta.mod_id and (current.breaks.get(meta.mod_id) == "*" or meta.breaks.get(current.mod_id) == "*"):
             raise ModError(f"{jar.name} can't run together with {current.mod_id}. Turn one of them off in Mods first.")
+    for other in beside:
+        if other.mod_id != jar.mod_id and (jar.breaks.get(other.mod_id) == "*" or other.breaks.get(jar.mod_id) == "*"):
+            raise ModError(f"{jar.name} can't run together with {other.name}, and both are needed here. Nothing was added.")
     for other in there:
         if _wrong_version(jar, other):
             raise ModError(f"{jar.name} needs another version of {other.name} than the one in Mods ({other.version}). "
@@ -460,6 +469,7 @@ def install(
         try:
             stage = Path(work)
             arrived: list[Path] = []
+            joining: list[Jar] = []
             here = _jars(folder, loader=loader)
             present = {name for jar in here for name in jar.provides}
             waking = [jar for name in plan.enable if (jar := read_jar(folder / name, loader))]
@@ -476,8 +486,10 @@ def install(
                 twin = next((other for other in here if jar and jar.mod_id and other.mod_id == jar.mod_id), None)
                 if twin:
                     raise ModError(f"{twin.name} is already in Mods ({twin.path.name}). Use Check for updates there to get a newer one.")
-                _check(jar, path, folder, game_version, loader, [*here, *waking])
+                _check(jar, path, folder, game_version, loader, [*here, *waking], [*waking, *joining])
                 arrived.append(path)
+                if jar:
+                    joining.append(jar)
             for name in plan.enable:
                 if (folder / name).exists():
                     changes.rename(folder / name, folder / name[: -len(DISABLED)])
@@ -491,7 +503,7 @@ def install(
     return target
 
 
-def _candidates(missing: MissingMod, folder: Optional[Path], game_version: str, loader: Optional[str]) -> Iterable[ModFile]:
+def _candidates(missing: MissingMod, around: Iterable[Jar], game_version: str, loader: Optional[str]) -> Iterable[ModFile]:
     """Builds that may be the missing mod, the likeliest first. Only its jar can tell."""
     tried: set[str] = set()
 
@@ -511,10 +523,8 @@ def _candidates(missing: MissingMod, folder: Optional[Path], game_version: str, 
         for project in dict.fromkeys(filter(None, (PAGES.get(missing.mod_id), slug, missing.mod_id))):
             if file := build(project):
                 yield file
-    if folder is None:
-        return  # The caller already followed the parent projects on Modrinth.
     # Its page has another name: ask what the mods that need it say on Modrinth.
-    needing = [jar.path for jar in _jars(folder, loader=loader) if missing.mod_id in jar.needs]
+    needing = [jar.path for jar in around if missing.mod_id in jar.needs]
     if needing:
         versions, _ = modmanager._lookup_versions(
             [modmanager._hashes(path)[1] for path in needing], [mods._sha1(path) for path in needing])
@@ -559,13 +569,13 @@ def install_missing(
                 if on_progress:
                     on_progress(Progress(f"Looking for {entry.mod_id}", len(arrived), len(arrived) + len(missing)))
                 hopeless[entry.mod_id] = entry
-                for file in _candidates(entry, folder, game_version, loader):
+                for file in _candidates(entry, [*enabled, *enable, *arrived], game_version, loader):
                     if (folder / file.filename).exists() or (stage / "mods" / file.filename).exists():
                         continue
                     path = mods.download_file(file, stage, on_progress=on_progress)
                     jar = read_jar(path, loader)
                     if jar and entry.mod_id in jar.provides:
-                        _check(jar, path, folder, game_version, loader)
+                        _check(jar, path, folder, game_version, loader, beside=[*enable, *arrived])
                         arrived.append(jar)
                         del hopeless[entry.mod_id]
                         break

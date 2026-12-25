@@ -22,7 +22,8 @@ from core import backups, disk, installer, instances, mrpack, worldfiles
 from core.instances import InstanceError, checked_path
 
 MOJANG_HOSTS = {"piston-data.mojang.com", "launcher.mojang.com"}
-RUNTIME = re.compile(r"(java-runtime-[a-z][a-z-]{0,30}|jre-legacy)")
+DELETING = ".deleting"  # A Java whose removal was cut short keeps this name, and can go.
+RUNTIME = re.compile(r"(java-runtime-[a-z][a-z-]{0,30}|jre-legacy)(\.deleting)?")
 OUR_PROFILE = re.compile(r"fabric-loader-[0-9A-Za-z.+_-]+|[0-9A-Za-z.+_ -]+-optimized")
 LOG_FILE = re.compile(r".+\.(log|log\.gz|txt)", re.IGNORECASE)
 LOG_FOLDERS = ("logs", "crash-reports")
@@ -146,7 +147,7 @@ def _java_items(game: Path, javas: Iterable[str]) -> list[Item]:
             why = "One of your versions could not be read"
         if not why and not (RUNTIME.fullmatch(path.name) and _regular(game, path)):
             why = "Not from Minecraft"
-        found.append(Item(f"java:{path.name}", f"Java ({path.name.removeprefix('java-runtime-')})", worldfiles._size(path), why))
+        found.append(Item(f"java:{path.name}", f"Java ({path.name.removesuffix(DELETING).removeprefix('java-runtime-')})", worldfiles._size(path), why))
     return found
 
 
@@ -294,8 +295,12 @@ def _erase(game: Path, path: Path) -> bool:
     checked_path(game, path)
     try:
         if path.is_dir():
-            aside = path.with_name(f"{path.name}.deleting")  # In use: this fails, and all of it stays.
-            disk.rename(path, aside)
+            aside = path
+            if not path.name.endswith(DELETING):
+                aside = path.with_name(path.name + DELETING)
+                if aside.exists():
+                    shutil.rmtree(checked_path(game, aside))
+                disk.rename(path, aside)  # In use: this fails, and all of it stays.
             shutil.rmtree(aside)
         else:
             path.unlink()

@@ -244,6 +244,16 @@ class Hunted(Base):
         found = self.items()
         self.assertTrue(all(item.used_by for key, item in found.items() if key.startswith("java:")))
 
+    def test_a_java_removal_that_was_cut_short_can_be_finished(self) -> None:
+        runtime = self.game / "runtime"
+        put(runtime / "java-runtime-alpha.deleting" / "left.bin", b"x")
+        self.assertEqual(self.items()["java:java-runtime-alpha.deleting"].used_by, "")
+        self.assertEqual(storage.clean(self.game, ["java:java-runtime-alpha"]).failed, ())
+        put(runtime / "java-runtime-gamma.deleting" / "left.bin", b"x")  # Its Java is in use, what is left of the old copy is not.
+        self.assertEqual(storage.clean(self.game, ["java:java-runtime-gamma.deleting"]).failed, ())
+        self.assertFalse(list(runtime.glob("*.deleting")) or (runtime / "java-runtime-alpha").exists())
+        self.assertTrue((runtime / "java-runtime-gamma").is_dir())
+
     def test_logs_are_counted_once(self) -> None:
         def totals() -> dict:
             return dict(storage.scan(self.game).totals)

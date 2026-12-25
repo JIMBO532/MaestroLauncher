@@ -1804,6 +1804,14 @@ def screenshots_scenario(api: Fixture, js, expect) -> None:
     expect("delete asks", "el('viewer-delete').textContent === 'Press again to delete'")
     js("press('viewer-delete')")
     expect("deleted and on to the next", "document.querySelectorAll('.g-tile').length === 2 && !el('viewer').hidden && el('viewer-note').textContent.includes('Recycle Bin')")
+    js("""(function () { var api = window.pywebview.api, real = api.screenshot_do;
+        api.screenshot_do = function (action) {
+          if (action !== 'delete') return real.apply(api, arguments);
+          api.screenshot_do = real;
+          return new Promise(function (done) { window.finishDelete = function () { done({ok: true}); }; });
+        }; })(); key('ArrowLeft'); press('viewer-delete'); press('viewer-delete'); key('ArrowRight'); finishDelete()""")
+    expect("a picture deleted while another is shown goes too", "document.querySelectorAll('.g-tile').length === 1 && !el('viewer').hidden"
+           " && el('viewer-previous').disabled && el('viewer-next').disabled && !el('viewer-delete').disabled")
     js("esc()")
     expect("Escape closes only the viewer", "el('viewer').hidden && !el('instances-panel').hidden")
     if api._shots_gone != ["s0.png"]:

@@ -85,6 +85,7 @@
     if (!shot) return close();
     at = index;
     armed = false;
+    remove.disabled = false;
     remove.textContent = t("Delete");
     note.textContent = "";
     title.textContent = [when(shot.taken), shot.where].filter(Boolean).join(" · ");
@@ -148,14 +149,30 @@
       remove.textContent = t("Press again to delete");
       return;
     }
-    act("delete", function () {
-      var index = at;
+    // Not through act: this has to count also when another picture is shown by the time it is done.
+    var shot = shots[at];
+    remove.disabled = true;
+    ui.api().screenshot_do("delete", shot.place, shot.name).then(function (result) {
+      var index = shots.indexOf(shot);
+      var shown = index >= 0 && at === index;
+      if (shown) remove.disabled = false;
+      if (!result || !result.ok) {
+        if (shown) note.textContent = (result && result.error) || t("That did not work. Try again.");
+        return;
+      }
+      if (index < 0) return;
       shots.splice(index, 1);
       total -= 1;
-      render();
-      if (shots.length) show(Math.min(index, shots.length - 1));
-      else close();
-      note.textContent = t("Moved to the Recycle Bin.");
+      if (target.isOpen()) render();
+      if (shown) {
+        if (shots.length) show(Math.min(index, shots.length - 1));
+        else close();
+        note.textContent = t("Moved to the Recycle Bin.");
+      } else if (at >= 0) {
+        if (at > index) at -= 1;
+        previous.disabled = at === 0;
+        next.disabled = at === shots.length - 1;
+      }
     });
   });
 

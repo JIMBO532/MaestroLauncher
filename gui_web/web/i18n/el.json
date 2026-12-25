@@ -1467,6 +1467,7 @@
  "the sound and texture index is {why}": "ευρετήριο ήχων και υφών: {why}",
  "The support file is not there any more. Click Copy logs again.": "Το αρχείο υποστήριξης δεν υπάρχει πια. Πάτα ξανά Αντιγραφή αρχείων καταγραφής.",
  "The task stopped unexpectedly. Try again or click Copy logs in Settings.": "Η εργασία σταμάτησε απρόσμενα. Δοκίμασε ξανά ή πάτα Αντιγραφή αρχείων καταγραφής στις Ρυθμίσεις.",
+ "The title bar and the edge of the window are dark, also when Windows is in light mode.": "Η γραμμή τίτλου και το περίγραμμα του παραθύρου είναι σκούρα, ακόμα κι όταν τα Windows είναι σε φωτεινή λειτουργία.",
  "The update failed: {exc}": "Η ενημέρωση απέτυχε: {exc}",
  "The update installer could not start: {why}.": "Το πρόγραμμα εγκατάστασης της ενημέρωσης δεν ξεκίνησε: {why}.",
  "The update installer did not get going within {timeout} seconds, so it was stopped. Smart App Control or antivirus most likely blocked it.": "Το πρόγραμμα εγκατάστασης της ενημέρωσης δεν ξεκίνησε μέσα σε {timeout} δευτερόλεπτα, οπότε σταμάτησε. Μάλλον το μπλόκαρε το Smart App Control ή το antivirus.",

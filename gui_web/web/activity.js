@@ -83,6 +83,7 @@
     live.hidden = true;
     body.replaceChildren();
     newsSection(t("In this build"), [
+      t("The title bar and the edge of the window are dark, also when Windows is in light mode."),
       t("Many bugs are fixed. Worlds, mods, settings and logins are safer when something goes wrong halfway."),
       t("Instances > Newer Minecraft… shows which of your mods are ready, and makes a copy with them."),
       t("Instances > Copy settings… brings keybinds, servers and mod settings from another instance."),

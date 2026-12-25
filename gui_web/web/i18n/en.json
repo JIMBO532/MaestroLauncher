@@ -1467,6 +1467,7 @@
  "the sound and texture index is {why}": "the sound and texture index is {why}",
  "The support file is not there any more. Click Copy logs again.": "The support file is not there any more. Click Copy logs again.",
  "The task stopped unexpectedly. Try again or click Copy logs in Settings.": "The task stopped unexpectedly. Try again or click Copy logs in Settings.",
+ "The title bar and the edge of the window are dark, also when Windows is in light mode.": "The title bar and the edge of the window are dark, also when Windows is in light mode.",
  "The update failed: {exc}": "The update failed: {exc}",
  "The update installer could not start: {why}.": "The update installer could not start: {why}.",
  "The update installer did not get going within {timeout} seconds, so it was stopped. Smart App Control or antivirus most likely blocked it.": "The update installer did not get going within {timeout} seconds, so it was stopped. Smart App Control or antivirus most likely blocked it.",

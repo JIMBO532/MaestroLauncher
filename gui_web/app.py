@@ -3900,6 +3900,7 @@ def create_window(instance: Optional[str] = None) -> "webview.Window":
     window.events.closed += api._tray.close
     window.events.closed += api._options_stop
     window.events.shown += api._options_start  # The icon beside the clock needs the real window.
+    placement.keep_frame(window, BACKGROUND)
     placement.keep_page_whole(window)
     placement.remember(window, lambda place: _write_setting("window", place))
     _register_content_dropzone(window, api)

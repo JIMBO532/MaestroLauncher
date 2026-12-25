@@ -139,6 +139,39 @@ def read(handle: int) -> Optional[dict]:
         return None
 
 
+def paint_frame(handle: int, color: str) -> bool:
+    """Give the title bar and the edge of a window ``color``. Windows 10 only knows a dark title bar."""
+    try:
+        paint = ctypes.WinDLL("dwmapi").DwmSetWindowAttribute
+        paint.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.POINTER(ctypes.c_uint), wintypes.DWORD]
+        red, green, blue = bytes.fromhex(color.lstrip("#"))
+        done = [paint(handle, what, ctypes.byref(ctypes.c_uint(value)), 4) for what, value in (
+            (20, 1),  # DWMWA_USE_IMMERSIVE_DARK_MODE: light text and buttons
+            (34, blue << 16 | green << 8 | red),  # DWMWA_BORDER_COLOR
+            (35, blue << 16 | green << 8 | red),  # DWMWA_CAPTION_COLOR
+        )]
+        return not any(done)
+    except (OSError, AttributeError):
+        return False
+
+
+def keep_frame(window: object, color: str) -> None:
+    """The page is always dark, so its frame is too, also when Windows is in light mode."""
+
+    def apply() -> None:
+        try:
+            native = window.native  # type: ignore[attr-defined]
+            handle = int(native.Handle.ToInt64())
+            # pywebview goes back to Windows' colors whenever a Windows setting changes.
+            native.update_title_bar_theme = lambda: paint_frame(handle, color)
+            paint_frame(handle, color)
+        except Exception:  # noqa: BLE001 -- only looks
+            LOG.debug("Could not color the frame", exc_info=True)
+
+    window.events.before_show += apply  # type: ignore[attr-defined]
+    window.events.shown += apply  # type: ignore[attr-defined]
+
+
 def keep_page_whole(window: object) -> None:
     """Zoom the page out whenever the window is smaller than its layout."""
 

@@ -19,7 +19,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -234,6 +234,19 @@ class Screens(unittest.TestCase):
             self.assertTrue(found)
             self.assertLessEqual(found[0][2] - found[0][0], width)
         self.assertIsNone(placement.read(0))
+
+    def test_the_frame_is_dark_and_stays_so(self) -> None:
+        """Windows in light mode drew a white one, and pywebview puts it back when a Windows setting changes."""
+        painted = []
+        window = Mock(events=Mock(before_show=[], shown=[]))
+        window.native.Handle.ToInt64.return_value = 7
+        window.events.before_show = window.events.shown = Mock(__iadd__=lambda self, action: (action(), self)[1])
+        with patch.object(placement, "paint_frame", side_effect=lambda *what: painted.append(what)):
+            placement.keep_frame(window, "#0a0a0a")
+            count = len(painted)
+            window.native.update_title_bar_theme()
+        self.assertEqual((count, set(painted), len(painted)), (2, {(7, "#0a0a0a")}, 3))
+        self.assertFalse(placement.paint_frame(0, "#0a0a0a"), "no window, no crash")
 
     def test_the_launcher_uses_it(self) -> None:
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "settings.json"

@@ -117,8 +117,8 @@ def _game_socket(match: re.Match) -> bool:
     return not address.is_loopback and match.group(3) not in _WEB_PORTS
 
 
-def _hide_servers(text: str) -> str:
-    """Replace each server's address everywhere in ``text``."""
+def _hide_servers(text: str, known: Optional[set[str]] = None) -> str:
+    """Replace each server's address everywhere in ``text``. ``known`` gathers them for the next part of a log."""
     found = {match.group(1) for match in _SERVER_RE.finditer(text)}
     for match in filter(_game_socket, _SOCKET_RE.finditer(text)):
         found.update((match.group(1).rstrip("."), match.group(2)))
@@ -126,6 +126,9 @@ def _hide_servers(text: str) -> str:
         name = match.group(1).lower().rstrip(".")
         if "." in name and not any(name == known or name.endswith("." + known) for known in _KNOWN_SERVICES):
             found.add(name)
+    if known is not None:
+        known.update(found)
+        found = set(known)
     for host in sorted(found - {""}, key=len, reverse=True):
         if host.lower() in _THIS_PC:
             continue
@@ -147,7 +150,7 @@ def _current_user_names() -> list[str]:
     return sorted((name for name in names if len(name) >= 2), key=len, reverse=True)
 
 
-def redact(text: str, extra_secrets: Iterable[str] = ()) -> str:
+def redact(text: str, extra_secrets: Iterable[str] = (), *, servers: Optional[set[str]] = None) -> str:
     """Remove secrets and the Windows user name from ``text``.
 
     Exact strings in ``extra_secrets`` (the account's tokens, say) go first, so
@@ -155,7 +158,8 @@ def redact(text: str, extra_secrets: Iterable[str] = ()) -> str:
     command-line flags, key=value / JSON pairs, Bearer headers, JWTs, Microsoft
     refresh tokens, OAuth codes, old "Session ID is token:..." lines, friend
     codes, addresses of servers, e-mail addresses, and
-    ``C:\\Users\\<name>``. Player UUIDs are left alone.
+    ``C:\\Users\\<name>``. Player UUIDs are left alone. Pass the same ``servers``
+    with each part of one log, so an address named in one is hidden in the next.
     """
     for secret in sorted({s for s in extra_secrets if s and len(s) >= 6}, key=len, reverse=True):
         text = text.replace(secret, REDACTED)
@@ -170,7 +174,7 @@ def redact(text: str, extra_secrets: Iterable[str] = ()) -> str:
     text = _SESSION_ID_RE.sub(lambda m: m.group(1) + REDACTED, text)
     text = _FRIENDS_SECRET_RE.sub(REDACTED, text)
     text = _FRIEND_CODE_RE.sub("<friend code>", text)
-    text = _hide_servers(text)
+    text = _hide_servers(text, servers)
 
     def _key_value(match: re.Match) -> str:
         value = match.group(2)

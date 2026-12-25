@@ -348,6 +348,8 @@
         <p>Save a redacted diagnostic report and copy it to the clipboard.</p>
         <button class="settings-panel__item" id="report-bug" type="button">Report a bug</button>
         <p>Message the developer on Discord and paste your copied logs.</p>
+        <button class="settings-panel__item" id="settings-game-log" type="button">Game log</button>
+        <p>What the running or last game wrote, with its warnings and errors.</p>
       </div>
     </div>
   </div>
@@ -456,6 +458,8 @@
 
   <div class="bottom-group">
     <div class="dock">
+      <button class="version log-toggle" id="log-toggle" type="button" aria-expanded="false" aria-controls="log-panel"
+              title="See what the game writes while it runs" hidden>Log</button>
       <button class="play" id="play-button" type="button">Play</button>
 
       <!-- The optimization pack's entry point: no second button next to Play,
@@ -630,5 +634,6 @@
 <script src="instances.js"></script>
 <script src="friends.js"></script>
 <script src="activity.js"></script>
+<script src="gamelog.js"></script>
 </body>
 </html>

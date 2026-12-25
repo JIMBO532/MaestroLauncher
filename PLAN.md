@@ -271,3 +271,10 @@ Requested 2026-12-22 as one run, M13 to M17 in order. Code signing is out of sco
 - [x] Make an upgraded copy with the ready mods and what they require; worlds only when asked
 - [x] Import from Prism Launcher, MultiMC and CurseForge: find or choose, preview, copy, cancel
 - [ ] Import by hand from a PC with each of those launchers installed (only tested with made-up folders and public instance files)
+
+## M20 — Live game log, automatic world backups (not released yet)
+
+- [x] Game log panel: follows the running or last game, search, warnings and errors, copy, no logins or server addresses
+- [x] Automatic backups of the worlds played, after a normal close: off by default, the newest 3 of each world, never deletes other backups
+- [x] Play and other jobs go before an automatic backup
+- [ ] Try both by hand with a real game (only tested with stand-ins and copies of real worlds and logs)

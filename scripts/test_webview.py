@@ -73,7 +73,8 @@ class Fixture:
         self._betas = []
         self._installs = []
         self._searches, self._opened = [], []
-        self._options = {"tray": False, "snapshots": False, "discord": False}
+        self._log, self._log_copied, self._log_reads = {"fresh": True, "lines": []}, [], 0
+        self._options = {"tray": False, "backups": False, "snapshots": False, "discord": False}
         self._wanted = self._icon = None
         self._lookups = []
         self._fixes, self._crashing, self._new = [], False, False
@@ -366,7 +367,7 @@ class Fixture:
     def worlds_list(self, version: str, variant: str) -> dict:
         self._listed = (version, variant)
         return self._send("worlds", "onList", {"version": version, "variant": variant, "running": self._running, "worlds": self._worlds, "backups": [
-            {"name": "B.zip", "created": 1700000000, "size": 2000000, "worlds": [
+            {"name": "B.zip", "automatic": True, "created": 1700000000, "size": 2000000, "worlds": [
                 {"folder": "home", "name": "<b>Home</b>", "version": "1.21.1"}, {"folder": "Gone", "name": "Gone", "version": ""}]}]})
 
     def world_action(self, action: str, version: str, variant: str, root: str, folder: str, backup: str, copy: bool) -> dict:
@@ -439,6 +440,18 @@ class Fixture:
     def options_set(self, name: str, on: bool) -> dict:
         self._options = {**self._options, name: on}
         return self.options_get()
+
+    def game_log_read(self, turn: int) -> dict:
+        news, self._log = self._log, {"fresh": False, "lines": []}
+        self._log_reads += 1
+        return {"ok": True, "turn": self._log_reads, "name": "1.21.1", "running": True, "skipped": False, **news}
+
+    def game_log_copy(self, text: str) -> dict:
+        self._log_copied.append(text)
+        return {"ok": True}
+
+    def game_log_folder(self) -> dict:
+        return {"ok": False, "error": "No folder"}
 
     def language_get(self) -> dict:
         return {"ok": True, "language": self._language, "languages": [
@@ -1062,7 +1075,7 @@ def worlds_scenario(api: Fixture, js, expect) -> None:
     js("esc(); press('instances-toggle')")
     expect("instances open", "el('instance-tab-worlds')")
     js("press('instance-tab-worlds')")
-    expect("worlds and backups listed", f"{text}.includes('<b>Home</b>') && {text}.includes(\"Can't be read\") && {text}.includes('4.8 MB') && {text}.includes('BACKUPS')")
+    expect("worlds and backups listed", f"{text}.includes('<b>Home</b>') && {text}.includes(\"Can't be read\") && {text}.includes('4.8 MB') && {text}.includes('BACKUPS') && {text}.includes('Automatic')")
     js("[...document.querySelectorAll('.i-world')][0].querySelector('button').click()")
     end = time.monotonic() + 5
     while len(api._plays) == plays and time.monotonic() < end:
@@ -1099,6 +1112,58 @@ def worlds_scenario(api: Fixture, js, expect) -> None:
     js("press('instance-tab-manage'); press('instance-tab-worlds')")
     expect("no worlds yet", f"{text}.includes('No worlds yet')")
     js("esc()")
+
+
+def log_scenario(api: Fixture, js, expect) -> None:
+    seen = "[...document.querySelectorAll('.log-line:not([hidden])')].map(n => n.textContent).join('|')"
+    api._window.show()  # A hidden page does not scroll.
+    expect("no Log button without a game", "!el('log-toggle').offsetWidth")
+    js("__maestro.play.onLaunching({pid: 7}); __maestro.play.onPlaying({pid: 7})")
+    expect("a Log button beside Play", "el('log-toggle').offsetWidth && rect('log-toggle').right < rect('play-button').left && rect('log-toggle').left >= 0")
+    api._log = {"fresh": True, "lines": [["info", True, "<b>one</b>"], ["error", True, "Broken"], ["error", False, "\tat x"], ["warn", True, "Old"]]}
+    js("press('log-toggle')")
+    expect("the log is shown", f"{seen} === '<b>one</b>|Broken|\\tat x|Old' && el('log-error').textContent === 'Errors 1' && el('log-warn').textContent === 'Warnings 1'")
+    expect("the panel is whole", "rect('log-panel').left >= 0 && rect('log-panel').width > 600 && rect('log-panel').bottom < rect('play-button').top")
+    js("press('log-error')")
+    expect("errors with what belongs to them", f"{seen} === 'Broken|\\tat x'")
+    api._log = {"fresh": False, "lines": [["info", True, "more"], ["error", True, "Again"]]}
+    expect("new lines are filtered too", f"{seen} === 'Broken|\\tat x|Again' && el('log-error').textContent === 'Errors 2'")
+    js("press('log-copy')")
+    expect("copied", "el('log-panel').innerText.includes('Copied.')")
+    if api._log_copied != ["Broken\r\n\tat x\r\nAgain"]:
+        raise AssertionError(f"Wrong lines copied: {api._log_copied}")
+    js("press('log-all'); el('log-search').value = 'OLD'; el('log-search').dispatchEvent(new Event('input'))")
+    expect("search", f"{seen} === 'Old'")
+    js("el('log-search').value = 'zzz'; el('log-search').dispatchEvent(new Event('input'))")
+    expect("nothing found", "el('log-panel').innerText.includes('No lines match.') && el('log-copy').disabled")
+    js("el('log-search').value = ''; el('log-search').dispatchEvent(new Event('input'))")
+    api._log = {"fresh": False, "lines": [["info", True, f"line {number}"] for number in range(5100)]}
+    expect("5000 lines at most, at the end", "document.querySelectorAll('.log-line').length === 5000 && el('log-jump').hidden"
+           " && el('log-lines').scrollHeight - el('log-lines').scrollTop - el('log-lines').clientHeight < 24 && el('log-panel').innerText.includes('Newest lines only')")
+    js("el('log-lines').scrollTop = 40000")
+    expect("reading back stops following", "!el('log-jump').hidden")
+    js("window.top1 = document.elementFromPoint(rect('log-lines').left + 30, rect('log-lines').top + 40).textContent")
+    api._log = {"fresh": False, "lines": [["info", True, f"late {number}"] for number in range(30)]}
+    expect("and stays where it was", "el('log-lines').lastChild.textContent === 'late 29' && !el('log-jump').hidden"
+           " && document.elementFromPoint(rect('log-lines').left + 30, rect('log-lines').top + 40).textContent === window.top1")
+    js("press('log-jump')")
+    expect("jump to newest", "el('log-jump').hidden && el('log-lines').scrollHeight - el('log-lines').scrollTop - el('log-lines').clientHeight < 24")
+    js("press('log-folder')")
+    expect("a failure is said", "el('log-panel').innerText.includes('No folder')")
+    js("press('log-close')")
+    expect("closed", "el('log-panel').hidden")
+    time.sleep(1)
+    reads = api._log_reads
+    time.sleep(1)
+    if api._log_reads != reads:
+        raise AssertionError("It goes on reading while it is closed")
+    js("__maestro.play.onExited({pid: 7}); press('settings-toggle'); document.querySelector('[data-section=support]').click()")
+    expect("the button goes with the game", "!el('log-toggle').offsetWidth && el('settings-game-log').offsetWidth")
+    api._log = {"fresh": True, "lines": []}
+    js("press('settings-game-log')")
+    expect("also from Settings", "!el('log-panel').hidden && el('settings-panel').hidden && el('log-panel').innerText.includes('No game log yet')")
+    js("esc(); press('settings-toggle'); document.querySelector('[data-section=appearance]').click(); esc()")
+    api._window.hide()
 
 
 def storage_scenario(api: Fixture, js, expect) -> None:
@@ -2086,8 +2151,9 @@ def small_scenario(api: Fixture, js, expect) -> None:
              return box.width && (box.left < 0 || box.top < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1);
           }).map(node => node.id || node.className)""")
     status_bar(js, expect, "in a small window")
-    expect("nothing on Home is cut off", "!outside('button, .status__value, .account').length")
-    for toggle in ("content", "settings", "about", "account", "mods", "servers", "friends", "instances"):
+    js("__maestro.play.onLaunching({pid: 7})")
+    expect("nothing on Home is cut off", "el('log-toggle').offsetWidth && !outside('button, .status__value, .account').length")
+    for toggle in ("content", "settings", "about", "account", "mods", "servers", "friends", "instances", "log"):
         if not js(f"Boolean(document.getElementById('{toggle}-toggle'))"):
             continue
         js(f"document.getElementById('{toggle}-toggle').click()")
@@ -2098,7 +2164,7 @@ def small_scenario(api: Fixture, js, expect) -> None:
     expect("the Skin panel is whole in a small window", "document.querySelectorAll('.wardrobe__tile').length === 3 && !outside('#skins-panel').length && el('skins-panel').clientHeight > 200")
     js("document.querySelector('.wardrobe__pick').click()")
     skins_look(js, expect, "in a small window")
-    js("esc()")
+    js("esc(); __maestro.play.onExited({pid: 7})")
     # Windows makes no window wider than the screen, and GitHub's screen has only 1024 px.
     window.resize(1280, 760)
     expect(f"a bigger window is back to normal on a screen of {widest} px",
@@ -2334,6 +2400,7 @@ def scenario(api: Fixture, passed: list[str], failures: list[str]) -> None:
         expect("version Escape", "el('version-menu').hidden && document.activeElement.id === 'version-toggle'")
         big_scenario(api, js, expect)
         small_scenario(api, js, expect)
+        log_scenario(api, js, expect)  # Shows the window too, which the ones before are not made for.
         language_scenario(api, js, expect)
         memory_scenario(api, js, expect)
         expect("no script errors", "window.pageErrors.length === 0")

@@ -1629,6 +1629,7 @@
     playButton.dataset.state = state;
     playButton.textContent =
       state === "launching" ? t("LAUNCHING...") : state === "playing" ? t("PLAYING NOW") : t("PLAY");
+    window.dispatchEvent(new CustomEvent("maestro-play-state", { detail: state }));
   }
 
   function currentMemoryMb() {

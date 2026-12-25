@@ -70,6 +70,7 @@ from gui_web.api_bundles import BundlesApi
 from gui_web.api_content import ContentApi
 from gui_web.api_extra import ExtraApi
 from gui_web.api_friends import FriendsApi
+from gui_web.api_gamelog import GameLogApi
 from gui_web.api_instances import InstanceApi
 from gui_web.api_mods import ModsApi
 from gui_web.api_options import OptionsApi
@@ -714,7 +715,7 @@ def _ordered_versions(directory: Path, snapshots: bool = False) -> tuple[list[di
 
 
 class Api(
-    PlayApi, AutoBackupApi, VersionsApi, AccountsApi, ContentApi, SupportApi, UpdateApi, ModsApi, BundlesApi, ExtraApi, InstanceApi,
+    PlayApi, AutoBackupApi, GameLogApi, VersionsApi, AccountsApi, ContentApi, SupportApi, UpdateApi, ModsApi, BundlesApi, ExtraApi, InstanceApi,
     TransferApi, WorldsApi, StorageApi, ScreenshotsApi, SkinsApi, OptionsApi, FriendsApi,
 ):
     """Exposed to the page as ``window.pywebview.api``.

@@ -387,7 +387,7 @@ class Backups(Fixture):
         with self.assertRaises(InstanceError):
             backups.save(self.game, self.saves, ["W"], on_progress=mutate)
         self.assertEqual(list((self.game / backups.FOLDER).iterdir()), [])
-        with patch.object(zipfile.ZipFile, "testzip", return_value="bad"):
+        with patch.object(backups, "_reads_well", return_value=False):
             with self.assertRaises(InstanceError):
                 backups.save(self.game, self.saves, ["W"])
         self.link(self.saves / "W" / "external", self.root / "outside")

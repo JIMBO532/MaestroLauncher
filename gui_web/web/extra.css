@@ -668,3 +668,32 @@ body:has(.x-panel:not([hidden]), .content-panel:not([hidden]), .settings-panel:n
 #upgrade-check, #settings-copy { align-self: flex-end; }
 .t-icon { width: 32px; height: 32px; margin: 0; }
 #launchers-results.is-locked .t-list { opacity: 0.6; pointer-events: none; }
+
+/* ---- the game log ---- */
+
+.log-toggle { position: absolute; right: calc(100% + 14px); min-width: 0; }
+.log-toggle[hidden] { display: none; }
+.log-panel { width: min(900px, calc(100vw - 2 * var(--edge) - 110px)); }
+.log-space { flex: 1; }
+.log-tools { flex: none; display: flex; gap: 8px; align-items: center; padding: 4px 12px 8px; }
+.log-tools .x-input { flex: 1; min-width: 120px; }
+.log-tools .i-tabs { padding: 0; }
+.log-tools .i-tabs .x-button { padding: 6px 10px; }
+.log-frame { position: relative; flex: 1 1 auto; min-height: 0; display: flex; border-top: 1px solid #ffffff14; }
+.log-lines {
+  flex: 1; min-width: 0; overflow-y: auto; padding: 8px 14px; overflow-anchor: none;
+  font: 12px/1.55 Consolas, "Cascadia Mono", monospace; color: #c9ccd2; user-select: text; cursor: text;
+}
+.log-lines:focus-visible { outline-offset: -3px; box-shadow: none; }
+.log-lines::-webkit-scrollbar { width: 10px; }
+.log-lines::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .2); border-radius: 999px; }
+.log-line { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.log-line[hidden] { display: none; }
+.log-line--more { padding-left: 14px; opacity: .85; }
+.log-line[data-level="warn"] { color: #f1cd74; }
+.log-line[data-level="error"] { color: #ff9c8f; }
+.log-frame .x-empty { position: absolute; inset: 0; pointer-events: none; }
+.log-frame .x-empty[hidden], .log-jump[hidden] { display: none; }
+.log-jump { position: absolute; right: 22px; bottom: 12px; background: #2b2f37; }
+.log-jump:hover { background: #3a3f49; }
+.log-note { flex: 1; min-width: 0; }

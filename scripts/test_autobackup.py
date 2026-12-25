@@ -60,6 +60,15 @@ class Engine(Base):
         self.assertEqual(self.names(), {other.name, made[1].name, made[2].name, newest.name})
         self.recycle.assert_not_called()
 
+    def test_a_clock_that_was_ahead_does_not_cost_the_new_one(self) -> None:
+        for number in range(3):
+            made = self.auto(bytes([number]))
+            made.rename(made.with_name(made.name.replace("20260101", "20990101")))
+        self.change(b"last")
+        newest = autobackup.back_up(self.game, self.saves, "W", never)
+        self.assertTrue(newest.is_file())
+        self.assertEqual(len(self.names()), 3)
+
     def test_other_backups_are_never_touched(self) -> None:
         by_hand = []
         for number in range(5):
@@ -202,6 +211,20 @@ class FromTheLauncher(Base):
         os.utime(self.saves / "W" / "level.dat", (1_000, 1_000))
         self.played()
         self.assertEqual((self.made(), self.said("onResult"), self.said("onNotice")), ([], [], []))
+
+    def test_one_world_that_fails_does_not_stop_the_others(self) -> None:
+        self.world("A", b"a")
+        real = autobackup.back_up
+
+        def back_up(game, saves, folder, stop):
+            if folder == "A":
+                raise InstanceError("Broken.")
+            return real(game, saves, folder, stop)
+
+        with patch.object(autobackup, "back_up", back_up):
+            self.played()
+        self.assertEqual([world[0] for archive in self.made() for world in archive.worlds], ["W"])
+        self.assertIn("Broken.", self.said("onNotice")[0])
 
     def test_a_full_drive_is_told(self) -> None:
         with patch.object(autobackup.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):

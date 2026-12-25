@@ -37,7 +37,14 @@ class AutoBackupApi:
             return
         try:
             worlds = autobackup.played(directory, sources, since)
-            done = [folder for saves, folder in worlds if self._back_up_one(directory, saves, folder)]
+            done, failed = [], None
+            for saves, folder in worlds:
+                try:
+                    if self._back_up_one(directory, saves, folder):
+                        done.append(folder)
+                except InstanceError as exc:  # The other worlds can still be fine.
+                    LOG.warning("The automatic backup of %s failed", folder, exc_info=True)
+                    failed = str(exc)
         except InstanceError as exc:
             self._notice(f"The automatic world backup was not made. {exc}")
             return
@@ -48,6 +55,8 @@ class AutoBackupApi:
         if done:
             self._push("worlds", "onBackedUp", {})
             self._result(f"Backed up {done[0]}." if len(done) == 1 else f"Backed up {len(done)} worlds.")
+        if exc := failed:  # Last, so that it is what stays on the screen.
+            self._notice(f"The automatic world backup was not made. {exc}")
 
     def _back_up_one(self, directory: Path, saves: Path, folder: str) -> bool:
         """False when a game was started: its worlds are not ours to read any more."""

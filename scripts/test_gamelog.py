@@ -55,6 +55,10 @@ class Reading(Base):
             ("info", True), ("info", False), ("error", True), ("error", False), ("error", False), ("warn", True),
             ("error", True), ("error", False), ("warn", True)])
 
+    def test_colours_for_a_terminal_are_left_out(self) -> None:
+        self.write("\x1b[31m" + ERROR + "Broken\x1b[m\n")
+        self.assertEqual(self.reader.read().lines, (gamelog.Line("error", ERROR + "Broken", True),))
+
     def test_every_line_once_and_whole(self) -> None:
         self.assertEqual(self.texts(), [])  # Not even a file yet.
         self.write(INFO + "one\n" + INFO + "tw")

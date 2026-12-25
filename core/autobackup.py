@@ -54,16 +54,18 @@ def back_up(game: Path, saves: Path, folder: str, stop: Callable[[], bool]) -> P
     if free < size + SPARE_BYTES:
         raise InstanceError("The drive is almost full.")
     made = backups.save(game, saves, [folder], automatic=True, rolling=True, on_progress=tick)
-    _prune(game, saves, folder)
+    _prune(game, saves, folder, made.name)
     return made
 
 
-def _prune(game: Path, saves: Path, folder: str) -> None:
+def _prune(game: Path, saves: Path, folder: str, made: str) -> None:
     """For good, not to the Recycle Bin: that would keep every world there over and over."""
     origin = backups.origin(game, saves)
     mine = [archive for archive in worldfiles.list_archives(game)  # newest first
             if archive.automatic and archive.origin == origin
             and [world.casefold() for world, _, _ in archive.worlds] == [folder.casefold()]]
+    # The one just made comes first whatever its name says: this PC's clock may have been ahead before.
+    mine.sort(key=lambda archive: archive.name != made)
     for archive in mine[KEEP:]:
         try:
             checked_path(game, game / backups.FOLDER / archive.name).unlink()

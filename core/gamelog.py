@@ -15,6 +15,7 @@ LINE_LIMIT = 2000
 
 # [12:51:39] [Render thread/INFO]: … and Forge's [25Dec2026 12:51:39.123] [main/INFO] [net.minecraft…]: …
 _HEAD = re.compile(r"\[(?:\S+ )?\d\d:\d\d:\d\d(?:[.,]\d+)?\] \[[^\]\n]*/(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\]")
+_COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Java itself, which writes no head.
 _JAVA_ERROR = re.compile(r"Exception in thread |# A fatal error has been detected|Error: |Error occurred during initialization")
 _JAVA_WARNING = re.compile(r"(?:OpenJDK|Java HotSpot).* warning: |WARNING: ")
@@ -79,7 +80,7 @@ class Reader:
             whole, self._rest = whole + end + self._rest, b""
         if not whole:
             return News((), skipped)
-        text = logbundle.redact(whole.decode("utf-8", errors="replace"), secrets, servers=self._servers)
+        text = logbundle.redact(_COLOUR.sub("", whole.decode("utf-8", errors="replace")), secrets, servers=self._servers)
         lines = [self._line(line) for line in text.replace("\r", "").split("\n")]
         return News(tuple(lines[-LINES_KEPT:]), skipped or len(lines) > LINES_KEPT)
 

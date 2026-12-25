@@ -89,7 +89,7 @@
   </div>
 
   <!-- The active account's skin, front and back, drawn pixel for pixel from
-       the PNG by app.js; the way to change it; and beside it the saved skins
+       the PNG by skins.js; the way to change it; and beside it the saved skins
        (wardrobe.js). Opened from the account panel, since a skin belongs to an
        account rather than to the launcher. The saved ones are shared by all. -->
   <div class="skins-panel" id="skins-panel" role="dialog" aria-label="Skin" hidden>
@@ -355,7 +355,7 @@
 
   <!-- A job's full report when it has more to say than the status line can
        hold -- the optimization pack's skipped mods and conflicts. Stays until
-       Close; filled in by app.js from window.__maestro.report. -->
+       Close; filled in by about.js from window.__maestro.report. -->
   <!-- A friend asks this player to join their server (friends.js). A corner card,
        not a dialog: everything else keeps working while it waits. -->
   <section class="invite" id="invite" aria-label="Invite from a friend" hidden>
@@ -610,6 +610,10 @@
 
 <script src="i18n.js"></script>
 <script src="app.js"></script>
+<script src="troubleshoot.js"></script>
+<script src="skins.js"></script>
+<script src="about.js"></script>
+<script src="content.js"></script>
 <script src="browse.js"></script>
 <script src="badmod.js"></script>
 <script src="extra.js"></script>

@@ -1413,12 +1413,12 @@ def test_variant_instances() -> None:
             for owner, name, value in reversed(patched):
                 setattr(owner, name, value)
 
-    script = (WEB / "app.js").read_text(encoding="utf-8")
+    script = (WEB / "app.js").read_text(encoding="utf-8") + (WEB / "content.js").read_text(encoding="utf-8")
     for call in (
         "open_instance_folder(currentSelection.version, currentSelection.variant)",
-        "install_content(project, currentContentType, currentSelection.version, currentSelection.variant, accepted)",
-        "import_content_files(result.paths, currentSelection.version, currentSelection.variant)",
-        "import_content_files(paths, currentSelection.version, currentSelection.variant)",
+        "install_content(project, currentContentType, shell.currentSelection.version, shell.currentSelection.variant, accepted)",
+        "import_content_files(result.paths, shell.currentSelection.version, shell.currentSelection.variant)",
+        "import_content_files(paths, shell.currentSelection.version, shell.currentSelection.variant)",
     ):
         check(f"the page passes the variant: {call.split('(')[0]}", call in script)
 
@@ -1950,7 +1950,7 @@ def test_preflight() -> None:
     finally:
         patch.undo()
 
-    script = (WEB / "app.js").read_text(encoding="utf-8")
+    script = (WEB / "troubleshoot.js").read_text(encoding="utf-8")
     check(
         "the page's Auto-fix RAM saves the recommendation and plays again",
         'writeLocal("maestro.memoryMb", String(result.recommendedMemoryMb))' in script
@@ -1958,7 +1958,7 @@ def test_preflight() -> None:
     )
     check(
         "Launch anyway is off for blockers",
-        "preflightLaunchButton.disabled = jobBusy || !!preflightResult.blocked" in script,
+        "preflightLaunchButton.disabled = shell.jobBusy || !!preflightResult.blocked" in script,
     )
 
 
@@ -2315,7 +2315,7 @@ def test_accounts() -> None:
             # The Skin panel follows a switch.
             page = (WEB / "app.js").read_text(encoding="utf-8")
             check("the Skin panel reloads when the account changes",
-                  "accountUuid !== previousUuid && skinsPanel && !skinsPanel.hidden" in page)
+                  "accountUuid !== previousUuid && shell.skinsPanel && !shell.skinsPanel.hidden" in page)
 
             secrets = ("alpha-access", "alpha-refresh", "bravo-access", "bravo-refresh")
             check(
@@ -2920,12 +2920,19 @@ def test_join_and_packs() -> None:
 def test_page_contract() -> None:
     """window.Maestro for extra.js, and the new screens are in the page."""
     print("\nPage contract\n")
-    script = (WEB / "app.js").read_text(encoding="utf-8")
+    # Together they are what app.js was before the panels got files of their own.
+    parts = ("app.js", "troubleshoot.js", "skins.js", "about.js", "content.js")
+    script = "".join((WEB / name).read_text(encoding="utf-8") for name in parts)
     html = (WEB / "index.html").read_text(encoding="utf-8")
     for name in ("play", "refreshVersions", "selection", "memoryMb", "showError", "showNotice", "showResult", "isBusy"):
         check(f"window.Maestro.{name} is defined", re.search(rf"window\.Maestro = \{{[\s\S]*?\b{name}: function", script) is not None)
     check("Maestro.play goes through the Play path", "return startPlay(version, variant, opts.join || null, false);" in script)
-    check("app.js loads before extra.js", html.index('src="app.js"') < html.index('src="extra.js"'))
+    order = [html.index(f'src="{name}"') for name in (*parts, "extra.js")]
+    check("app.js loads first, then the panels, then extra.js", order == sorted(order))
+    given, asked = (set(re.findall(pattern, script)) for pattern in (r"shell\.(\w+) = |shell, \"(\w+)\"", r"\bshell\.(\w+)"))
+    own = script[script.index("window.MaestroShell = {"):script.index("window.Maestro = {")]
+    names = {name for pair in given for name in pair if name} | set(re.findall(r"^    (?:get )?(\w+)[:(]", own, re.M))
+    check("everything the panels share is there", not asked - names, f"missing: {sorted(asked - names)}")
     for element in ("preflight", "crash", "support", "skins-panel", "account-list", "account-add",
                     "repair-game", "settings-copy-logs", "about-copy-logs", "job-cancel", "skin-front", "skin-back"):
         check(f"#{element} is in the page", f'id="{element}"' in html)

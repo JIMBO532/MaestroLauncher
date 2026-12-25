@@ -1,7 +1,6 @@
-/* MaestroLauncher web frontend -- M8 static shell, plus one real feature:
- * a user-chosen home-screen background. Everything else here is still dead
- * on purpose -- Play, the version selector and Sign in are not wired to
- * core/ yet.
+/* The page's own shell: the way into Python, the background, the version
+ * selector, the status line, accounts and Play. The panels are in files of
+ * their own, loaded after this one, see window.MaestroShell further down.
  */
 
 (function () {
@@ -509,10 +508,10 @@
   settingsToggle.addEventListener("click", function (event) {
     event.stopPropagation();
     closeAccountPanel();
-    closeSkinsPanel();
+    shell.closeSkinsPanel();
     closeVersionMenu();
-    closeContentPanel();
-    closeAboutPanel();
+    shell.closeContentPanel();
+    shell.closeAboutPanel();
     if (settingsPanel.hidden) {
       openSettingsPanel();
     } else {
@@ -541,10 +540,10 @@
       openInstanceFolder();
     } else if (action === "repair") {
       closeSettingsPanel();
-      repairSelected();
+      shell.repairSelected();
     } else if (action === "copy-logs") {
       closeSettingsPanel();
-      copyLogsForSelection();
+      shell.copyLogsForSelection();
     }
   });
 
@@ -555,11 +554,11 @@
     if (!versionMenu.hidden && !versionMenu.contains(event.target) && event.target !== versionToggle) {
       closeVersionMenu();
     }
-    if (!contentPanel.hidden && !contentPanel.contains(event.target) && event.target !== contentToggle) {
-      closeContentPanel();
+    if (!shell.contentPanel.hidden && !shell.contentPanel.contains(event.target) && event.target !== shell.contentToggle) {
+      shell.closeContentPanel();
     }
-    if (!aboutPanel.hidden && !aboutPanel.contains(event.target) && event.target !== aboutToggle) {
-      closeAboutPanel();
+    if (!shell.aboutPanel.hidden && !shell.aboutPanel.contains(event.target) && event.target !== shell.aboutToggle) {
+      shell.closeAboutPanel();
     }
     if (!accountPanel.hidden && !accountPanel.contains(event.target) && !accountToggle.contains(event.target)) {
       closeAccountPanel();
@@ -753,14 +752,14 @@
       versionLabel.textContent = name;
       versionToggle.setAttribute("aria-label", t("Choose version. Currently {label}", {label: pack ? pack.label : name}));
       statusInstalled.textContent = pack ? pack.label : name;
-      updateContentNote();
+      shell.updateContentNote();
       return;
     }
     var label = currentSelection.version + " " + VARIANT_LABEL[currentSelection.variant];
     versionLabel.textContent = currentSelection.version;
     versionToggle.setAttribute("aria-label", t("Choose version. Currently {label}", {label: label}));
     statusInstalled.textContent = currentSelection.version + " · " + VARIANT_SHORT[currentSelection.variant];
-    updateContentNote();
+    shell.updateContentNote();
   }
 
   // The default once data loads: the first version in the list (installed
@@ -1005,10 +1004,10 @@
   versionToggle.addEventListener("click", function (event) {
     event.stopPropagation();
     closeAccountPanel();
-    closeSkinsPanel();
+    shell.closeSkinsPanel();
     closeSettingsPanel();
-    closeContentPanel();
-    closeAboutPanel();
+    shell.closeContentPanel();
+    shell.closeAboutPanel();
     if (versionMenu.hidden) {
       openVersionMenu();
     } else {
@@ -1177,7 +1176,7 @@
         if (outcome.succeeded) {
           flashStatus(t("Updated to {version}.", {version: outcome.version}));
         } else {
-          showUpdateFailed(outcome.message, outcome.url);
+          shell.showUpdateFailed(outcome.message, outcome.url);
         }
       });
     } else {
@@ -1199,9 +1198,9 @@
   // under it would be a non sequitur, so this yields to whichever panel is
   // actually open instead.
   function anyOverlayPanelOpen() {
-    return !settingsPanel.hidden || !versionMenu.hidden || !contentPanel.hidden || !aboutPanel.hidden ||
-      !reportDialog.hidden || !skinsPanel.hidden || !preflightDialog.hidden || !crashDialog.hidden ||
-      !supportDialog.hidden;
+    return !settingsPanel.hidden || !versionMenu.hidden || !shell.contentPanel.hidden || !shell.aboutPanel.hidden ||
+      !shell.reportDialog.hidden || !shell.skinsPanel.hidden || !shell.preflightDialog.hidden || !shell.crashDialog.hidden ||
+      !shell.supportDialog.hidden;
   }
 
   ["dragenter", "dragover"].forEach(function (type) {
@@ -1358,25 +1357,25 @@
       versionToggle,
       versionSearch,
       accountToggle,
-      searchButton,
-      searchInput,
-      addFilesButton,
-      aboutUpdateLink,
+      shell.searchButton,
+      shell.searchInput,
+      shell.addFilesButton,
+      shell.aboutUpdateLink,
       browseFolderButton,
-      repairButton,
+      shell.repairButton,
       accountAddButton,
-      skinChooseButton,
-      skinUploadButton,
-      preflightRamButton,
-      preflightRepairButton,
-      preflightMissingButton,
-      preflightLaunchButton,
-      sortSelect,
-      categorySelect,
-      moreButton
+      shell.skinChooseButton,
+      shell.skinUploadButton,
+      shell.preflightRamButton,
+      shell.preflightRepairButton,
+      shell.preflightMissingButton,
+      shell.preflightLaunchButton,
+      shell.sortSelect,
+      shell.categorySelect,
+      shell.moreButton
     ];
     Array.prototype.forEach.call(
-      contentPanel.querySelectorAll(".content-panel__type, .content-panel__result-install"),
+      shell.contentPanel.querySelectorAll(".content-panel__type, .content-panel__result-install"),
       function (element) {
         locked.push(element);
       }
@@ -1391,12 +1390,12 @@
       if (element) element.disabled = busy;
     });
     updateVariantSwitch();
-    contentDropzone.classList.toggle("is-locked", busy);
+    shell.contentDropzone.classList.toggle("is-locked", busy);
     if (busy) {
       closeAccountPanel();
     } else {
       // The preflight's own rule (a blocker keeps Launch off) outlives the job.
-      updatePreflightLaunch();
+      shell.updatePreflightLaunch();
     }
     window.dispatchEvent(new Event("maestro-busy"));
   }
@@ -1468,7 +1467,7 @@
     var previousUuid = accountUuid;
     accountUsername = username || null;
     accountUuid = accountUsername ? uuid || null : null;
-    if (previousUuid !== accountUuid) clearPending();
+    if (previousUuid !== accountUuid) shell.clearPending();
     window.dispatchEvent(new Event("maestro-account"));
     if (accountUsername) {
       accountToggle.setAttribute("data-signed-in", "true");
@@ -1484,7 +1483,7 @@
       accountLabel.textContent = t("Sign in");
       statusDot.setAttribute("data-state", "off");
       statusAccountText.textContent = t("Signed out");
-      closeSkinsPanel();
+      shell.closeSkinsPanel();
     }
     var active = activeSavedAccount();
     showFace(active && accountUuid && active.uuid === accountUuid ? active.skin : null);
@@ -1492,8 +1491,8 @@
     // Switched to another account with the Skin panel open: it was showing
     // (and could have uploaded a picked file to) the old one. Load the new
     // account's skin instead, dropping anything picked for the old one.
-    if (accountUuid && previousUuid && accountUuid !== previousUuid && skinsPanel && !skinsPanel.hidden) {
-      openSkinsPanel();
+    if (accountUuid && previousUuid && accountUuid !== previousUuid && shell.skinsPanel && !shell.skinsPanel.hidden) {
+      shell.openSkinsPanel();
     }
   }
 
@@ -1556,9 +1555,9 @@
     event.stopPropagation();
     closeSettingsPanel();
     closeVersionMenu();
-    closeContentPanel();
-    closeAboutPanel();
-    closeSkinsPanel();
+    shell.closeContentPanel();
+    shell.closeAboutPanel();
+    shell.closeSkinsPanel();
 
     // Signed out with nothing saved, the button is the sign-in action.
     // Otherwise it opens the account list: switch, add, remove.
@@ -1615,7 +1614,7 @@
   accountSkinButton.addEventListener("click", function (event) {
     event.stopPropagation();
     closeAccountPanel();
-    openSkinsPanel();
+    shell.openSkinsPanel();
   });
 
   /* -------------------------------------------------------------- play -- */
@@ -1748,7 +1747,7 @@
       if (payload.pid === trackedGamePid) setPlayState("idle");
     },
     onCrashed: function (payload) {
-      showCrash(payload);
+      shell.showCrash(payload);
     }
   };
 
@@ -1768,362 +1767,6 @@
     onAccounts: function (payload) {
       savedAccounts = (payload && payload.accounts) || [];
       renderAccounts();
-    }
-  };
-
-  /* --------------------------------------------------------- pre-flight -- */
-
-  // Only ever shown when Play found something: every check with its verdict,
-  // and a button for each fix that has one. "Auto-fix RAM" and "Launch
-  // anyway" go straight back through startPlay, so the checks run again.
-
-  var preflightDialog = document.getElementById("preflight");
-  var preflightSummary = document.getElementById("preflight-summary");
-  var preflightList = document.getElementById("preflight-list");
-  var preflightRamButton = document.getElementById("preflight-ram");
-  var preflightRepairButton = document.getElementById("preflight-repair");
-  var preflightMissingButton = document.getElementById("preflight-missing");
-  var preflightModsButton = document.getElementById("preflight-mods");
-  var preflightCancelButton = document.getElementById("preflight-cancel");
-  var preflightLaunchButton = document.getElementById("preflight-launch");
-  var preflightResult = null;
-
-  var CHECK_ICONS = { ok: "✓", warn: "!", block: "✕" };
-  var CHECK_WORDS = { ok: t("OK"), warn: t("Worth fixing"), block: t("Must fix") };
-
-  function updatePreflightLaunch() {
-    if (!preflightResult) return;
-    preflightLaunchButton.disabled = jobBusy || !!preflightResult.blocked;
-  }
-
-  function showPreflight(result) {
-    preflightResult = result;
-    var problems = (result.checks || []).filter(function (check) { return check.status !== "ok"; });
-    preflightSummary.textContent = result.blocked
-      ? t("Minecraft can't start until the problem marked Must fix is fixed.")
-      : (problems.length === 1 ? t("Minecraft will probably start, but this is worth fixing first.") : t("Minecraft will probably start, but these are worth fixing first."));
-    preflightList.replaceChildren();
-    var fixes = {};
-    (result.checks || []).forEach(function (check) {
-      var item = document.createElement("li");
-      item.className = "checklist__item";
-      item.setAttribute("data-status", check.status);
-      var icon = document.createElement("span");
-      icon.className = "checklist__icon";
-      icon.setAttribute("aria-hidden", "true");
-      icon.textContent = CHECK_ICONS[check.status] || "?";
-      var text = document.createElement("div");
-      text.className = "checklist__text";
-      var title = document.createElement("div");
-      title.className = "checklist__title";
-      title.textContent = check.title;
-      var verdict = document.createElement("span");
-      verdict.className = "checklist__verdict";
-      verdict.textContent = CHECK_WORDS[check.status] || check.status;
-      title.appendChild(verdict);
-      var detail = document.createElement("div");
-      detail.className = "checklist__detail";
-      detail.textContent = check.detail;
-      text.appendChild(title);
-      text.appendChild(detail);
-      item.appendChild(icon);
-      item.appendChild(text);
-      preflightList.appendChild(item);
-      if (check.status !== "ok" && check.fix) fixes[check.fix] = true;
-    });
-    preflightRamButton.hidden = !fixes.auto_fix_ram;
-    preflightRamButton.textContent = t("Auto-fix RAM ({memory})", {memory: formatGb(result.recommendedMemoryMb)});
-    preflightRepairButton.hidden = !fixes.repair;
-    preflightMissingButton.hidden = !fixes.install_missing;
-    preflightModsButton.hidden = !fixes.open_mods;
-    preflightLaunchButton.textContent = result.blocked ? t("Launch") : t("Launch anyway");
-    preflightLaunchButton.title = result.blocked ? t("Fix the problem marked Must fix first.") : "";
-    updatePreflightLaunch();
-    preflightDialog.hidden = false;
-    var first = !preflightRamButton.hidden ? preflightRamButton
-      : !preflightRepairButton.hidden ? preflightRepairButton
-      : !preflightMissingButton.hidden ? preflightMissingButton
-      : !preflightModsButton.hidden ? preflightModsButton : preflightCancelButton;
-    first.focus();
-  }
-
-  function closePreflight() {
-    preflightDialog.hidden = true;
-    preflightResult = null;
-  }
-
-  preflightDialog.addEventListener("click", function (event) {
-    event.stopPropagation();
-  });
-  preflightCancelButton.addEventListener("click", closePreflight);
-  preflightMissingButton.addEventListener("click", function () {
-    var request = preflightResult && preflightResult.request;
-    if (!request) return;
-    closePreflight();
-    bridge.install_missing_mods(request.version, request.variant, request.join || null).then(function (result) {
-      if (result && !result.ok && result.error) holdStatus(result.error, "error");
-    });
-  });
-  preflightModsButton.addEventListener("click", function () {
-    var request = preflightResult && preflightResult.request;
-    closePreflight();
-    // Join and Friends can start another version than the one beside Play.
-    if (request) window.Maestro.selectInstance(request);
-    if (document.getElementById("mods-panel").hidden) document.getElementById("mods-toggle").click();
-  });
-  preflightRamButton.addEventListener("click", function () {
-    var result = preflightResult;
-    if (!result || !result.request) return;
-    if (result.request.instanceMemory) {
-      var request = result.request;
-      preflightRamButton.disabled = true;
-      bridge.set_instance_memory(request.version, request.variant, result.recommendedMemoryMb)
-        .then(function (saved) {
-          if (preflightResult !== result) return;
-          if (!saved || !saved.ok) {
-            holdStatus((saved && saved.error) || t("Could not save this instance’s memory."), "error");
-            return;
-          }
-          closePreflight();
-          startPlay(request.version, request.variant, request.join, false);
-        }).catch(function () {
-          holdStatus(t("Could not save this instance’s memory. Please try again."), "error");
-        }).finally(function () { preflightRamButton.disabled = jobBusy; });
-      return;
-    }
-    setRamValue(result.recommendedMemoryMb);
-    writeLocal("maestro.memoryMb", String(result.recommendedMemoryMb));
-    closePreflight();
-    flashStatus(t("Memory set to {memory}. Checking again...", {memory: formatGb(result.recommendedMemoryMb)}));
-    startPlay(result.request.version, result.request.variant, result.request.join, false);
-  });
-  preflightRepairButton.addEventListener("click", function () {
-    var request = preflightResult && preflightResult.request;
-    if (!request) return;
-    closePreflight();
-    startRepair(request.version, request.variant);
-  });
-  preflightLaunchButton.addEventListener("click", function () {
-    var result = preflightResult;
-    if (!result || !result.request || result.blocked) return;
-    closePreflight();
-    startPlay(result.request.version, result.request.variant, result.request.join, true);
-  });
-
-  window.__maestro.preflight = {
-    onResult: showPreflight,
-    // The missing mods are in: the same Play again, checks included, once
-    // that job has let go (see onBusy).
-    onFixed: function (request) { playWhenIdle = request; }
-  };
-
-  /* ------------------------------------------------------------- repair -- */
-
-  var repairButton = document.getElementById("repair-game");
-  var jobCancelButton = document.getElementById("job-cancel");
-
-  function startRepair(version, variant) {
-    if (!hasBridge()) {
-      holdStatus(t("Repair needs the app window, not a plain browser preview."), "error");
-      return;
-    }
-    bridge.repair_game(version, variant).then(function (result) {
-      if (result && !result.ok && result.error) holdStatus(result.error, "error");
-    });
-  }
-
-  function repairSelected() {
-    if (!currentSelection) {
-      holdStatus(t("Pick a version first, then click Repair again."), "error");
-      return;
-    }
-    startRepair(currentSelection.version, currentSelection.variant);
-  }
-
-  jobCancelButton.addEventListener("click", function (event) {
-    event.stopPropagation();
-    jobCancelButton.disabled = true;
-    bridge.cancel_repair().then(function (result) {
-      if (result && result.ok) return;
-      jobCancelButton.disabled = false;
-      if (result && result.error) holdStatus(result.error, "error");
-    });
-  });
-
-  window.__maestro.repair = {
-    onStarted: function () {
-      jobCancelButton.disabled = false;
-      jobCancelButton.hidden = false;
-    },
-    onFinished: function () {
-      jobCancelButton.hidden = true;
-    }
-  };
-
-  /* ------------------------------------------------ crash + copy logs -- */
-
-  var crashDialog = document.getElementById("crash");
-  var crashMessage = document.getElementById("crash-message");
-  var badmodDialog = document.getElementById("badmod");
-  var crashOpenReport = document.getElementById("crash-open-report");
-  var crashClose = document.getElementById("crash-close");
-  var crashCopyLogs = document.getElementById("crash-copy-logs");
-  var supportDialog = document.getElementById("support");
-  var supportMessage = document.getElementById("support-message");
-  var supportOpenFolder = document.getElementById("support-open-folder");
-  var supportClose = document.getElementById("support-close");
-  var copyLogButtons = document.querySelectorAll('[data-action="copy-logs"]');
-  var COPY_LOGS_LABEL = t("Copy logs for help");
-
-  var crashWhy = document.getElementById("crash-why");
-  var crashFix = document.getElementById("crash-fix");
-  var crashFound = null;
-
-  // One button for the cause app.py found (core/crashhelp.py names them).
-  // Each gives a promise of {ok, error, text}, or nothing when it only opens something.
-  var CRASH_FIXES = {
-    memory: {
-      label: function (found) { return t("Give it {memory}", {memory: formatGb(found.memoryMb)}); },
-      run: function (found, request) {
-        if (request.instanceMemory) return bridge.set_instance_memory(request.version, request.variant, found.memoryMb);
-        setRamValue(found.memoryMb);
-        writeLocal("maestro.memoryMb", String(found.memoryMb));
-        return Promise.resolve({ ok: true });
-      },
-      done: function (found) { return t("Memory set to {memory}. Press Play to try again.", {memory: formatGb(found.memoryMb)}); }
-    },
-    missing: {
-      label: function () { return t("Install missing mod"); },
-      run: function (found, request) { return bridge.install_missing_mods(request.version, request.variant, null); }
-    },
-    mods: {
-      label: function () { return t("Open Mods"); },
-      run: function (found, request) {
-        window.Maestro.selectInstance(request);
-        if (document.getElementById("mods-panel").hidden) document.getElementById("mods-toggle").click();
-      }
-    },
-    repair: {
-      label: function () { return t("Repair"); },
-      run: function (found, request) { startRepair(request.version, request.variant); }
-    },
-    java: {
-      label: function () { return t("Use Minecraft's own Java"); },
-      run: function (found, request) { return bridge.choose_instance_java(request.version, request.variant, true); },
-      done: function () { return t("Java is back to Automatic. Press Play to try again."); }
-    },
-    javaOptions: {
-      label: function () { return t("Remove Java options"); },
-      run: function (found, request) { return bridge.set_instance_java_options(request.version, request.variant, "", 0); },
-      done: function () { return t("Java options removed. Press Play to try again."); }
-    },
-    config: {
-      label: function () { return t("Reset that file"); },
-      run: function () { return bridge.crash_reset_config(); },
-      done: function (found, result) { return result.text; }
-    }
-  };
-
-  crashFix.addEventListener("click", function () {
-    var found = crashFound, fix = found && CRASH_FIXES[found.fix];
-    if (!fix) return;
-    crashDialog.hidden = true;
-    var work = fix.run(found, found.request);
-    if (!work) return;
-    work.then(function (result) {
-      if (!result || !result.ok) holdStatus((result && result.error) || t("That did not work. Please try again."), "error");
-      else if (fix.done) holdStatus(fix.done(found, result), "ok");
-    });
-  });
-
-  function showCrash(payload) {
-    crashFound = payload;
-    crashWhy.textContent = payload.why || "";
-    crashWhy.hidden = !payload.why;
-    crashMessage.textContent = payload.message;
-    crashMessage.classList.toggle("report__hint", !!payload.why);
-    var fix = CRASH_FIXES[payload.fix];
-    crashFix.hidden = !fix;
-    if (fix) crashFix.textContent = fix.label(payload);
-    crashOpenReport.hidden = !payload.hasReport;
-    document.getElementById("crash-badmod").hidden = !payload.findBadMod;
-    crashDialog.hidden = false;
-    (fix ? crashFix : crashCopyLogs).focus();
-  }
-
-  function setCopyLogsSaving(saving) {
-    Array.prototype.forEach.call(copyLogButtons, function (button) {
-      button.disabled = saving;
-      button.textContent = saving ? t("Saving logs…") : COPY_LOGS_LABEL;
-    });
-  }
-
-  // Settings and About describe whatever is selected now; the crash card
-  // describes the game that just stopped (app.py remembers that one).
-  function copyLogs(version, variant) {
-    if (!hasBridge()) {
-      holdStatus(t("Copying logs needs the app window, not a plain browser preview."), "error");
-      return;
-    }
-    bridge.copy_logs(version || null, variant || null, currentMemoryMb()).then(function (result) {
-      if (result && !result.ok && result.error) holdStatus(result.error, "error");
-    });
-  }
-
-  function copyLogsForSelection() {
-    if (!currentSelection) {
-      holdStatus(t("Pick a version first, then click Copy logs again."), "error");
-      return;
-    }
-    copyLogs(currentSelection.version, currentSelection.variant);
-  }
-
-  crashDialog.addEventListener("click", function (event) {
-    event.stopPropagation();
-  });
-  supportDialog.addEventListener("click", function (event) {
-    event.stopPropagation();
-  });
-  crashClose.addEventListener("click", function () {
-    crashDialog.hidden = true;
-  });
-  crashCopyLogs.addEventListener("click", function () {
-    copyLogs(null, null);
-  });
-  crashOpenReport.addEventListener("click", function () {
-    bridge.open_crash_report().then(function (result) {
-      if (result && !result.ok && result.error) holdStatus(result.error, "error");
-    });
-  });
-  document.getElementById("about-copy-logs").addEventListener("click", function (event) {
-    event.stopPropagation();
-    closeAboutPanel();
-    copyLogsForSelection();
-  });
-  supportClose.addEventListener("click", function () {
-    supportDialog.hidden = true;
-  });
-  supportOpenFolder.addEventListener("click", function () {
-    bridge.open_support_folder().then(function (result) {
-      if (result && !result.ok && result.error) holdStatus(result.error, "error");
-    });
-  });
-
-  window.__maestro.support = {
-    onSaving: function () {
-      setCopyLogsSaving(true);
-    },
-    onSaved: function (payload) {
-      setCopyLogsSaving(false);
-      crashDialog.hidden = true;
-      supportMessage.textContent = payload.message;
-      supportDialog.setAttribute("data-copied", payload.copied || "none");
-      supportDialog.hidden = false;
-      supportClose.focus();
-    },
-    onFailed: function () {
-      // The reason is already in the status line, held, as an error.
-      setCopyLogsSaving(false);
     }
   };
 
@@ -2147,659 +1790,21 @@
     // Equal z-index: the last visible dialog in the DOM is on top.
     // Consume this key before extra.js can close the panel underneath.
     if (!document.getElementById("viewer").hidden) window.__maestro.screenshots.close();
-    else if (!supportDialog.hidden) supportDialog.hidden = true;
-    else if (!badmodDialog.hidden) badmodDialog.hidden = true; // The search stays as it is.
-    else if (!crashDialog.hidden) crashDialog.hidden = true;
-    else if (!preflightDialog.hidden) closePreflight();
-    else if (!reportDialog.hidden) closeReport();
+    else if (!shell.supportDialog.hidden) shell.supportDialog.hidden = true;
+    else if (!shell.badmodDialog.hidden) shell.badmodDialog.hidden = true; // The search stays as it is.
+    else if (!shell.crashDialog.hidden) shell.crashDialog.hidden = true;
+    else if (!shell.preflightDialog.hidden) shell.closePreflight();
+    else if (!shell.reportDialog.hidden) shell.closeReport();
     else if (!versionMenu.hidden) { closeVersionMenu(); versionToggle.focus(); }
     else if (!settingsPanel.hidden) { closeSettingsPanel(); settingsToggle.focus(); }
-    else if (!contentPanel.hidden) { closeContentPanel(); contentToggle.focus(); }
-    else if (!aboutPanel.hidden) { closeAboutPanel(); aboutToggle.focus(); }
-    else if (!skinsPanel.hidden) { closeSkinsPanel(); accountToggle.focus(); }
+    else if (!shell.contentPanel.hidden) { shell.closeContentPanel(); shell.contentToggle.focus(); }
+    else if (!shell.aboutPanel.hidden) { shell.closeAboutPanel(); shell.aboutToggle.focus(); }
+    else if (!shell.skinsPanel.hidden) { shell.closeSkinsPanel(); accountToggle.focus(); }
     else if (!accountPanel.hidden) { closeAccountPanel(); accountToggle.focus(); }
     else return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
-
-  /* -------------------------------------------------------------- skins -- */
-
-  // A flat front and back view, drawn from the skin PNG one texel at a time
-  // and scaled up without smoothing. Layout of a 64x64 skin (and the old
-  // 64x32, which has no separate left limbs or outer layers -- the right
-  // ones are mirrored, as the game does).
-
-  var skinsPanel = document.getElementById("skins-panel");
-  var skinsWho = document.getElementById("skins-who");
-  var skinsMeta = document.getElementById("skins-meta");
-  var skinsNote = document.getElementById("skins-note");
-  var skinFront = document.getElementById("skin-front");
-  var skinBack = document.getElementById("skin-back");
-  var skinChooseButton = document.getElementById("skin-choose");
-  var skinFileLabel = document.getElementById("skin-file");
-  var skinPending = document.getElementById("skin-pending");
-  var skinDiscardButton = document.getElementById("skin-discard");
-  var skinUploadButton = document.getElementById("skin-upload");
-  var skinModelButtons = skinPending.querySelectorAll(".skins-panel__model");
-
-  var currentSkin = null;        // {skin, cape, variant, offline} as app.py sent it
-  var pendingSkinUrl = null;     // a picked file's preview, not uploaded yet
-  var pendingModel = "classic";
-  var savedPreview = null;       // {image, variant} of a saved skin being looked at (wardrobe.js)
-  var capePreview = null;        // {image} of a cape being looked at (capes.js); no image is no cape
-  var skinTurn = 0;              // pictures load in any order; only the last one asked for is drawn
-
-  function loadImage(url) {
-    return new Promise(function (resolve, reject) {
-      if (!url) {
-        resolve(null);
-        return;
-      }
-      var image = new Image();
-      image.onload = function () { resolve(image); };
-      image.onerror = function () { reject(new Error("unreadable image")); };
-      image.src = url;
-    });
-  }
-
-  // Slim skins leave the outer column of each arm empty: a 64x64 skin with a
-  // transparent texel at (55, 20) has 3-pixel arms.
-  function looksSlim(image) {
-    if (!image || image.naturalHeight !== 64) return false;
-    var probe = document.createElement("canvas");
-    probe.width = 64;
-    probe.height = 64;
-    var ctx = probe.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(image, 0, 0);
-    return ctx.getImageData(55, 20, 1, 1).data[3] === 0;
-  }
-
-  // The game draws a skin's inner layer fully opaque (only the outer layer
-  // -- hat, jacket, sleeves, trousers -- may be see-through), so a gap in
-  // the inner layer shows as its colour, usually black. Same here, so the
-  // preview matches what other players see.
-  function opaqueInnerLayer(image) {
-    var canvas = document.createElement("canvas");
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
-    var ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(image, 0, 0);
-    var regions = [[0, 0, 32, 16], [0, 16, 64, 16]];
-    if (canvas.height === 64) regions.push([16, 48, 32, 16]);
-    regions.forEach(function (r) {
-      var data = ctx.getImageData(r[0], r[1], r[2], r[3]);
-      for (var i = 3; i < data.data.length; i += 4) data.data[i] = 255;
-      ctx.putImageData(data, r[0], r[1]);
-    });
-    return canvas;
-  }
-
-  // A figure is 16 texels wide on a canvas of any size.
-  function part(ctx, image, sx, sy, w, h, dx, dy, mirror) {
-    var S = ctx.canvas.width / 16;
-    if (!mirror) {
-      ctx.drawImage(image, sx, sy, w, h, dx * S, dy * S, w * S, h * S);
-      return;
-    }
-    ctx.save();
-    ctx.translate((dx + w) * S, dy * S);
-    ctx.scale(-1, 1);
-    ctx.drawImage(image, sx, sy, w, h, 0, 0, w * S, h * S);
-    ctx.restore();
-  }
-
-  function clearCanvas(canvas) {
-    var ctx = canvas.getContext("2d");
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    return ctx;
-  }
-
-  // dx/dy below are in texels on a 16x32 figure, centred horizontally.
-  // Without a back canvas only the front is drawn.
-  function drawSkinViews(image, slim, cape, frontCanvas, backCanvas) {
-    var front = clearCanvas(frontCanvas);
-    var back = backCanvas && clearCanvas(backCanvas);
-    if (image) drawFigure(front, back, image, slim);
-    if (back && cape) part(back, cape, 1, 1, 10, 16, 3, 8);        // outside face; the inside is at 12
-  }
-
-  function drawFigure(front, back, image, slim) {
-    var legacy = image.naturalHeight === 32;
-    image = opaqueInnerLayer(image);
-    var a = slim && !legacy ? 3 : 4;   // arm width
-    var ox = (16 - (8 + 2 * a)) / 2;   // left edge of the figure
-    var bx = ox + a;                   // body/head x
-
-    // -- front: the player's right side is on the viewer's left --
-    part(front, image, 8, 8, 8, 8, bx, 0);                         // head
-    part(front, image, 20, 20, 8, 12, bx, 8);                      // body
-    part(front, image, 44, 20, a, 12, ox, 8);                      // right arm
-    part(front, image, 4, 20, 4, 12, bx, 20);                      // right leg
-    if (legacy) {
-      part(front, image, 44, 20, a, 12, bx + 8, 8, true);          // left arm (mirrored)
-      part(front, image, 4, 20, 4, 12, bx + 4, 20, true);          // left leg (mirrored)
-    } else {
-      part(front, image, 36, 52, a, 12, bx + 8, 8);                // left arm
-      part(front, image, 20, 52, 4, 12, bx + 4, 20);               // left leg
-      part(front, image, 20, 36, 8, 12, bx, 8);                    // jacket
-      part(front, image, 44, 36, a, 12, ox, 8);                    // right sleeve
-      part(front, image, 52, 52, a, 12, bx + 8, 8);                // left sleeve
-      part(front, image, 4, 36, 4, 12, bx, 20);                    // right trouser
-      part(front, image, 4, 52, 4, 12, bx + 4, 20);                // left trouser
-    }
-    part(front, image, 40, 8, 8, 8, bx, 0);                        // hat
-    if (!back) return;
-
-    // -- back: the player's right side is on the viewer's right --
-    part(back, image, 24, 8, 8, 8, bx, 0);                         // head
-    part(back, image, 32, 20, 8, 12, bx, 8);                       // body
-    part(back, image, 48 + a, 20, a, 12, bx + 8, 8);               // right arm
-    part(back, image, 12, 20, 4, 12, bx + 4, 20);                  // right leg
-    if (legacy) {
-      part(back, image, 48 + a, 20, a, 12, ox, 8, true);           // left arm (mirrored)
-      part(back, image, 12, 20, 4, 12, bx, 20, true);              // left leg (mirrored)
-    } else {
-      part(back, image, 40 + a, 52, a, 12, ox, 8);                 // left arm
-      part(back, image, 28, 52, 4, 12, bx, 20);                    // left leg
-      part(back, image, 32, 36, 8, 12, bx, 8);                     // jacket
-      part(back, image, 48 + a, 36, a, 12, bx + 8, 8);             // right sleeve
-      part(back, image, 56 + a, 52, a, 12, ox, 8);                 // left sleeve
-      part(back, image, 12, 36, 4, 12, bx + 4, 20);                // right trouser
-      part(back, image, 12, 52, 4, 12, bx, 20);                    // left trouser
-    }
-    part(back, image, 56, 8, 8, 8, bx, 0);                         // hat
-  }
-
-  // Draws on the stage, then calls shown(info), or failed() for a picture that cannot be read.
-  function renderSkin(skinUrl, capeUrl, variant, shown, failed) {
-    var turn = ++skinTurn;
-    Promise.all([loadImage(skinUrl), loadImage(capeUrl)]).then(function (images) {
-      if (turn !== skinTurn) return;
-      var image = images[0];
-      var slim = variant ? variant === "slim" : looksSlim(image);
-      drawSkinViews(image, slim, images[1], skinFront, skinBack);
-      shown({ slim: slim, hasSkin: !!image, hasCape: !!images[1] });
-    }, function () {
-      if (turn === skinTurn) failed();
-    });
-  }
-
-  function skinEvent(what) {
-    window.dispatchEvent(new CustomEvent("maestro-skins", { detail: what }));
-  }
-
-  function describeSkin(info, offline) {
-    var parts = [];
-    if (info.hasSkin) parts.push(info.slim ? t("Slim model") : t("Classic model"));
-    else if (!offline) parts.push(t("Default skin"));
-    if (info.hasCape) parts.push(t("Cape"));
-    if (offline) parts.push(t("Offline copy"));
-    skinsMeta.textContent = parts.join(" · ");
-  }
-
-  function setSkinNote(text) {
-    skinsNote.textContent = text || "";
-    skinsNote.hidden = !text;
-  }
-
-  // The cape being looked at, else the one the account wears.
-  function capeShown() {
-    return capePreview ? capePreview.image : currentSkin && currentSkin.cape;
-  }
-
-  function showCurrentSkin() {
-    if (!currentSkin || (!currentSkin.skin && !capeShown())) {
-      skinTurn += 1;
-      clearCanvas(skinFront);
-      clearCanvas(skinBack);
-      skinsMeta.textContent = !currentSkin ? "" : currentSkin.offline ? t("Offline") : t("Default skin");
-      return;
-    }
-    renderSkin(currentSkin.skin, capeShown(), currentSkin.variant, function (info) {
-      describeSkin(info, currentSkin.offline);
-    }, function () {
-      setSkinNote(t("That skin image could not be read."));
-    });
-  }
-
-  function showPendingSkin() {
-    renderSkin(pendingSkinUrl, capeShown(), pendingModel, function (info) {
-      skinsMeta.textContent = (info.slim ? t("Preview · Slim model · not uploaded yet") : t("Preview · Classic model · not uploaded yet"));
-    }, function () {
-      setSkinNote(t("That file could not be shown. Choose another one."));
-    });
-  }
-
-  function showSavedSkin() {
-    renderSkin(savedPreview.image, capeShown(), savedPreview.variant, function (info) {
-      skinsMeta.textContent = info.slim ? t("Preview · Slim model") : t("Preview · Classic model");
-    }, function () {
-      setSkinNote(t("That skin image could not be read."));
-    });
-  }
-
-  // A picked file first, then the saved skin being looked at, then what the account wears.
-  function showSkin() {
-    if (pendingSkinUrl) showPendingSkin();
-    else if (savedPreview) showSavedSkin();
-    else showCurrentSkin();
-  }
-
-  function setPendingModel(model) {
-    pendingModel = model;
-    Array.prototype.forEach.call(skinModelButtons, function (button) {
-      button.setAttribute("aria-checked", button.getAttribute("data-model") === model ? "true" : "false");
-    });
-  }
-
-  function clearPending() {
-    pendingSkinUrl = null;
-    skinPending.hidden = true;
-    skinFileLabel.textContent = "";
-  }
-
-  function openSkinsPanel() {
-    if (!accountUsername) {
-      holdStatus(t("Sign in first to see your skin."), "error");
-      return;
-    }
-    measureDockClearance();
-    closeSettingsPanel();
-    closeVersionMenu();
-    closeContentPanel();
-    closeAboutPanel();
-    skinsPanel.hidden = false;
-    skinsWho.textContent = accountUsername;
-    clearPending();
-    savedPreview = capePreview = null;
-    setSkinNote("");
-    skinsMeta.textContent = t("Loading your skin…");
-    skinTurn += 1;
-    clearCanvas(skinFront);
-    clearCanvas(skinBack);
-    currentSkin = null;
-    skinEvent("opened");
-    if (!hasBridge()) return;
-    bridge.get_skin().then(function (result) {
-      if (result && !result.ok && result.error) {
-        skinsMeta.textContent = "";
-        setSkinNote(result.error);
-      }
-    });
-  }
-
-  function closeSkinsPanel() {
-    skinsPanel.hidden = true;
-  }
-
-  skinsPanel.addEventListener("click", function (event) {
-    event.stopPropagation();
-  });
-
-  document.addEventListener("click", function (event) {
-    if (!skinsPanel.hidden && !skinsPanel.contains(event.target) && !accountPanel.contains(event.target)) {
-      closeSkinsPanel();
-    }
-  });
-
-  skinChooseButton.addEventListener("click", function () {
-    if (!hasBridge()) return;
-    var owner = accountUuid;
-    bridge.pick_skin_file().then(function (result) {
-      if (owner !== accountUuid || !result || result.cancelled) return;
-      if (!result.ok) {
-        setSkinNote(result.error);
-        return;
-      }
-      setSkinNote("");
-      savedPreview = null;
-      pendingSkinUrl = result.dataUrl;
-      skinEvent("picked");
-      skinFileLabel.textContent = result.name;
-      skinPending.hidden = false;
-      setPendingModel(currentSkin && currentSkin.variant === "slim" ? "slim" : "classic");
-      showPendingSkin();
-    });
-  });
-
-  Array.prototype.forEach.call(skinModelButtons, function (button) {
-    button.addEventListener("click", function () {
-      setPendingModel(button.getAttribute("data-model"));
-      if (pendingSkinUrl) showPendingSkin();
-    });
-  });
-
-  skinDiscardButton.addEventListener("click", function () {
-    clearPending();
-    showSkin();
-  });
-
-  skinUploadButton.addEventListener("click", function () {
-    if (!pendingSkinUrl) return;
-    setSkinNote("");
-    bridge.upload_skin(pendingModel).then(function (result) {
-      if (result && !result.ok && result.error) setSkinNote(result.error);
-    });
-  });
-
-  window.__maestro.skins = {
-    onProfile: function (payload) {
-      if (!payload || payload.uuid !== accountUuid) return;
-      currentSkin = payload;
-      skinsWho.textContent = payload.username;
-      setSkinNote(payload.note || "");
-      skinEvent("profile");
-      if (!pendingSkinUrl && !savedPreview) showSkin(); // else keep showing their preview
-    },
-    onError: function (text) {
-      skinsMeta.textContent = "";
-      setSkinNote(text);
-    },
-    onUploaded: function (payload) {
-      if (payload && payload.uuid && payload.uuid !== accountUuid) return; // It was for the account before.
-      clearPending();
-      savedPreview = null;
-      setSkinNote("");
-      skinEvent("uploaded");
-      skinsMeta.textContent = t("Uploaded. Loading your new skin…");
-    },
-    onUploadFailed: function (text) {
-      setSkinNote(text);
-    }
-  };
-
-  // What wardrobe.js and capes.js need from here.
-  window.MaestroSkins = {
-    carriesFiles: carriesFiles,
-    note: setSkinNote,
-    // Show a saved skin on the stage, or with null whatever was there before.
-    preview: function (skin) {
-      if (skin) clearPending();
-      savedPreview = skin;
-      showSkin();
-    },
-    account: function () { return accountUuid; },
-    // Show {image} as the cape on the stage, or with null the one that is worn.
-    previewCape: function (cape) {
-      capePreview = cape;
-      showSkin();
-    },
-    // The account wears this picture now.
-    wearCape: function (image) {
-      capePreview = null;
-      if (currentSkin) currentSkin.cape = image;
-      showSkin();
-    },
-    drawCape: function (canvas, url) {
-      loadImage(url).then(function (image) {
-        if (image) clearCanvas(canvas).drawImage(image, 1, 1, 10, 16, 0, 0, canvas.width, canvas.height);
-      }, function () {}); // An empty tile; its name still works.
-    },
-    drawFront: function (canvas, url, variant) {
-      loadImage(url).then(function (image) {
-        drawSkinViews(image, variant === "slim", null, canvas, null);
-      }, function () {}); // An empty tile; its name and buttons still work.
-    }
-  };
-
-  /* ------------------------------------------------------------- about -- */
-
-  var aboutToggle = document.getElementById("about-toggle");
-  var aboutBadge = document.getElementById("about-badge");
-  var aboutPanel = document.getElementById("about-panel");
-  var aboutVersion = document.getElementById("about-version");
-  var aboutUpdate = document.getElementById("about-update");
-  var aboutUpdateText = document.getElementById("about-update-text");
-  var aboutUpdateLink = document.getElementById("about-update-link");
-  var aboutCheckButton = document.getElementById("about-check-update");
-  var aboutLoaded = false;
-  var latestUpdateUrl = null;
-  var latestUpdateVersion = null;
-  var updateInstallable = false;
-
-  function showUpdateAvailable(payload) {
-    latestUpdateUrl = payload.url;
-    latestUpdateVersion = payload.version;
-    updateInstallable = !!payload.installable;
-    aboutBadge.hidden = false;
-    aboutUpdate.hidden = false;
-    aboutUpdate.removeAttribute("data-tone");
-    aboutUpdateText.textContent = t("Version {version} is available.", {version: payload.version});
-    // A release without a published checksum is never installed from here.
-    aboutUpdateLink.textContent = updateInstallable ? t("Update now") : t("View release");
-  }
-
-  // Once an install has failed, the only offer left is the release page.
-  function showUpdateFailed(message, url) {
-    if (url) latestUpdateUrl = url;
-    updateInstallable = false;
-    aboutBadge.hidden = false;
-    aboutUpdate.hidden = false;
-    aboutUpdate.setAttribute("data-tone", "error");
-    aboutUpdateText.textContent = message;
-    aboutUpdateLink.textContent = t("Download it from the release page");
-    holdStatus(message, "error");
-    openAboutPanel();
-  }
-
-  function openAboutPanel() {
-    measureDockClearance();
-    aboutPanel.hidden = false;
-    aboutToggle.setAttribute("aria-expanded", "true");
-    if (aboutLoaded) return;
-    aboutLoaded = true;
-    if (!hasBridge()) {
-      aboutVersion.textContent = t("Version unavailable in this preview");
-      return;
-    }
-    bridge.get_about_info().then(function (result) {
-      if (result && result.ok) {
-        aboutVersion.textContent = t("Version {version}", {version: result.version});
-      }
-    });
-  }
-
-  function closeAboutPanel() {
-    aboutPanel.hidden = true;
-    aboutToggle.setAttribute("aria-expanded", "false");
-  }
-
-  aboutToggle.addEventListener("click", function (event) {
-    event.stopPropagation();
-    closeAccountPanel();
-    closeSkinsPanel();
-    closeSettingsPanel();
-    closeVersionMenu();
-    closeContentPanel();
-    if (aboutPanel.hidden) {
-      openAboutPanel();
-    } else {
-      closeAboutPanel();
-    }
-  });
-
-  aboutUpdateLink.addEventListener("click", function (event) {
-    event.stopPropagation();
-    if (!hasBridge()) return;
-    if (updateInstallable && latestUpdateVersion) {
-      // install_update asks for confirmation natively, then reports
-      // progress through the job channel and failure through onFailed. On
-      // success the window closes and the installer reopens it.
-      bridge.install_update(latestUpdateVersion).then(function (result) {
-        if (result && !result.ok && result.error) showUpdateFailed(result.error, latestUpdateUrl);
-      });
-    } else if (latestUpdateUrl) {
-      bridge.open_release_page(latestUpdateUrl);
-    }
-  });
-
-  // -- links to the web. Python knows the addresses. --
-
-  function sayUnopened(result) {
-    if (result && !result.ok) holdStatus(result.error, "error");
-  }
-  document.getElementById("status-discord").addEventListener("click", function () {
-    bridge.open_discord().then(sayUnopened);
-  });
-  document.getElementById("status-news").addEventListener("click", function () {
-    bridge.open_minecraft_news().then(sayUnopened);
-  });
-  document.getElementById("report-bug").addEventListener("click", function () {
-    bridge.open_bug_report().then(sayUnopened);
-  });
-
-  var manualCheck = false;
-  var lastCheck = null;
-  var checkLabel = aboutCheckButton.textContent.trim();
-  var checkTimer;
-
-  function checkReleases() {
-    if (manualCheck) return;
-    manualCheck = true;
-    clearTimeout(checkTimer);
-    aboutCheckButton.disabled = true;
-    aboutCheckButton.textContent = t("Checking…");
-    window.dispatchEvent(new Event("maestro-checking"));
-    function failed() { window.__maestro.update.onChecked({ok: false}); }
-    if (!hasBridge()) return failed();
-    bridge.check_for_update().then(function (result) {
-      if (!result || !result.ok) failed();
-    }).catch(failed);
-  }
-
-  aboutCheckButton.addEventListener("click", function (event) {
-    event.stopPropagation();
-    checkReleases();
-  });
-
-  window.__maestro = window.__maestro || {};
-  window.__maestro.update = {
-    onChecked: function (payload) {
-      lastCheck = payload;
-      if (manualCheck) {
-        manualCheck = false;
-        aboutCheckButton.disabled = false;
-        aboutCheckButton.textContent = !payload.ok ? t("Check failed · try again") :
-          payload.available ? t("Update available") : t("You’re up to date");
-        checkTimer = setTimeout(function () { aboutCheckButton.textContent = checkLabel; }, 4000);
-      }
-      window.dispatchEvent(new Event("maestro-release"));
-    },
-    onAvailable: function (payload) {
-      // A failure notice outranks a later re-check's "available" -- the
-      // one-click path just failed, so don't offer it again this session.
-      if (aboutUpdate.getAttribute("data-tone") === "error") return;
-      showUpdateAvailable(payload);
-    },
-    onFailed: function (payload) {
-      showUpdateFailed(payload.message, payload.url);
-    }
-  };
-
-  /* ------------------------------------------------------------ report -- */
-
-  // A finished job with more to say than one status line holds -- the
-  // optimization pack's skipped mods, prerelease builds and possible
-  // conflicts, which in the status line would be overwritten by the
-  // launch that follows. Stays until dismissed.
-
-  var reportDialog = document.getElementById("report");
-  var reportTitle = document.getElementById("report-title");
-  var reportSummary = document.getElementById("report-summary");
-  var reportBody = document.getElementById("report-body");
-  var reportClose = document.getElementById("report-close");
-
-  function showReport(payload) {
-    reportTitle.textContent = payload.title || "";
-    reportSummary.textContent = payload.summary || "";
-    reportBody.replaceChildren();
-    (payload.sections || []).forEach(function (section) {
-      var heading = document.createElement("div");
-      heading.className = "report__heading";
-      heading.textContent = section.heading;
-      reportBody.appendChild(heading);
-      var list = document.createElement("ul");
-      list.className = "report__list";
-      (section.items || []).forEach(function (item) {
-        var li = document.createElement("li");
-        li.textContent = item;
-        list.appendChild(li);
-      });
-      reportBody.appendChild(list);
-    });
-    reportDialog.hidden = false;
-    reportClose.focus();
-  }
-
-  function closeReport() {
-    reportDialog.hidden = true;
-  }
-
-  reportClose.addEventListener("click", function (event) {
-    event.stopPropagation();
-    closeReport();
-  });
-  reportDialog.addEventListener("click", function (event) {
-    // Clicks inside stay inside, so the document-level handler that closes
-    // the floating panels never sees them. Only Close or Escape dismisses
-    // this, so a stray click cannot throw away unread text.
-    event.stopPropagation();
-  });
-
-  window.__maestro = window.__maestro || {};
-  window.__maestro.report = {
-    onShow: showReport
-  };
-
-  /* ----------------------------------------------------------- content -- */
-
-  // The Content panel: search Modrinth, pick a type,
-  // install a result, or import local files -- all filtered to the version
-  // chosen in the selector above. Search and install are both network calls,
-  // so both go through Api.search_content()/install_content(), which run on
-  // a background thread in app.py and push results back here, the same
-  // fire-and-forget-then-push shape list_versions()/install_variant() use.
-
-  // Whole sentences, because other languages change the words around the type too.
-  function contentText() {
-    var version = {version: currentSelection ? currentSelection.version : ""};
-    return {
-      mod: { search: t("Search Modrinth for mods."), looking: t("Looking up mods for {version}...", version) },
-      resourcepack: { search: t("Search Modrinth for resource packs."), looking: t("Looking up resource packs for {version}...", version) },
-      shader: { search: t("Search Modrinth for shaders."), looking: t("Looking up shaders for {version}...", version) }
-    }[currentContentType];
-  }
-
-  var contentToggle = document.getElementById("content-toggle");
-  var contentPanel = document.getElementById("content-panel");
-  var typeButtons = contentPanel.querySelectorAll(".content-panel__type");
-  var searchInput = document.getElementById("content-search-input");
-  var searchButton = document.getElementById("content-search-button");
-  var resultsList = document.getElementById("content-results");
-  var resultsHint = document.getElementById("content-hint");
-  var addFilesButton = document.getElementById("content-add-files");
-  var contentFileInput = document.getElementById("content-file-input");
-  var contentDropzone = document.getElementById("content-dropzone");
-  var resultTemplate = document.getElementById("content-result-template");
-
-  var currentContentType = "mod";
-  var contentVanillaNote = document.getElementById("content-vanilla-note");
-
-  // Content installs for the selection's mod loader, into the selected variant's folder:
-  // Fabric · Optimized has its own, Fabric and Vanilla share one. With
-  // Vanilla selected the files land in Fabric's folder, but mods
-  // only load once Fabric is what is played.
-  function updateContentNote() {
-    if (!contentVanillaNote) return;
-    var isolated = currentSelection && findPack(currentSelection.variant);
-    contentVanillaNote.hidden = !(currentSelection && (currentSelection.variant === "vanilla" ||
-      (isolated && isolated.loader === "vanilla")));
-    contentVanillaNote.textContent = isolated
-      ? t("This Vanilla instance can use resource packs. Choose an instance with a mod loader for mods and shaders.")
-      : t("Vanilla is selected. Mods install into Fabric and only load when you play Fabric. Shaders need Fabric or Optimized.");
-  }
 
   // How much room the dock and the readout under it need, measured rather
   // than guessed: the bottom group's height depends on what is in it, and a
@@ -2821,369 +1826,35 @@
     new ResizeObserver(measureDockClearance).observe(bottomGroup);
   }
 
-  function openContentPanel() {
-    loadCategories();
-    measureDockClearance();
-    contentPanel.hidden = false;
-    contentToggle.setAttribute("aria-expanded", "true");
-  }
+  /* ------------------------------------ window.MaestroShell (the panels) -- */
 
-  function closeContentPanel() {
-    contentPanel.hidden = true;
-    contentToggle.setAttribute("aria-expanded", "false");
-  }
-
-  contentToggle.addEventListener("click", function (event) {
-    event.stopPropagation();
-    closeAccountPanel();
-    closeSkinsPanel();
-    closeSettingsPanel();
-    closeVersionMenu();
-    closeAboutPanel();
-    if (contentPanel.hidden) {
-      openContentPanel();
-    } else {
-      closeContentPanel();
-    }
-  });
-
-  function showHint(text) {
-    resultsHint.textContent = text;
-    resultsHint.hidden = false;
-  }
-
-  var sortSelect = document.getElementById("content-sort");
-  var categorySelect = document.getElementById("content-category");
-  var moreButton = document.getElementById("content-more");
-  // The search on screen, so Load more goes on with it and not with what was typed since.
-  var lastSearch = null;
-  var categories = {};
-
-  function fillCategories() {
-    categorySelect.textContent = "";
-    [""].concat(categories[currentContentType] || []).forEach(function (name) {
-      var option = document.createElement("option");
-      option.value = name;
-      option.textContent = name ? name.charAt(0).toUpperCase() + name.slice(1).replace(/-/g, " ") : t("All categories");
-      categorySelect.appendChild(option);
-    });
-  }
-
-  function loadCategories() {
-    if (!hasBridge() || categories.mod) return;
-    bridge.content_categories().then(function (result) {
-      if (!result || !result.ok) return;
-      categories = result.categories;
-      fillCategories();
-    });
-  }
-  fillCategories();
-
-  // The bundles make room for what was searched for.
-  function showBundles() {
-    document.getElementById("content-bundles").hidden = currentContentType !== "mod" || !!lastSearch;
-  }
-
-  function clearResults() {
-    lastSearch = null;
-    showBundles();
-    moreButton.hidden = true;
-    closeDetails();
-    var rows = resultsList.querySelectorAll(".content-panel__result");
-    Array.prototype.forEach.call(rows, function (row) {
-      row.remove();
-    });
-  }
-
-  Array.prototype.forEach.call(typeButtons, function (button) {
-    button.addEventListener("click", function () {
-      if (button.getAttribute("aria-selected") === "true" && !lastSearch) return;
-      currentContentType = button.getAttribute("data-type");
-      Array.prototype.forEach.call(typeButtons, function (other) {
-        other.setAttribute("aria-selected", other === button ? "true" : "false");
-      });
-      clearResults();
-      fillCategories();
-      showHint(contentText().search);
-    });
-  });
-
-  // What is on screen was looked up for another version, and would install for this one.
-  window.addEventListener("maestro-selection", function () {
-    if (!lastSearch || (lastSearch.version === currentSelection.version && lastSearch.variant === currentSelection.variant)) return;
-    clearResults();
-    showHint(contentText().search);
-  });
-
-  function findResultRow(project) {
-    return resultsList.querySelector('.content-panel__result[data-project="' + project + '"]');
-  }
-
-  function doContentSearch() {
-    var query = searchInput.value.trim();
-    if (!currentSelection) {
-      showHint(t("Pick a version on the home screen first."));
-      return;
-    }
-    if (!hasBridge()) {
-      showHint(t("Search needs the app window, not a plain browser preview."));
-      return;
-    }
-    clearResults();
-    showHint(query
-      ? t("Searching Modrinth for \"{query}\" (Minecraft {version})...", {query: query, version: currentSelection.version})
-      : contentText().looking);
-    lastSearch = {
-      query: query, type: currentContentType, version: currentSelection.version,
-      sort: sortSelect.value, category: categorySelect.value, offset: 0, variant: currentSelection.variant
-    };
-    showBundles();
-    runSearch(function (error) { showHint(error || t("Search could not start.")); });
-  }
-
-  function runSearch(refused) {
-    var s = lastSearch;
-    bridge.search_content(s.query, s.type, s.version, s.sort, s.category, s.offset, s.variant).then(function (result) {
-      if (result && !result.ok) refused(result.error);
-    });
-  }
-
-  function resetMore(text) {
-    moreButton.disabled = false;
-    moreButton.textContent = text || t("Load more");
-  }
-
-  moreButton.addEventListener("click", function () {
-    if (!lastSearch || !hasBridge()) return;
-    moreButton.disabled = true;
-    moreButton.textContent = t("Loading...");
-    runSearch(function (error) {
-      resetMore(t("Try again"));
-      if (error) holdStatus(error, "error");
-    });
-  });
-
-  // Choosing an order or a category is a search in itself.
-  [sortSelect, categorySelect].forEach(function (select) {
-    select.addEventListener("change", doContentSearch);
-  });
-
-  searchButton.addEventListener("click", doContentSearch);
-  searchInput.addEventListener("keydown", function (event) {
-    if (event.key === "Enter") doContentSearch();
-  });
-
-  function closeDetails() {
-    if (window.__maestro.details) window.__maestro.details.close();
-  }
-
-  resultsList.addEventListener("click", function (event) {
-    var title = event.target.closest(".content-panel__result-title");
-    if (title && currentSelection) {
-      var chosen = title.closest(".content-panel__result");
-      window.__maestro.details.open(chosen.getAttribute("data-project"), title.textContent, currentSelection.version, {
-        install: function () { chosen.querySelector(".content-panel__result-install").click(); },
-        button: function () { return chosen.querySelector(".content-panel__result-install"); },
-        back: function () { title.focus(); }
-      });
-      return;
-    }
-    var button = event.target.closest(".content-panel__result-install");
-    if (!button) return;
-    if (button.getAttribute("data-state") !== "not-installed") return;
-    if (!currentSelection) {
-      showHint(t("Pick a version on the home screen first."));
-      return;
-    }
-    installContent(button.closest(".content-panel__result").getAttribute("data-project"), []);
-  });
-
-  // "accepted" is what someone has already been told comes along (see onInstallNeeds).
-  function installContent(project, accepted) {
-    var row = findResultRow(project);
-    var button = row && row.querySelector(".content-panel__result-install");
-    if (!button || !currentSelection) return;
-    clearNeeds(row);
-    button.setAttribute("data-state", "installing");
-    button.textContent = "0%";
-    bridge.install_content(project, currentContentType, currentSelection.version, currentSelection.variant, accepted).then(function (result) {
-      if (result && !result.ok) {
-        window.__maestro.content.onInstallError({ project: project, error: result.error });
-        if (result.error) holdStatus(result.error, "error");
-      }
-    });
-  }
-
-  function clearNeeds(row) {
-    var needs = row.querySelector(".content-panel__needs");
-    if (needs) needs.remove();
-  }
-
-  function resetInstall(row) {
-    var button = row && row.querySelector(".content-panel__result-install");
-    if (!button) return;
-    button.setAttribute("data-state", "not-installed");
-    button.textContent = t("Install");
-    window.__maestro.details.refresh();
-  }
-
-  function chooseContentFiles() {
-    if (!currentSelection) {
-      showHint(t("Pick a version on the home screen first."));
-      return;
-    }
-    if (!hasBridge()) {
-      console.log("[not wired] importing local files needs the app window, not a plain browser preview.");
-      return;
-    }
-    bridge.pick_content_files().then(function (result) {
-      if (result && result.ok && result.paths && result.paths.length) {
-        bridge.import_content_files(result.paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
-      }
-    });
-  }
-
-  function reportRefusedImport(result) {
-    if (result && !result.ok && result.error) holdStatus(result.error, "error");
-  }
-
-  addFilesButton.addEventListener("click", chooseContentFiles);
-
-  // No bridge means a plain browser preview, where a <input type=file> only
-  // ever hands back a fake path -- there is no way to import for real here,
-  // so this exists to fail honestly rather than pretend to work.
-  contentFileInput.addEventListener("change", function () {
-    console.log("[not wired] importing local files needs the app window, not a plain browser preview.");
-    contentFileInput.value = "";
-  });
-
-  // Visual feedback only -- the real drop (and the real file paths) are
-  // handled on the Python side via window.dom, registered on this same
-  // element in app.py's _register_content_dropzone(). See that function's
-  // docstring for why a drop needs a different mechanism from everything
-  // else on this page.
-  contentDropzone.addEventListener("dragenter", function () {
-    contentDropzone.classList.add("is-active");
-  });
-  contentDropzone.addEventListener("dragleave", function () {
-    contentDropzone.classList.remove("is-active");
-  });
-  contentDropzone.addEventListener("drop", function () {
-    contentDropzone.classList.remove("is-active");
-  });
-
-  window.__maestro = window.__maestro || {};
-  window.__maestro.content = {
-    onStatus: function (text) {
-      showHint(text);
-    },
-    onResults: function (payload) {
-      var results = (payload && payload.results) || [];
-      var offset = (payload && payload.offset) || 0;
-      var search = lastSearch;
-      if (!search) return; // Another version or tab was chosen since.
-      if (!offset) clearResults();
-      lastSearch = search;
-      showBundles();
-      if (!results.length && !offset) {
-        showHint(t("Nothing matched that search."));
-        return;
-      }
-      resultsHint.hidden = true;
-      results.forEach(function (hit) {
-        // The list moves while someone reads it: the next page can repeat a project.
-        if (findResultRow(hit.slug || hit.projectId)) return;
-        var fragment = resultTemplate.content.cloneNode(true);
-        var row = fragment.querySelector(".content-panel__result");
-        row.setAttribute("data-project", hit.slug || hit.projectId);
-        row.querySelector(".content-panel__result-title").textContent = hit.title;
-        row.querySelector(".content-panel__result-meta").textContent =
-          t("{author} — {downloads} downloads", {author: hit.author, downloads: hit.downloads.toLocaleString(window.MaestroText.locale)});
-        row.querySelector(".content-panel__result-about").textContent = hit.description || "";
-        resultsList.insertBefore(fragment, moreButton);
-      });
-      resetMore();
-      if (lastSearch) lastSearch.offset = offset + results.length;
-      moreButton.hidden = !lastSearch || !results.length || offset + results.length >= (payload.total || 0);
-    },
-    onError: function (message) {
-      if (lastSearch && lastSearch.offset) resetMore(t("Try again"));
-      else showHint(t("Search failed: {message}", {message: message}));
-    },
-    onInstallProgress: function (payload) {
-      var row = findResultRow(payload.project);
-      var button = row && row.querySelector(".content-panel__result-install");
-      if (button) button.textContent = payload.percent + "%";
-      window.__maestro.details.refresh();
-    },
-    onInstallComplete: function (payload) {
-      var row = findResultRow(payload.project);
-      var button = row && row.querySelector(".content-panel__result-install");
-      if (button) {
-        button.setAttribute("data-state", "installed");
-        button.textContent = t("Installed");
-        window.__maestro.details.refresh();
-      }
-    },
-    // Nothing is downloaded yet: say what comes along and let them decide.
-    onInstallNeeds: function (payload) {
-      var row = findResultRow(payload.project);
-      if (!row) return;
-      resetInstall(row);
-      clearNeeds(row);
-      var box = document.createElement("div");
-      box.className = "content-panel__needs";
-      var text = document.createElement("div");
-      text.className = "content-panel__needs-text";
-      text.setAttribute("role", "status");
-      text.textContent = [
-        payload.needs.length ? t("Also needs: {names}.", {names: payload.needs.join(", ")}) : "",
-        payload.enable.length ? t("Turns on: {names}.", {names: payload.enable.join(", ")}) : ""
-      ].filter(Boolean).join(" ");
-      var all = document.createElement("button");
-      all.type = "button";
-      all.className = "content-panel__result-install";
-      all.setAttribute("data-state", "needs");
-      all.textContent = payload.needs.length ? t("Install all {count}", {count: payload.needs.length + 1}) : t("Install");
-      all.addEventListener("click", function () { installContent(payload.project, payload.accept); });
-      var cancel = document.createElement("button");
-      cancel.type = "button";
-      cancel.className = "content-panel__needs-cancel";
-      cancel.textContent = t("Cancel");
-      cancel.addEventListener("click", function () {
-        clearNeeds(row);
-        row.querySelector(".content-panel__result-install").focus();
-      });
-      box.appendChild(text);
-      box.appendChild(all);
-      box.appendChild(cancel);
-      // Both buttons take this box away, and a click from something no longer on
-      // the page counts as one outside the panel, which closes it.
-      box.addEventListener("click", function (event) { event.stopPropagation(); });
-      row.appendChild(box);
-      all.focus();
-    },
-    onInstallError: function (payload) {
-      resetInstall(findResultRow(payload.project));
-      console.log("[content] install failed: " + payload.error);
-    },
-    onFilesDropped: function (payload) {
-      var paths = (payload && payload.paths) || [];
-      if (!paths.length) return;
-      if (!currentSelection) {
-        console.log("[content] pick a version first.");
-        return;
-      }
-      if (!hasBridge()) return;
-      bridge.import_content_files(paths, currentSelection.version, currentSelection.variant).then(reportRefusedImport);
-    },
-    onImportProgress: function (payload) {
-      contentDropzone.textContent = payload.status + " (" + payload.percent + "%)";
-    },
-    onImportComplete: function (payload) {
-      contentDropzone.textContent = t("Drop jars and pack zips here");
-      console.log("[content] " + payload.summary);
-    }
+  // What the files split off from this one (content.js, skins.js, about.js and
+  // troubleshoot.js) share with it and with each other. They load right after
+  // this file and put their own names on it, so those are only there once the
+  // page has loaded: use them in handlers, never while a file runs.
+  var shell = window.MaestroShell = {
+    accountPanel: accountPanel,
+    bridge: bridge,
+    carriesFiles: carriesFiles,
+    closeAccountPanel: closeAccountPanel,
+    closeSettingsPanel: closeSettingsPanel,
+    closeVersionMenu: closeVersionMenu,
+    currentMemoryMb: currentMemoryMb,
+    findPack: findPack,
+    flashStatus: flashStatus,
+    formatGb: formatGb,
+    hasBridge: hasBridge,
+    holdStatus: holdStatus,
+    measureDockClearance: measureDockClearance,
+    setRamValue: setRamValue,
+    startPlay: startPlay,
+    writeLocal: writeLocal,
+    get accountUsername() { return accountUsername; },
+    get accountUuid() { return accountUuid; },
+    get currentSelection() { return currentSelection; },
+    get jobBusy() { return jobBusy; },
+    get playWhenIdle() { return playWhenIdle; },
+    set playWhenIdle(value) { playWhenIdle = value; }
   };
 
   /* ------------------------------------------- window.Maestro (extra.js) -- */
@@ -3192,8 +1863,8 @@
   // use. play() is the very path the Play button takes, pre-flight included.
   window.Maestro = {
     bridge: bridge,
-    checkReleases: checkReleases,
-    lastCheck: function () { return lastCheck; },
+    checkReleases: function () { return shell.checkReleases(); },
+    lastCheck: function () { return shell.lastCheck; },
     progressText: progressText,
     play: function (options) {
       var opts = options || {};

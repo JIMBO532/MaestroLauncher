@@ -576,7 +576,7 @@ def _zip_problem(path: Path, expected_size: Optional[int] = None) -> Optional[st
         with zipfile.ZipFile(path) as archive:
             if not archive.namelist():
                 return "empty"
-    except (zipfile.BadZipFile, OSError, ValueError):
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
         return "damaged"
     return None
 

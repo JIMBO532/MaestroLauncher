@@ -98,7 +98,7 @@ def _open_zip(path: Path) -> zipfile.ZipFile:
     """Open a zip, or raise ImportFileError explaining why it cannot be read."""
     try:
         archive = zipfile.ZipFile(path)
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, NotImplementedError, ValueError) as exc:
         raise ImportFileError(
             f"is not a readable zip file -- it may be truncated or corrupt ({exc})"
         ) from exc

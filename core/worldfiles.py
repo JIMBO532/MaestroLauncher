@@ -213,7 +213,7 @@ def _origin(archive: Path) -> bytes:
     try:
         with zipfile.ZipFile(archive) as saved:
             return saved.comment
-    except (OSError, zipfile.BadZipFile):
+    except (OSError, zipfile.BadZipFile, NotImplementedError):
         return b""
 
 

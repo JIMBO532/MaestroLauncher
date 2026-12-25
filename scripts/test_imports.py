@@ -124,6 +124,14 @@ def test_unreadable_entries(root: Path) -> None:
     result = outcome(lambda: import_file(texture, root / "imported"))
     check("adding a damaged pack is refused with a reason", isinstance(result, ImportResult) and not result.ok
           and "corrupt" in str(result.error), str(result))
+    # A zip that asks for a newer kind of zip program: Python refuses it with NotImplementedError.
+    odd = make_resource_pack(root / "odd.zip")
+    data = bytearray(odd.read_bytes())
+    data[data.rfind(b"PK\x01\x02") + 6] = 99
+    odd.write_bytes(bytes(data))
+    results = outcome(lambda: import_files([odd, make_resource_pack(root / "fine.zip")], root / "imported"))
+    check("a zip of an unknown kind does not stop the other files", isinstance(results, list)
+          and [item.ok for item in results] == [False, True], str(results))
 
     index = {"formatVersion": 1, "game": "minecraft", "versionId": "1", "name": "P", "files": [],
              "dependencies": {"minecraft": "1.21.1"}}

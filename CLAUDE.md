@@ -21,7 +21,8 @@ core/        engine. no GUI imports allowed in here, ever.
   migration.py   one-time moves of existing installs to the current layout
   winpath.py     ASCII junctions so Java can read non-ASCII paths
 scripts/     throwaway manual test scripts, one per milestone
-gui_web/     pywebview app: app.py (Python API) + web/ (HTML/CSS/JS)
+gui_web/     pywebview app: app.py (window, settings, jobs), api_*.py (the page's
+             Python API, one file per topic) + web/ (HTML/CSS/JS)
 main.py      entry point (runs gui_web)
 ```
 

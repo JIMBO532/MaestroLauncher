@@ -1,4 +1,4 @@
-"""The saved skins of the Skin panel (mixed into gui_web.app.Api).
+"""The Skin panel: the account's own skin, and the saved ones (mixed into gui_web.app.Api).
 
 The page knows a saved skin by its id, name, model and picture, never by a
 path. Every call that changes something answers with the new list. Putting one
@@ -13,15 +13,16 @@ import binascii
 import hashlib
 import io
 import logging
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
 import webview
 from PIL import Image
 
-from core import skinlibrary, skins
+from core import accounts, skinlibrary, skins
 from core.accounts import AccountNeedsSignIn
-from core.auth import AuthError
+from core.auth import Account, AuthError
 from core.skins import InvalidSkin, SkinError
 from gui_web.api_extra import BUSY_MESSAGE, UNEXPECTED
 
@@ -265,3 +266,210 @@ class SkinsApi:
             return f"The cape could not be changed: {exc}"
         LOG.error("Changing the cape failed unexpectedly: %r", exc)
         return "The cape could not be changed. Try again in a moment."
+
+    # -- skins ----------------------------------------------------------------
+
+    def _renew_for(self, uuid: str, generation: int) -> Account:
+        """A fresh login for ``uuid``, kept as the live session if it still is."""
+        client_id = self._x_app()._client_id()
+        if client_id is None:
+            raise AuthError("There is no Azure client ID to renew the login with. See PLAN.md M0.")
+        with self._folder_lock:
+            if not self._skin_current(uuid, generation):
+                raise AuthError("The account changed. Reopen Skin and try again.")
+            directory = self._directory
+        fresh = accounts.ensure_fresh(client_id, directory, uuid)
+        with self._folder_lock:
+            if not self._skin_current(uuid, generation):
+                raise AuthError("The account changed. Reopen Skin and try again.")
+            self._set_account(fresh)
+        return fresh
+
+    def _skin_current(self, uuid: str, generation: int) -> bool:
+        return (generation == self._folder_generation and self._account is not None
+                and self._account.uuid == uuid)
+
+    def _live_token(self, uuid: str, generation: int) -> str:
+        with self._folder_lock:
+            if not self._skin_current(uuid, generation):
+                raise AuthError("The account changed. Reopen Skin and try again.")
+            account = self._account
+            obtained = self._account_obtained
+        if (
+            account is not None
+            and account.uuid == uuid
+            and account.access_token
+            and account.access_token != self._x_app().OFFLINE_ACCESS_TOKEN
+        ):
+            if obtained is None or time.monotonic() - obtained <= self._x_app().ACCESS_TOKEN_MAX_AGE_S:
+                return account.access_token
+        return self._renew_for(uuid, generation).access_token
+
+    def get_skin(self) -> dict:
+        """Load the active account's skin and cape for the Skin panel."""
+        with self._folder_lock:
+            account = self._account
+            generation = self._folder_generation
+            self._skin_turn += 1
+            turn = self._skin_turn
+        if account is None:
+            return {"ok": False, "error": "Sign in first to see your skin."}
+        return self._spawn("maestro-skin", self._skin_worker, account.uuid, account.username, generation, turn)
+
+    def _skin_worker(self, uuid: str, username: str, generation: int, turn: int) -> None:
+        capes: tuple[skins.Cape, ...] = ()
+        try:
+            event = "onProfile"
+            payload, capes = self._load_skin(uuid, username, generation)
+        except Exception:
+            LOG.exception("Loading the skin failed unexpectedly")
+            event = "onError"
+            payload = "Could not load your skin. Close the panel and try again."
+        with self._folder_lock:
+            if self._skin_current(uuid, generation) and turn == self._skin_turn:
+                if event == "onProfile":
+                    picture = payload["skin"] and base64.b64decode(payload["skin"].partition(",")[2])
+                    self._worn = (uuid, picture, payload["variant"])
+                self._push("skins", event, payload)
+                self._push_accounts(self._directory)
+        self._send_capes(uuid, generation, turn, capes)
+
+    def _load_skin(self, uuid: str, username: str, generation: int) -> tuple[dict, tuple[skins.Cape, ...]]:
+        """What the panel shows, and the capes the account owns (none when Minecraft could not be asked)."""
+        cache = self._x_app().skins_cache_dir()
+
+        def cached(note: str, offline: bool = True) -> tuple[dict, tuple[skins.Cape, ...]]:
+            png = skins.load_cached_skin(cache, uuid)
+            cape = skins.load_cached_skin(cache / "capes", uuid)
+            if png is None:
+                note += " There is no copy of your skin saved on this PC yet."
+            return {
+                "uuid": uuid,
+                "username": username,
+                "variant": None,
+                "skin": self._x_app()._png_data_url(png),
+                "cape": self._x_app()._png_data_url(cape),
+                "offline": offline,
+                "note": note,
+            }, ()
+
+        offline_note = "You're offline, so this is the copy saved on this PC."
+        try:
+            token = self._live_token(uuid, generation)
+            try:
+                profile = skins.get_profile(token)
+            except skins.SkinAuthExpired:
+                profile = skins.get_profile(self._renew_for(uuid, generation).access_token)
+            if not skins.same_player(profile.uuid, uuid):
+                raise AuthError("This is a different Minecraft account. Sign in to the selected account and try again.")
+        except AccountNeedsSignIn as exc:
+            return cached(f"{exc} Click your name at the top right to sign in again.", offline=False)
+        except skins.SkinOffline:
+            return cached(offline_note)
+        except AuthError as exc:
+            if self._x_app()._is_network_failure(exc):
+                return cached(offline_note)
+            return cached(str(exc), offline=False)
+
+        skin_png: Optional[bytes] = None
+        note: Optional[str] = None
+        if profile.active_skin_url:
+            try:
+                skin_png = skins.fetch_skin_png(profile.active_skin_url, cache, uuid)
+            except skins.SkinError as exc:
+                note = f"Could not download your skin image: {exc}"
+        else:
+            note = "You are using Minecraft's default skin."
+        cape_png: Optional[bytes] = None
+        if profile.active_cape_url:
+            try:
+                cape_png = skins.fetch_skin_png(profile.active_cape_url, cache / "capes", uuid)
+            except skins.SkinError:
+                LOG.warning("Could not download the cape for %s", profile.name)
+        else:
+            skins.forget_cached_skin(cache / "capes", uuid)  # Or it would come back when offline.
+        return {
+            "uuid": uuid,
+            "username": profile.name or username,
+            "variant": (profile.active_variant or "CLASSIC").lower(),
+            "skin": self._x_app()._png_data_url(skin_png),
+            "cape": self._x_app()._png_data_url(cape_png),
+            "offline": False,
+            "note": note,
+        }, profile.capes
+
+    def pick_skin_file(self) -> dict:
+        """Choose a skin PNG, check it, and hand back a preview. Nothing is
+        uploaded until Upload; the picked bytes stay here, not in the page."""
+        if self._window is None:
+            return {"ok": False, "error": "window not ready"}
+        with self._folder_lock:
+            if self._account is None:
+                return {"ok": False, "error": "Sign in first, then choose your skin."}
+            uuid, generation = self._account.uuid, self._folder_generation
+        refusal, name, data = self._pick_skin()
+        if refusal:
+            return refusal
+        width, height = skins.validate_skin_png(data)
+        with self._folder_lock:
+            if not self._skin_current(uuid, generation):
+                return {"ok": False, "error": "The account changed. Choose your skin again."}
+            self._pending_skin, self._pending_skin_name = data, skinlibrary.name_from_file(name)
+        return {"ok": True, "name": name, "width": width, "height": height, "dataUrl": self._x_app()._png_data_url(data)}
+
+    def upload_skin(self, variant: str) -> dict:
+        """Upload the picked skin to the active account as Classic or Slim."""
+        if variant not in skins.VARIANTS:
+            return {"ok": False, "error": 'Pick a model first: "Classic" or "Slim".'}
+        if not self._claim():
+            return {"ok": False, "error": "Something else is still running. Wait for it, then click Upload again."}
+        with self._folder_lock:
+            png, name = self._pending_skin, self._pending_skin_name
+            account, generation = self._account, self._folder_generation
+        if account is None or png is None or self._restoring:
+            self._release()
+            return {"ok": False, "error": "Check the active account and choose a skin file first."}
+        return self._start_job(
+            "maestro-skin-upload", self._upload_skin_worker, account.uuid, generation, png, variant, "", name
+        )
+
+    def _upload_skin_worker(self, uuid: str, generation: int, png: bytes, variant: str, saved_id: str, name: str) -> None:
+        """Put a skin on the account ``uuid`` and on no other. ``saved_id`` is set when it is a saved skin."""
+        self._status("Uploading your skin to Minecraft...")
+        try:
+            profile = skins.upload_skin_with_refresh(
+                lambda: self._live_token(uuid, generation),
+                lambda: self._renew_for(uuid, generation).access_token,
+                png,
+                variant,
+            )
+        except Exception as exc:  # noqa: BLE001 -- sorted into plain words below
+            message = self._skin_error(exc)
+            self._push("skins", "onUploadFailed", message)
+            self._failed(message)
+            return
+        with self._folder_lock:
+            if self._pending_skin is png:
+                self._pending_skin = None
+        warning = self._keep_uploaded(uuid, generation, png, variant, saved_id, name, profile)
+        self._result("Skin changed. It can take a minute to show up in game and for other players.")
+        if warning:
+            self._notice(warning)
+        self._push("skins", "onUploaded", {"uuid": uuid})
+        refreshed = self.get_skin()
+        if not refreshed["ok"]:
+            self._push("skins", "onError", refreshed["error"])
+
+    def _skin_error(self, exc: BaseException) -> str:
+        if isinstance(exc, skins.SkinRateLimited):
+            return "Minecraft says too many skin changes. Wait a minute, then try again."
+        if isinstance(exc, skins.InvalidSkin):
+            return f"{exc} Choose another skin."
+        if isinstance(exc, skins.SkinOffline) or (isinstance(exc, AuthError) and self._x_app()._is_network_failure(exc)):
+            return "You're offline, so the skin could not be uploaded. Connect to the internet, then try again."
+        if isinstance(exc, AccountNeedsSignIn):
+            return f"{exc} Click your name at the top right to sign in again, then change your skin."
+        if isinstance(exc, AuthError):
+            return f"The skin could not be uploaded: {exc}"
+        LOG.error("Uploading the skin failed unexpectedly: %r", exc)
+        return f"The skin could not be uploaded ({exc}). Try again in a moment."

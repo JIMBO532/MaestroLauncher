@@ -25,6 +25,7 @@ from core import launch, modmanager, servers  # noqa: E402
 from core.mods import ModUnavailable  # noqa: E402
 from fake_modrinth import FakeModrinth, jar  # noqa: E402
 import gui_web.app as app  # noqa: E402
+from gui_web import api_play  # noqa: E402
 
 
 class Mods(unittest.TestCase):
@@ -139,7 +140,7 @@ class Logs(unittest.TestCase):
         with self.log.open("wb") as handle:
             for _ in range(60):
                 handle.write(line * (1024 * 1024 // len(line)))
-            handle.write(b"[12:00:00] [main/INFO]: " + app.MENU_MARKERS[0].encode() + b"\n")
+            handle.write(b"[12:00:00] [main/INFO]: " + api_play.MENU_MARKERS[0].encode() + b"\n")
         tracemalloc.start()
         try:
             self.assertEqual(self.wait([]), ("menu", None))
@@ -149,23 +150,23 @@ class Logs(unittest.TestCase):
 
     def test_each_part_is_read_once(self) -> None:
         self.log.write_bytes(b"a" * 5000)
-        tail = app._LogTail(self.log)
+        tail = api_play._LogTail(self.log)
         self.assertEqual("".join(tail.read()), "a" * 5000)
         self.assertEqual(list(tail.read()), [])
         with self.log.open("ab") as handle:
             handle.write(b"b" * 10)
         self.assertEqual([len(text) for text in tail.read()], [tail.OVERLAP + 10])
-        self.assertEqual(list(app._LogTail(self.folder / "none").read()), [])
+        self.assertEqual(list(api_play._LogTail(self.folder / "none").read()), [])
 
     def test_a_line_cut_in_two_is_found(self) -> None:
-        marker = app.MENU_MARKERS[0].encode()
+        marker = api_play.MENU_MARKERS[0].encode()
         for cut in (1, len(marker) // 2, len(marker) - 1):
-            with patch.object(app._LogTail, "CHUNK", 4096):
+            with patch.object(api_play._LogTail, "CHUNK", 4096):
                 self.log.write_bytes(b"x" * (4096 - cut) + marker)
                 self.assertEqual(self.wait([]), ("menu", None), cut)
         report = "C:\\Games\\crash-reports\\crash-2026.txt"
         line = f"---- Crash report saved to: #@!@# {report}\n".encode()
-        with patch.object(app._LogTail, "CHUNK", 4096):
+        with patch.object(api_play._LogTail, "CHUNK", 4096):
             self.log.write_bytes(b"x" * (4096 - len(line) + 12) + line)
             self.assertEqual(self.wait([]), ("crashed", report))
         self.log.write_bytes(line.rstrip())

@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 # The GUI configures logging at import. Never open the user's launcher log.
 logging.getLogger("maestro").addHandler(logging.NullHandler())
 from core import disk, instances, preflight  # noqa: E402
+from core.mods import ModError  # noqa: E402
 from fake_modrinth import FakeModrinth, jar  # noqa: E402
 from gui_web import app  # noqa: E402
 
@@ -146,7 +147,7 @@ class Bundles(ModsCase):
         self.api._push = real
 
     def test_modrinth_away(self) -> None:
-        with patch("core.bundles.contents", side_effect=app.ModError("Modrinth is away")):
+        with patch("core.bundles.contents", side_effect=ModError("Modrinth is away")):
             self.api.bundle_contents("fps")
         self.assertEqual(self.pushed("onContents"), [{"bundle": "fps", "error": "Modrinth is away"}])
 

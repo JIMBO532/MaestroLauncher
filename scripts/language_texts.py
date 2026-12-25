@@ -126,7 +126,7 @@ _SHORT = {
     "api_extra.py": ("pick a version beside Play first, then import again.", "{count} updated", "{count} up to date", "{count} failed"),
     "api_friends.py": ("this player",),
     "api_instances.py": ("Your shared worlds and packs are still there.", "Pictures (*.png;*.jpg;*.jpeg)"),
-    "app.py": ("Notes", "while starting", "Images (*.png;*.jpg;*.jpeg)", "{count} skipped"),
+    "api_play.py": ("while starting", "{count} skipped"), "api_support.py": ("Notes",), "app.py": ("Images (*.png;*.jpg;*.jpeg)",),
     "auth.py": ("finishing the sign in", "renewing the saved login", "your account"),
     "browse.py": ("Wiki",),
     "crashhelp.py": ("a mod", "another mod"),

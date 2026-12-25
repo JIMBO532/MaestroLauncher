@@ -31,8 +31,11 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any, Callable
+
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -369,10 +372,10 @@ def test_links_are_fixed() -> None:
         opened: list[tuple] = []
         patch = _Patcher()
         try:
-            patch(web.webbrowser, "open", lambda *args: opened.append(args) or True)
+            patch(webbrowser, "open", lambda *args: opened.append(args) or True)
             check(f"{method} opens its page", getattr(api, method)() == {"ok": True} and opened == [(address,)], repr(opened))
             check(f"{method} takes nothing from the page", not inspect.signature(getattr(api, method)).parameters)
-            patch(web.webbrowser, "open", lambda *_args: False)
+            patch(webbrowser, "open", lambda *_args: False)
             answer = getattr(api, method)()
             check(f"{method} says when no browser opened", answer["ok"] is False and "browser" in answer["error"], repr(answer))
         finally:
@@ -459,13 +462,13 @@ def test_webview_storage_persists() -> None:
     page, _root, _server = kwargs["server"].start_server([str(web.INDEX)], http_port=web._free_port())
     other, _root, _server = kwargs["server"].start_server([str(web.INDEX)], http_port=web._free_port())
     check("every start has an address no cached file can match", page.split("/")[3] != other.split("/")[3], page)
-    check("the page opens at that address", _server.address == other and web.requests.get(other + "index.html", timeout=5).ok)
+    check("the page opens at that address", _server.address == other and requests.get(other + "index.html", timeout=5).ok)
     check("nothing outside the page's folder is served",
-          web.requests.get(page + "..%2fapp.py", timeout=5).status_code in (403, 404)
-          and web.requests.get(page + "../../gui_web/app.py", timeout=5).status_code in (403, 404))
+          requests.get(page + "..%2fapp.py", timeout=5).status_code in (403, 404)
+          and requests.get(page + "../../gui_web/app.py", timeout=5).status_code in (403, 404))
     for name in ("index.html", "extra.css", "friends.js"):
-        answer = web.requests.get(address + name, timeout=5)
-        again = web.requests.get(address + name, timeout=5, headers={
+        answer = requests.get(address + name, timeout=5)
+        again = requests.get(address + name, timeout=5, headers={
             "If-None-Match": answer.headers.get("ETag", ""), "If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"})
         check(f"{name} is never kept", answer.status_code == 200
               and answer.headers.get("Cache-Control") == "no-store", repr(dict(answer.headers)))
@@ -496,10 +499,10 @@ def test_dialogs_are_owned() -> None:
     owner and can open behind the launcher -- and a merge once silently put
     the direct calls back, so this guards against that happening again."""
     print("\nOwned confirmation dialogs\n")
-    source = Path(web.__file__).read_text(encoding="utf-8")
+    sources = [path for path in (ROOT / "gui_web").glob("*.py") if path.name != "dialogs.py"]  # dialogs.py is the way around it
     check(
-        "app.py never calls pywebview's ownerless dialog directly",
-        "create_confirmation_dialog" not in source,
+        "nothing calls pywebview's ownerless dialog directly",
+        len(sources) > 10 and not any("create_confirmation_dialog" in path.read_text(encoding="utf-8") for path in sources),
     )
     calls: list[str] = []
     real = web.dialogs.confirm
@@ -1153,11 +1156,11 @@ def test_game_crash() -> None:
                 and '"version": "26.3-missing"' in card[0] and len(errors) == 1,
                 repr(card),
             )
-            patch(web.preflight, "memory_status", lambda: (16384, 9000))
+            patch(core.preflight, "memory_status", lambda: (16384, 9000))
             play("26.3-memory", "memory")
             card = window.pushed("play.onCrashed(")
             check("[memory] the card offers 2 GB more", len(card) == 1 and '"memoryMb": 4096' in card[0] and '"fix": "memory"' in card[0], repr(card))
-            patch(web.preflight, "memory_status", lambda: (4096, 2000))
+            patch(core.preflight, "memory_status", lambda: (4096, 2000))
             play("26.3-memory", "memory")
             card = window.pushed("play.onCrashed(")
             check("[memory] and says so when the PC has no more", len(card) == 1 and "no more to give" in card[0] and '"fix": ""' in card[0], repr(card))
@@ -1502,12 +1505,12 @@ def test_small_mishaps() -> None:
         check("a question that can't be asked installs no update", answer.get("cancelled") is True, repr(answer))
         api._busy = True
         recovered: list[Any] = []
-        real_recover = web.removal.recover
-        web.removal.recover = recovered.append
+        real_recover = core.removal.recover
+        core.removal.recover = recovered.append
         try:
             api._run_migration(path.parent)
         finally:
-            web.removal.recover = real_recover
+            core.removal.recover = real_recover
         api._busy = False
         check("nothing moves instances while a job works on them", recovered == [])
 
@@ -2079,7 +2082,7 @@ def test_copy_logs() -> None:
     with tempfile.TemporaryDirectory(prefix="maestro-test-logs-") as temp, \
             tempfile.TemporaryDirectory(prefix="maestro-test-support-") as support:
         try:
-            patch(web.logbundle, "write_bundle", fake_write)
+            patch(core.logbundle, "write_bundle", fake_write)
             patch(web, "_clipboard_set", fake_clipboard)
             patch(web, "support_dir", lambda: Path(support))
             patch(web, "_reveal_in_explorer", revealed.append)
@@ -2170,8 +2173,8 @@ def test_copy_logs() -> None:
             nothing = api.copy_logs()
             check("with no launch and no version it asks for a version", nothing.get("ok") is False, repr(nothing))
 
-            patch(web.logbundle, "write_bundle", lambda *_a, **_k: (_ for _ in ()).throw(
-                web.logbundle.LogBundleError("The support file could not be saved. Check free disk space.")))
+            patch(core.logbundle, "write_bundle", lambda *_a, **_k: (_ for _ in ()).throw(
+                core.logbundle.LogBundleError("The support file could not be saved. Check free disk space.")))
             window.scripts.clear()
             api.copy_logs("1.21.1", "fabric", 3072)
             join_worker("maestro-logs")

@@ -21,6 +21,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 logging.getLogger("maestro").addHandler(logging.NullHandler())
 
+import core  # noqa: E402
 from core import backups, gameoptions, installer, instances, migration, mrpack, profiles, servers, winpath, worlds  # noqa: E402
 from core.instances import InstanceError, Source  # noqa: E402
 from gui_web import app  # noqa: E402
@@ -477,10 +478,10 @@ class Preferences(Fixture):
                 self.assertFalse(api.set_instance_java_options(*key, bad, 2048)["ok"], bad)
         self.assertEqual(prefs()["javaOptions"], fine)
         java = put(self.root / "bin" / "java.exe")
-        answers = iter([app.preflight.JavaInfo("", 21, True, "ok"),
-                        app.preflight.JavaInfo("", None, None, "Unrecognized VM option 'UseMagic'", "exited with code 1")])
+        answers = iter([core.preflight.JavaInfo("", 21, True, "ok"),
+                        core.preflight.JavaInfo("", None, None, "Unrecognized VM option 'UseMagic'", "exited with code 1")])
         with patch.object(installer, "find_java_executable", return_value=str(java)), \
-                patch.object(app.preflight, "probe_java", side_effect=lambda *_a, **_k: next(answers)):
+                patch.object(core.preflight, "probe_java", side_effect=lambda *_a, **_k: next(answers)):
             refused = api.set_instance_java_options(*key, "-XX:+UseMagic", 2048)
         self.assertIn("UseMagic", refused["error"])
         self.assertEqual(prefs()["javaOptions"], fine)
@@ -602,13 +603,13 @@ class Preferences(Fixture):
         with patch.object(installer, "install_loader", return_value="fixture"), \
                 patch.object(installer, "install_version"), \
                 patch.object(installer, "link_shared_data", side_effect=AssertionError) as link, \
-                patch.object(app.preflight, "run_preflight") as preflight, \
+                patch.object(core.preflight, "run_preflight") as preflight, \
                 patch.object(app.launch, "launch", return_value=game) as launch, \
-                patch.object(app.repair, "repair_instance", return_value=app.repair.RepairSummary()) as repair:
+                patch.object(core.repair, "repair_instance", return_value=core.repair.RepairSummary()) as repair:
             self.assertTrue(api.repair_game(*key)["ok"])
             self.assertEqual(repair.call_args.args, (self.game, self.version, "fabric", self.folder))
-            preflight.return_value = app.preflight.PreflightResult(checks=[
-                app.preflight.PreflightCheck("memory", "warn", "RAM", "test")
+            preflight.return_value = core.preflight.PreflightResult(checks=[
+                core.preflight.PreflightCheck("memory", "warn", "RAM", "test")
             ])
             self.assertTrue(api.play(*key, 1024, join)["ok"])
             launch.assert_not_called()
@@ -640,7 +641,7 @@ class Preferences(Fixture):
 
     def test_repair_uses_pinned_loader_without_game_files(self) -> None:
         clone = instances.create(self.game, "Pinned", self.version, "fabric", self.source)
-        with patch.object(app.repair, "repair_instance", return_value=app.repair.RepairSummary()) as repair:
+        with patch.object(core.repair, "repair_instance", return_value=core.repair.RepairSummary()) as repair:
             self.api.repair_game(self.version, clone.variant)
             self.assertEqual(repair.call_args.kwargs["loader_version"], "0.16.0")
 
@@ -660,9 +661,9 @@ class Preferences(Fixture):
                 patch.object(installer, "install_version") as base:
             self.assertEqual(self.api._ensure_pack_profile(pack, self.game, Mock()), profile)
             self.assertEqual(base.call_args.args, (self.version, self.game))
-        with patch.object(app.repair, "_verify_vanilla", return_value=0) as verify, \
+        with patch.object(core.repair, "_verify_vanilla", return_value=0) as verify, \
                 patch.object(installer, "install_loader", return_value=profile) as loader, \
-                patch.object(app.preflight, "integrity_problems", return_value=[]):
+                patch.object(core.preflight, "integrity_problems", return_value=[]):
             self.assertTrue(self.api.repair_game(self.version, variant)["ok"])
             self.assertEqual(verify.call_args.args[0], self.version)
             self.assertEqual(loader.call_args.args[:2], ("fabric", self.version))
@@ -675,8 +676,8 @@ class Preferences(Fixture):
         api._game.is_running.return_value = True
         api._running_instance = installer.variant_instance("1.20.1", "optimized", self.game)
         with patch.object(api, "_migrate_for") as migration_call, \
-                patch.object(app.dependencies, "plan_install") as install, \
-                patch.object(app.imports, "import_files") as copy:
+                patch.object(core.dependencies, "plan_install") as install, \
+                patch.object(core.imports, "import_files") as copy:
             api._install_content_worker("fixture", "shader", self.version, "fabric")
             api._import_content_worker(["fixture.ZIP"], self.version, "vanilla")
             migration_call.assert_not_called()

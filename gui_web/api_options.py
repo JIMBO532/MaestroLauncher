@@ -19,7 +19,7 @@ LOG = logging.getLogger("maestro.options")
 # Discord shows nothing without one, so the switch stays hidden until it is here.
 DISCORD_CLIENT_ID = ""
 
-NAMES = ("tray", "snapshots", "discord")
+NAMES = ("tray", "backups", "snapshots", "discord")
 SM_SHUTTINGDOWN = 0x2000
 
 

@@ -23,7 +23,7 @@ from typing import Optional
 from core import backups, disk, installer, mods, mrpack, worlds
 from core.instances import InstanceError, Source, checked_path
 
-ARCHIVE = re.compile(r"Worlds-(\d{8}-\d{6})-[0-9a-f]{8}-[0-9a-f]{20}\.zip")
+ARCHIVE = re.compile(r"Worlds-(\d{8}-\d{6})-[0-9a-f]{8}-[0-9a-f]{20}(?:\.auto)?\.zip")
 LEVEL_LIMIT = worlds.LEVEL_LIMIT
 SPARE_BYTES = 256 * 1024 * 1024  # left free on the drive after unpacking
 
@@ -46,6 +46,10 @@ class Archive:
     size: int
     worlds: tuple[tuple[str, str, str], ...]  # folder, name, version
     origin: bytes = b""  # the saves folder it came from; empty in backups made before this was written down
+
+    @property
+    def automatic(self) -> bool:
+        return self.name.endswith(backups.ROLLING)
 
 
 def roots(source: Source) -> dict[str, Path]:

@@ -1,4 +1,4 @@
-"""Local, append-only ZIP backups of world folders. No automatic cleanup."""
+"""Local, append-only ZIP backups of world folders. Only core/autobackup.py deletes any, and only its own."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from core import disk, installer, mods
 from core.instances import InstanceError, checked_path
 
 FOLDER = "maestro-backups"
+ROLLING = ".auto.zip"
 
 
 def shared_saves(game: Path, instance: Path) -> list[Path]:
@@ -130,6 +131,17 @@ def _matches(archive: Path, files: list[_File]) -> bool:
         return False
 
 
+def _reads_well(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
+    """What ZipFile.testzip does for all of them at once, which nobody could stop."""
+    try:
+        with archive.open(info) as stream:
+            while stream.read(1024 * 1024):  # Its end checks the CRC.
+                pass
+        return True
+    except zipfile.BadZipFile:
+        return False
+
+
 def origin(game: Path, saves: Path) -> bytes:
     """What a backup says about where its worlds were."""
     return saves.relative_to(game).as_posix().encode("utf-8", "replace")[:1000]
@@ -137,9 +149,14 @@ def origin(game: Path, saves: Path) -> bytes:
 
 def save(
     game: Path, saves: Path, names: list[str], *,
-    automatic: bool = False, on_progress: Optional[installer.ProgressCallback] = None,
+    automatic: bool = False, rolling: bool = False, on_progress: Optional[installer.ProgressCallback] = None,
 ) -> Path:
-    """Never replace a previous ZIP. Only publish after verifying every entry."""
+    """Never replace a previous ZIP. Only publish after verifying every entry.
+
+    ``automatic`` settles for an earlier backup with the same content. ``rolling``
+    marks this one as core/autobackup.py's, which deletes it when newer ones are
+    there; so only a rolling backup may settle for a rolling one.
+    """
     def report(text: str, done: int, total: int) -> None:
         if on_progress:
             on_progress(installer.Progress(text, done, total))
@@ -153,13 +170,14 @@ def save(
             fingerprint.update(os.fsencode(f"{file.name}:{file.size}:{file.modified}\n"))
         suffix = fingerprint.hexdigest()[:20]
         if automatic:
-            for candidate in directory.glob(f"Worlds-*-{suffix}.zip"):
+            earlier = [*directory.glob(f"Worlds-*-{suffix}.zip"), *(directory.glob(f"Worlds-*-{suffix}{ROLLING}") if rolling else ())]
+            for candidate in earlier:
                 report("Checking the previous world backup…", 0, len(files))
                 if _matches(checked_path(game, candidate), files) and files == _scan(game, saves, names):
                     report("World backup verified.", len(files), len(files))
                     return candidate
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        final = directory / f"Worlds-{stamp}-{uuid.uuid4().hex[:8]}-{suffix}.zip"
+        final = directory / f"Worlds-{stamp}-{uuid.uuid4().hex[:8]}-{suffix}{ROLLING if rolling else '.zip'}"
         mods.clear_abandoned(directory, ".writing-")
         with tempfile.TemporaryDirectory(dir=directory, prefix=".writing-") as stage:
             partial = Path(stage) / "worlds.zip"
@@ -170,10 +188,11 @@ def save(
                     archive.write(file.path, file.name)
                 # Two instances can each have a "New World": storage.py must not count them as one.
                 archive.comment = origin(game, saves)
-            report("Verifying world backup…", len(files), len(files) + 1)
             with zipfile.ZipFile(partial) as archive:
-                if archive.testzip() is not None:
-                    raise InstanceError("The world backup failed verification. Check your drive and try again.")
+                for info in archive.infolist():
+                    report("Verifying world backup…", len(files), len(files) + 1)
+                    if not _reads_well(archive, info):
+                        raise InstanceError("The world backup failed verification. Check your drive and try again.")
             if files != _scan(game, saves, names):
                 raise InstanceError("A world changed during backup. Close Minecraft and try again.")
             disk.rename(partial, final)

@@ -65,6 +65,7 @@ from core.auth import Account
 from core.installer import InstallError, Progress
 from gui_web import dialogs, language, placement, tray
 from gui_web.api_accounts import AccountsApi
+from gui_web.api_autobackup import AutoBackupApi
 from gui_web.api_bundles import BundlesApi
 from gui_web.api_content import ContentApi
 from gui_web.api_extra import ExtraApi
@@ -713,7 +714,7 @@ def _ordered_versions(directory: Path, snapshots: bool = False) -> tuple[list[di
 
 
 class Api(
-    PlayApi, VersionsApi, AccountsApi, ContentApi, SupportApi, UpdateApi, ModsApi, BundlesApi, ExtraApi, InstanceApi,
+    PlayApi, AutoBackupApi, VersionsApi, AccountsApi, ContentApi, SupportApi, UpdateApi, ModsApi, BundlesApi, ExtraApi, InstanceApi,
     TransferApi, WorldsApi, StorageApi, ScreenshotsApi, SkinsApi, OptionsApi, FriendsApi,
 ):
     """Exposed to the page as ``window.pywebview.api``.
@@ -740,6 +741,8 @@ class Api(
         self._busy = False
         self._busy_lock = threading.RLock()
         self._busy_events = threading.Lock()
+        self._backup_idle = threading.Event()  # See AutoBackupApi.
+        self._backup_idle.set()
         # The page only ever names a version; what gets downloaded and run
         # comes from here, never from anything the page passes in.
         self._update_info: Optional[update.UpdateInfo] = None
@@ -868,6 +871,7 @@ class Api(
 
         def run() -> None:
             try:
+                self._backup_idle.wait(60)  # An automatic backup lets go of the worlds within a file or two.
                 worker(*args)
             except Exception:
                 LOG.exception("Unexpected failure in %s", name)

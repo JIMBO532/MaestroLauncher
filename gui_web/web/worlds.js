@@ -107,7 +107,7 @@
     return h("div", { class: "x-item i-world", "data-key": key }, [
       h("div", { class: "x-item__main" }, [
         h("div", { class: "x-item__name", text: world.name, title: world.name }),
-        hint([when(backup.created), world.version, size(backup.size) + (backup.worlds.length > 1 ? " " + t("with {count} more", {count: backup.worlds.length - 1}) : "")]
+        hint([backup.automatic ? t("Automatic") : "", when(backup.created), world.version, size(backup.size) + (backup.worlds.length > 1 ? " " + t("with {count} more", {count: backup.worlds.length - 1}) : "")]
           .filter(Boolean).join(" · "))
       ]),
       h("div", { class: "i-buttons" }, [button(t("Restore…"), function () {
@@ -166,6 +166,9 @@
         target.fail(result.error);
       }
       load();
+    },
+    onBackedUp: function () { // By itself, after a game.
+      if (target && target.body.isConnected && target.isOpen()) load();
     },
     onLooking: importer.onLooking,
     onFound: importer.onFound,

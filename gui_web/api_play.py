@@ -718,21 +718,31 @@ class PlayApi:
         left to track: tell the Play button when the game actually closes,
         and say so if it crashed rather than being quit."""
 
+        try:
+            worlds_of = self._backup_wanted_after(game, game_directory)
+        except Exception:  # noqa: BLE001 -- the Play button must still hear back
+            LOG.exception("Looking for the worlds of %s failed", profile_id)
+            worlds_of = None
+
         def run() -> None:
             self._wait_for_exit(game)
             crash: Optional[dict] = None
+            quit_normally = False
             try:
                 code = game.process.poll()
                 if code != 0 or launch.find_crash_report(game_directory, game.started_at):
                     crash = self._report_game_death(
                         game, profile_id, game_directory, "exited", str(code), started=True
                     )
+                quit_normally = crash is None
             except Exception:  # noqa: BLE001 -- the Play button must still hear back
                 LOG.exception("Reporting how %s exited failed", profile_id)
             # The launcher's copy of the log handle; the game had its own.
             _close_game_log(game)
             self._game_exited(game, profile_id)
             self._offer_help(crash)
+            if quit_normally and worlds_of:  # Never after a crash: a damaged world must not push out a good copy.
+                self._back_up_played(*worlds_of, game.started_at)
 
         if not self._spawn("maestro-play-watch", run)["ok"]:
             self._watch_failed(game, profile_id)

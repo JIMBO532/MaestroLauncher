@@ -178,11 +178,12 @@ def _old_backups(game: Path, keep: int, *, check: bool = False) -> list[tuple[Pa
 
     ``check`` reads those newest ones to the end, which takes a while: a damaged one does not count.
     """
-    seen: dict[tuple[bytes, str], int] = {}
+    seen: dict[tuple[bytes, str, bool], int] = {}
     old = []
     for archive in worldfiles.list_archives(game):  # newest first; damaged ones are not in it, so they stay
         path = game / backups.FOLDER / archive.name
-        inside = [(archive.origin, folder.casefold()) for folder, _, _ in archive.worlds]
+        # Apart: three automatic ones must not push out the one somebody made by hand.
+        inside = [(archive.origin, folder.casefold(), archive.automatic) for folder, _, _ in archive.worlds]
         if not archive.origin:
             continue  # From before that was written down. Another instance's world can have the same name.
         if all(seen.get(world, 0) >= keep for world in inside):

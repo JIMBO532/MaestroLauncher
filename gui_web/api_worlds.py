@@ -59,7 +59,7 @@ class WorldsApi:
                     "opens": item.readable and launch.can_open_world(version, directory, item.folder),
                 } for item in worldfiles.list_worlds(source)],
                 "backups": [{
-                    "name": item.name, "created": item.created, "size": item.size,
+                    "name": item.name, "created": item.created, "size": item.size, "automatic": item.automatic,
                     "worlds": [{"folder": folder, "name": name, "version": made} for folder, name, made in item.worlds],
                 } for item in worldfiles.list_archives(directory)],
                 "running": self._worlds_running(directory, source),

@@ -7,6 +7,7 @@
   var view = document.getElementById("options-view");
   var ROWS = [
     ["tray", t("Keep running when I close the window"), t("Friends can still see you and invite you. The launcher waits beside the clock; right-click its icon to quit.")],
+    ["backups", t("Back up worlds after I play"), t("When Minecraft closes, each world you played is saved in the Worlds tab of Instances. The newest 3 automatic backups of a world stay. Backups you make yourself are left alone.")],
     ["snapshots", t("Show snapshots"), t("Minecraft's test versions, in the version list beside Play. They can break worlds, so back up first.")],
     ["discord", t("Show my game in Discord"), t("Friends on Discord see the Minecraft version you play. Never the server or world.")]
   ];

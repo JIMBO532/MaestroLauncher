@@ -110,6 +110,20 @@ class Reading(Base):
         self.assertLess(len(news.lines), 5)
         self.assertTrue(all(line.head for line in news.lines))  # None without its beginning.
 
+    def test_a_server_named_in_what_was_skipped_stays_hidden(self) -> None:
+        self.write(f"{INFO}Connecting to play.friend.example, 25565\n{ERROR}Broken\n")
+        self.write(f"{INFO}{'x' * 100}\n" * 12000 + f"{WARN}Lost play.friend.example\n")
+        news = self.reader.read()
+        self.assertTrue(news.skipped)
+        self.assertNotIn("friend.example", news.lines[-1].text)
+
+    def test_nothing_belongs_to_an_error_that_was_skipped(self) -> None:
+        self.write(ERROR + "Broken\n")
+        self.reader.read()
+        with patch.object(gamelog, "BYTES_AT_ONCE", 100):
+            self.write("\tat x.y(Z.java:1)\n" * 50)
+            self.assertEqual({line.level for line in self.reader.read().lines}, {"info"})
+
     def test_a_full_part_is_quick(self) -> None:
         self.write(f"{ERROR}Could not load texture minecraft:block/stone.png from C:\\Users\\Somebody\\x\n\tat a.b.C(D.java:12)\n" * 7000)
         started = time.perf_counter()

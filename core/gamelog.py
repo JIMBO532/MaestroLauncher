@@ -5,13 +5,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import IO, Iterable, Optional
 
 from core import launch, logbundle
 
 LINES_KEPT = 5000
 BYTES_AT_ONCE = 1024 * 1024  # a game that logs every frame writes more than anyone reads
 LINE_LIMIT = 2000
+LOOKED_THROUGH = 64 * 1024 * 1024  # of a part that is skipped, for server addresses to hide
 
 # [12:51:39] [Render thread/INFO]: … and Forge's [25Dec2026 12:51:39.123] [main/INFO] [net.minecraft…]: …
 _HEAD = re.compile(r"\[(?:\S+ )?\d\d:\d\d:\d\d(?:[.,]\d+)?\] \[[^\]\n]*/(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\]")
@@ -66,7 +67,8 @@ class Reader:
                     self._position, self._rest = 0, b""
                 if size - self._position > BYTES_AT_ONCE:
                     skipped = True
-                    self._position, self._rest = size - BYTES_AT_ONCE, b""
+                    self._look_for_servers(handle, size - BYTES_AT_ONCE)
+                    self._position, self._rest, self._level = size - BYTES_AT_ONCE, b"", "info"
                 handle.seek(self._position)
                 data = handle.read(size - self._position)
         except OSError:
@@ -83,6 +85,15 @@ class Reader:
         text = logbundle.redact(_COLOUR.sub("", whole.decode("utf-8", errors="replace")), secrets, servers=self._servers)
         lines = [self._line(line) for line in text.replace("\r", "").split("\n")]
         return News(tuple(lines[-LINES_KEPT:]), skipped or len(lines) > LINES_KEPT)
+
+    def _look_for_servers(self, handle: IO[bytes], end: int) -> None:
+        """The part nobody sees can name the server that a later line names again."""
+        handle.seek(self._position)
+        left = min(end - self._position, LOOKED_THROUGH)
+        while left > 0 and (line := handle.readline(BYTES_AT_ONCE)):
+            left -= len(line)
+            if b"Connecting to " in line or b"--quickPlayMultiplayer" in line or b"--server" in line:
+                logbundle.redact(line.decode("utf-8", errors="replace"), servers=self._servers)
 
     def _line(self, text: str) -> Line:
         match = _HEAD.match(text)

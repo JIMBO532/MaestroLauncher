@@ -21,6 +21,8 @@ _OURS = re.compile(r"-Xmx|-XX:(Max|Min|Initial)(Heap|RAM)|-Djava\.(library|class
 # "copy these flags for more FPS" is how they would get here.
 _RUNS_CODE = re.compile(r"""-XX:(OnError|OnOutOfMemoryError|Flags|VMOptionsFile)|-Xrun|-Xdebug|-Xbootclasspath|-Xshare:dump|-Dlog4j
                         |-Dminecraft\.api|-Dcom\.sun\.management|-Djavax\.net\.|-Djava\.security
+                        |-D(fabric|loader|quilt|fml)\.(addMods|addCoreMods|gameJarPath|remapClasspathFile|modFolders|modsDir|coreMods|modsFolder)
+                        |-Djava\.(ext|endorsed)\.dirs|-Djava\.system\.class\.loader|-Dsun\.boot
                         |-XshowSettings|-XX:\+?(LogVMOutput|LogFile|StartFlightRecording)""", re.IGNORECASE | re.VERBOSE)
 
 

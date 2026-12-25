@@ -470,7 +470,7 @@ class Preferences(Fixture):
             self.assertEqual(api.set_instance_java_options(*key, "", 2048), {"ok": True})
             api.set_instance_java_options(*key, fine, 2048)
             self.assertEqual(prefs()["javaOptions"], fine)
-            for bad in ("-Xmx4G", "-XX:MaxHeapSize=4g", "-XX:OnError=calc", "-XX:OnOutOfMemoryError=calc", "-javaagent:x.jar", "-agentlib:jdwp",
+            for bad in ("-Xmx4G", "-XX:MaxHeapSize=4g", "-XX:OnError=calc", "-XX:OnOutOfMemoryError=calc", "-Dfabric.addMods=//x/y.jar", "-Dfml.modFolders=x", "-Djava.ext.dirs=//x/y", "-javaagent:x.jar", "-agentlib:jdwp",
                         "-Xbootclasspath/a:x.jar", "-XX:VMOptionsFile=x", "-Dminecraft.api.session.host=http://evil", "-Dcom.sun.management.jmxremote",
                         "-Djavax.net.ssl.trustStore=x", "-XshowSettings:properties", "-XX:+LogVMOutput", "-XX:LogFile=vm.log", "-XX:StartFlightRecording=filename=a.jfr",
                         "-Djavax.net.debug=all", "-dminecraft", "-cp", "x.jar", "-jar", "@file", "-version", '-Dname="two words"', "-Dname=Ω",

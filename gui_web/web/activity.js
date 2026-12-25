@@ -83,6 +83,8 @@
     live.hidden = true;
     body.replaceChildren();
     newsSection(t("In this build"), [
+      t("Log beside Play shows what the game writes while it runs, with search, warnings and errors."),
+      t("Worlds can back themselves up after you play. Turn it on in Settings > Game."),
       t("The title bar and the edge of the window are dark, also when Windows is in light mode."),
       t("Many bugs are fixed. Worlds, mods, settings and logins are safer when something goes wrong halfway."),
       t("Instances > Newer Minecraft… shows which of your mods are ready, and makes a copy with them."),

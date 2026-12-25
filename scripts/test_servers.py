@@ -340,6 +340,7 @@ def test_servers_dat(root: Path) -> None:
         "deep nesting": b"\x0a" + _nbt_string("") + (b"\x0a" + _nbt_string("n")) * 200,
         "list of end tags": b"\x0a" + _nbt_string("") + _named(9, "x", b"\x00" + struct.pack(">i", 5)),
         "bad gzip": b"\x1f\x8b" + b"\x00" * 20,
+        "gzip damaged inside": gzip.compress(data)[:10] + b"\xff" + gzip.compress(data)[11:],
         "servers not a list": b"\x0a" + _nbt_string("") + _named(8, "servers", _nbt_string("x")) + b"\x00",
     }
     for label, blob in malformed.items():

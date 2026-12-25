@@ -33,6 +33,7 @@ import tempfile
 import functools
 import threading
 import time
+import zlib
 import uuid as uuid_module
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -683,7 +684,7 @@ def parse_servers_dat(data: bytes) -> list[tuple[str, str]]:
         try:
             with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
                 data = handle.read(MAX_SERVERS_DAT_BYTES + 1)
-        except (OSError, EOFError) as exc:
+        except (OSError, EOFError, zlib.error) as exc:
             raise ServerError("That servers.dat file is damaged and can't be read.") from exc
         if len(data) > MAX_SERVERS_DAT_BYTES:
             raise ServerError("That servers.dat file is far too big to be a Minecraft server list.")
